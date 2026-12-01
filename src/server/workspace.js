@@ -1,0 +1,308 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, realpath, readdir, rename, writeFile, unlink, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { scanRepository, readSource } from '../analysis/scanner.js';
+import { parseRule, evaluateRule, analyzeRuleRelationships } from './rules.js';
+import { interpret, modelSettings } from './model.js';
+
+const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const inside = (parent, child) => {
+  const relative = path.relative(parent, child);
+  return (
+    relative === '' ||
+    (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))
+  );
+};
+
+async function optionalText(filename) {
+  try {
+    return await readFile(filename, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function atomicWrite(filename, text) {
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, text, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, filename);
+  } finally {
+    await unlink(temporary).catch(() => {});
+  }
+}
+
+function selectedFiles(snapshot, selection) {
+  const { kind, id } = selection;
+  if (kind === 'repository' && id === 'repository') return snapshot.files;
+  if (kind === 'component') {
+    const component = snapshot.components.find((item) => item.id === id);
+    if (component) return snapshot.files.filter((file) => file.componentId === id);
+  }
+  if (kind === 'edge') {
+    const edge = snapshot.edges.find((item) => item.id === id);
+    if (edge) return snapshot.files.filter((file) => file.id === edge.sourceId || file.id === edge.targetId);
+  }
+  const file = snapshot.files.find((item) =>
+    kind === 'file' ? item.id === id : kind === 'symbol' && item.symbols.some((symbol) => symbol.id === id)
+  );
+  if (file) return [file];
+  throw new Error('This item is missing from the current snapshot.');
+}
+
+function interpretationFingerprint(snapshot, rules, selection, result) {
+  const subjects = selectedFiles(snapshot, selection);
+  const ids = new Set([
+    ...subjects.map((file) => file.id),
+    ...(result.observedFileIds ?? result.metadata?.observedFileIds ?? []),
+    ...result.references.map((ref) => ref.fileId),
+  ]);
+  for (const group of result.groups ?? []) for (const fileId of group.fileIds) ids.add(fileId);
+  for (const record of [...(result.evidence ?? []), ...(result.relationships ?? [])]) {
+    for (const ref of record.references ?? []) ids.add(ref.fileId);
+  }
+  const edges = snapshot.edges.filter((edge) => ids.has(edge.sourceId) || ids.has(edge.targetId));
+  const support = new Set([...ids, ...edges.flatMap((edge) => [edge.sourceId, edge.targetId])]);
+  const documents = snapshot.files.filter((file) => support.has(file.id)).map((file) => [file.id, file.hash]);
+  const relevant = rules.filter(
+    (item) =>
+      (result.ruleIds ?? result.metadata?.ruleIds ?? []).includes(item.rule.id) ||
+      item.evaluation.included.some((id) => ids.has(id))
+  );
+  return digest([selection, documents, edges, relevant.map((item) => [item.rule, item.stale])]);
+}
+
+function materializeRules(entries, snapshot) {
+  return entries.map((entry) => ({ ...entry, evaluation: evaluateRule(snapshot, entry.rule) }));
+}
+
+async function readRules(dir, snapshot, previous = []) {
+  const entries = [];
+  const errors = [];
+  for (const name of (await readdir(dir)).filter((name) => /\.ya?ml$/i.test(name)).sort()) {
+    try {
+      const filename = path.join(dir, name);
+      if (!inside(dir, await realpath(filename)) || (await stat(filename)).size > 65536)
+        throw new Error('Rule must be a local YAML file under 64 KiB.');
+      const raw = await readFile(filename, 'utf8');
+      const rule = parseRule(raw);
+      if (entries.some((item) => item.rule.id === rule.id)) throw new Error('Duplicate rule ID ' + rule.id);
+      entries.push({ name, raw, rule, stale: false });
+    } catch (error) {
+      errors.push(name + ' — ' + error.message);
+      const good = previous.find((item) => item.name === name);
+      if (good && !entries.some((item) => item.rule.id === good.rule.id))
+        entries.push({ ...good, stale: true });
+    }
+  }
+  return { rules: materializeRules(entries, snapshot), ruleErrors: errors };
+}
+
+/** Keep a repository's map, editable rules, and source-linked explanations together in a separate local workspace. */
+export function createWorkspace(
+  base = process.env.CTHRU_WORKSPACE || path.join(os.homedir(), '.cthru-workspace')
+) {
+  let current;
+  let dir;
+  const basePath = path.resolve(base);
+  const lastFile = path.join(basePath, 'last.json');
+
+  async function persist(candidate, folder = dir) {
+    await atomicWrite(path.join(folder, 'analysis.json'), JSON.stringify(candidate));
+  }
+
+  function withCacheState(candidate) {
+    const explanations = {};
+    for (const [key, entry] of Object.entries(candidate.explanations ?? {})) {
+      try {
+        const signature = interpretationFingerprint(
+          candidate.snapshot,
+          candidate.rules,
+          entry.selection,
+          entry.result
+        );
+        explanations[key] = {
+          ...entry,
+          stale: signature !== entry.fingerprint || entry.model !== modelSettings().model,
+        };
+      } catch {
+        explanations[key] = { ...entry, stale: true };
+      }
+    }
+    return { ...candidate, explanations };
+  }
+
+  async function scan(root) {
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
+    const canonical = await realpath(path.resolve(root));
+    // Check before creating storage, including when an ancestor of the workspace is selected.
+    let actualBase = basePath;
+    let existing = basePath;
+    while (true) {
+      try {
+        actualBase = path.join(await realpath(existing), path.relative(existing, basePath));
+        break;
+      } catch (error) {
+        if (error.code !== 'ENOENT' || existing === path.dirname(existing)) throw error;
+        existing = path.dirname(existing);
+      }
+    }
+    if (inside(canonical, actualBase) || inside(actualBase, canonical))
+      throw new Error('Choose a repository separate from the Cthru analysis workspace.');
+    const snapshot = await scanRepository(canonical);
+    const folder = path.join(actualBase, digest(canonical).slice(0, 20));
+    await mkdir(folder, { recursive: true });
+    if (path.relative(folder, await realpath(folder)) !== '') throw new Error('Invalid workspace directory.');
+    const ruleDir = path.join(folder, 'rules');
+    await mkdir(ruleDir, { recursive: true });
+    if (path.relative(ruleDir, await realpath(ruleDir)) !== '') throw new Error('Invalid rules directory.');
+    const previous = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
+    const readFailure = snapshot.warnings.find((warning) =>
+      ['directory-read-error', 'read-error', 'stat-error'].includes(warning.code)
+    );
+    if (previous && readFailure)
+      throw new Error(
+        'Scan could not read ' +
+          (readFailure.path || 'the repository') +
+          '. The previous snapshot was retained.'
+      );
+    const { rules, ruleErrors } = await readRules(path.join(folder, 'rules'), snapshot, previous?.rules);
+    const candidate = withCacheState({
+      version: 1,
+      snapshot,
+      rules,
+      ruleErrors,
+      explanations: previous?.explanations ?? {},
+      investigations: previous?.investigations ?? {},
+    });
+    await persist(candidate, folder);
+    await atomicWrite(lastFile, JSON.stringify({ root: canonical }));
+    current = candidate;
+    dir = folder;
+    return state();
+  }
+
+  function state() {
+    if (!current) return { snapshot: null, model: modelSettings(), workspace: basePath };
+    const relationships = analyzeRuleRelationships(
+      current.snapshot,
+      current.rules.map((entry) => entry.rule)
+    );
+    return { ...current, relationships, model: modelSettings(), workspace: dir };
+  }
+
+  async function initialize(defaultRoot) {
+    let root = defaultRoot;
+    if (!root) {
+      const last = JSON.parse((await optionalText(lastFile)) ?? 'null');
+      root = last?.root;
+    }
+    root ||= process.cwd();
+    try {
+      await scan(root);
+    } catch (error) {
+      const folder = path.join(basePath, digest(root).slice(0, 20));
+      const saved = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
+      if (saved?.version === 1 && saved.snapshot.root === root) {
+        current = withCacheState(saved);
+        dir = folder;
+      }
+      throw error;
+    }
+  }
+
+  function guard(request) {
+    if (!current || request.root !== current.snapshot.root || request.revision !== current.snapshot.revision)
+      throw new Error('The active snapshot changed. Reload the map and try again.');
+  }
+
+  async function saveRule(raw, name, previousRaw) {
+    if (typeof raw !== 'string' || Buffer.byteLength(raw) > 65536)
+      throw new Error('Rule YAML must be under 64 KiB.');
+    const rule = parseRule(raw);
+    const existing = current.rules.find((item) => item.name === name);
+    if (name && !existing) throw new Error('The saved rule changed. Refresh and try again.');
+    if (existing && existing.rule.id !== rule.id) throw new Error('Keep the saved rule ID stable.');
+    if (current.rules.some((item) => item.rule.id === rule.id && item !== existing))
+      throw new Error('This rule ID already exists.');
+    const fileName = existing?.name ?? rule.id + '.yaml';
+    if (path.basename(fileName) !== fileName || !/^[a-zA-Z0-9_.-]+\.ya?ml$/.test(fileName))
+      throw new Error('Use a filename-safe rule ID.');
+    const ruleDir = path.join(dir, 'rules');
+    if (path.relative(ruleDir, await realpath(ruleDir)) !== '')
+      throw new Error('Rules directory moved. Refresh the workspace.');
+    const filename = path.join(ruleDir, fileName);
+    if ((await optionalText(filename)) !== (previousRaw ?? null))
+      throw new Error('This rule file changed on disk. Refresh to load the latest version.');
+    const rules = materializeRules(
+      [...current.rules.filter((item) => item !== existing), { name: fileName, raw, rule, stale: false }],
+      current.snapshot
+    );
+    const candidate = withCacheState({ ...current, rules });
+    await atomicWrite(filename, raw);
+    await persist(candidate);
+    current = candidate;
+    return state();
+  }
+
+  async function explain(selection, force = false) {
+    const key = JSON.stringify([selection.kind, selection.id]);
+    const cached = current.explanations[key];
+    if (cached && !cached.stale && !force) return cached;
+    const files = new Set(selectedFiles(current.snapshot, selection).map((file) => file.id));
+    const rules = current.rules
+      .filter((item) => !item.stale && item.evaluation.included.some((id) => files.has(id)))
+      .map((item) => item.rule);
+    let result;
+    try {
+      result = await interpret(current.snapshot, selection, { rules });
+    } catch (error) {
+      const attempt = {
+        status: 'failed',
+        code: error.code || 'MODEL_UNAVAILABLE',
+        revision: current.snapshot.revision,
+        at: new Date().toISOString(),
+      };
+      const candidate = { ...current, investigations: { ...current.investigations, [key]: attempt } };
+      await persist(candidate);
+      current = candidate;
+      throw error;
+    }
+    const entry = {
+      selection,
+      result,
+      model: modelSettings().model,
+      generatedAt: new Date().toISOString(),
+      stale: false,
+      fingerprint: interpretationFingerprint(current.snapshot, current.rules, selection, result),
+    };
+    const attempt = { status: 'completed', at: entry.generatedAt, revision: current.snapshot.revision };
+    const candidate = {
+      ...current,
+      explanations: { ...current.explanations, [key]: entry },
+      investigations: { ...current.investigations, [key]: attempt },
+    };
+    await persist(candidate);
+    current = candidate;
+    return entry;
+  }
+
+  return {
+    state,
+    scan,
+    initialize,
+    guard,
+    saveRule,
+    explain,
+    refresh: () => scan(current.snapshot.root),
+    source: (fileId, start, end) => readSource(current.snapshot, fileId, start, end),
+    preview: (raw, name) =>
+      evaluateRule(
+        current.snapshot,
+        parseRule(raw),
+        current.rules.find((item) => item.name === name)?.rule ?? null
+      ),
+  };
+}

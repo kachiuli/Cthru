@@ -1,0 +1,129 @@
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createWorkspace } from './workspace.js';
+
+const project = fileURLToPath(new URL('../../', import.meta.url));
+const example = new URL('../../examples/component-boundary.yaml', import.meta.url);
+const types = {
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.html': 'text/html',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+};
+
+async function body(request) {
+  if (!request.headers['content-type']?.startsWith('application/json'))
+    throw new Error('Send a JSON request.');
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 131072) throw new Error('Request is too large.');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+export function createApp(workspace, initialError = '') {
+  let queue = Promise.resolve();
+  const server = http.createServer(async (request, response) => {
+    const send = (status, value) => {
+      response.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      response.end(JSON.stringify(value));
+    };
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    );
+    const port = server.address().port;
+    const host = request.headers.host;
+    if (
+      !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
+      (request.headers.origin && request.headers.origin !== 'http://' + host)
+    ) {
+      send(403, { error: 'This workspace is available from its local address only.' });
+      return;
+    }
+    const url = new URL(request.url, 'http://' + host);
+    try {
+      if (url.pathname === '/api/state' && request.method === 'GET')
+        return send(200, { ...workspace.state(), initialError });
+      if (url.pathname === '/api/example' && request.method === 'GET')
+        return send(200, { raw: await readFile(example, 'utf8') });
+      if (url.pathname.startsWith('/api/') && request.method === 'POST') {
+        const data = await body(request);
+        const operation = async () => {
+          if (url.pathname === '/api/open') {
+            const result = await workspace.scan(data.path);
+            initialError = '';
+            return result;
+          }
+          workspace.guard(data);
+          switch (url.pathname) {
+            case '/api/refresh': {
+              const result = await workspace.refresh();
+              initialError = '';
+              return result;
+            }
+            case '/api/source':
+              return workspace.source(data.fileId, data.startLine ?? 1, data.endLine ?? 80);
+            case '/api/preview':
+              return workspace.preview(data.raw, data.name);
+            case '/api/rules':
+              return workspace.saveRule(data.raw, data.name, data.previousRaw);
+            case '/api/explain':
+              return workspace.explain(data.selection, data.force);
+            default:
+              throw new Error('Unknown workspace operation.');
+          }
+        };
+        const pending = queue.then(operation);
+        queue = pending.catch(() => {});
+        return send(200, await pending);
+      }
+      if (request.method !== 'GET') return send(405, { error: 'Method unavailable.' });
+      let filename;
+      if (url.pathname === '/') filename = path.join(project, 'src/web/index.html');
+      else if (/^\/(app\.(js|css)|fonts\/[\w.-]+\.woff2)$/.test(url.pathname))
+        filename = path.join(project, 'dist', url.pathname.slice(1));
+      else if (/^\/icons\/[a-z0-9-]+\.svg$/.test(url.pathname))
+        filename = path.join(project, 'node_modules/lucide-static', url.pathname.slice(1));
+      else if (url.pathname === '/favicon.svg') filename = path.join(project, 'src/web/favicon.svg');
+      else return send(404, { error: 'File not found.' });
+      const bytes = await readFile(filename);
+      response.writeHead(200, { 'Content-Type': types[path.extname(filename)], 'Cache-Control': 'no-cache' });
+      response.end(bytes);
+    } catch (error) {
+      send(error.code === 'ENOENT' ? 404 : 400, { error: error.message });
+    }
+  });
+  return server;
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  const workspace = createWorkspace();
+  let initialError = '';
+  try {
+    await workspace.initialize(process.argv[2]);
+  } catch (error) {
+    initialError = error.message;
+    console.error('Initial scan:', initialError);
+  }
+  const server = createApp(workspace, initialError);
+  const port = Number(process.env.CTHRU_PORT || 4317);
+  server.on('error', (error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+  server.listen(port, '127.0.0.1', () =>
+    console.log('Cthru is running at http://127.0.0.1:' + server.address().port)
+  );
+}

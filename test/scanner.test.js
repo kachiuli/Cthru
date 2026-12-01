@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { readSource, scan } from "../src/scanner.js";
+
+async function repository(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-scanner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, "src", "feature"), { recursive: true });
+  await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "fixture" }));
+  return root;
+}
+
+test("extracts files, declarations, exports, and typed dependency edges", async (t) => {
+  const root = await repository(t);
+  await writeFile(
+    path.join(root, "src", "types.ts"),
+    "export type Room = { id: string };\n",
+  );
+  await writeFile(
+    path.join(root, "src", "state.ts"),
+    [
+      "import type { Room } from './types.js';",
+      "/** Loads saved state. */",
+      "export function loadRoom(id: string): Room { return { id }; }",
+      "const internal = (value: number): number => value + 1;",
+      "export const version = () => 1;",
+      "export class Store { save(room: Room): void {} }",
+      "export { Room as SavedRoom } from './types.js';",
+    ].join("\n"),
+  );
+  await writeFile(path.join(root, "README.md"), "fixture");
+
+  const snapshot = await scan(root);
+  assert.equal(snapshot.name, "fixture");
+  assert.match(snapshot.revision, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(snapshot.files.length, 4);
+  assert.equal(snapshot.files.find((file) => file.path === "README.md").supported, false);
+
+  const state = snapshot.files.find((file) => file.path === "src/state.ts");
+  assert.equal(state.package, ".");
+  assert.equal(state.component, "src");
+  assert.deepEqual(state.exports, ["SavedRoom", "Store", "loadRoom", "version"]);
+  assert.equal(state.symbols.find((symbol) => symbol.name === "loadRoom").doc, "Loads saved state.");
+  assert.ok(state.symbols.some((symbol) => symbol.name === "internal"));
+  const store = state.symbols.find((symbol) => symbol.name === "Store");
+  assert.equal(state.symbols.find((symbol) => symbol.name === "save").parentId, store.id);
+
+  const typeImport = snapshot.edges.find((edge) => edge.kind === "import");
+  assert.equal(typeImport.to, "src/types.ts");
+  assert.equal(typeImport.status, "resolved");
+  assert.equal(typeImport.typeOnly, true);
+  assert.equal(snapshot.edges.find((edge) => edge.kind === "reexport").typeOnly, false);
+});
+
+test("resolves tsconfig aliases and labels external and unresolved references", async (t) => {
+  const root = await repository(t);
+  await writeFile(
+    path.join(root, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@app/*": ["src/*"] } } }),
+  );
+  await writeFile(path.join(root, "src", "feature", "value.ts"), "export const value = 1;\n");
+  await writeFile(
+    path.join(root, "src", "main.ts"),
+    [
+      "import { value } from '@app/feature/value';",
+      "import fs from 'node:fs';",
+      "import missing from './missing.js';",
+      "export const lazy = () => import('./feature/value.js');",
+    ].join("\n"),
+  );
+
+  const snapshot = await scan(root);
+  const bySpecifier = new Map(snapshot.edges.map((edge) => [edge.specifier, edge]));
+  assert.equal(bySpecifier.get("@app/feature/value").to, "src/feature/value.ts");
+  assert.equal(bySpecifier.get("node:fs").status, "external");
+  assert.equal(bySpecifier.get("./missing.js").status, "unresolved");
+  assert.equal(bySpecifier.get("./feature/value.js").kind, "dynamic");
+});
+
+test("safe source reads detect stale content and block sensitive paths", async (t) => {
+  const root = await repository(t);
+  const sourcePath = path.join(root, "src", "state.ts");
+  await writeFile(sourcePath, "export const state = 1;\n");
+  await writeFile(path.join(root, ".env"), "TOKEN=secret\n");
+  const snapshot = await scan(root);
+
+  assert.equal(await readSource(snapshot, "src/state.ts"), "export const state = 1;\n");
+  await assert.rejects(() => readSource(snapshot, ".env"), /credential material/);
+  await assert.rejects(() => readSource(snapshot, "../outside.ts"), /normalized/);
+
+  await writeFile(sourcePath, "export const state = 2;\n");
+  await assert.rejects(() => readSource(snapshot, "src/state.ts"), /changed/);
+});
+
+test("skips symbolic links instead of traversing them", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("Creating symlinks commonly requires elevated Windows privileges");
+  }
+  const root = await repository(t);
+  await writeFile(path.join(root, "src", "real.ts"), "export const real = true;\n");
+  await symlink(path.join(root, "src", "real.ts"), path.join(root, "src", "linked.ts"));
+
+  const snapshot = await scan(root);
+  assert.equal(snapshot.files.some((file) => file.path === "src/linked.ts"), false);
+  assert.ok(snapshot.warnings.some((warning) => warning.code === "symlink-skipped"));
+});

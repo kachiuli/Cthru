@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  RuleValidationError,
+  analyzeRuleRelationships,
+  evaluateRule,
+  parseRule,
+} from '../src/server/rules.js';
+
+const snapshot = {
+  revision: 'sha256:example',
+  files: [
+    { id: 'file:server', path: 'src/server/app.js', componentId: 'component:server', supported: true },
+    { id: 'file:test', path: 'src/server/app.test.js', componentId: 'component:server', supported: true },
+    { id: 'file:analysis', path: 'src/analysis/scanner.js', componentId: 'component:analysis', supported: true },
+    { id: 'file:types', path: 'src/analysis/types.ts', componentId: 'component:analysis', supported: true },
+    { id: 'file:asset', path: 'src/server/schema.sql', componentId: 'component:server', supported: false },
+  ],
+  components: [
+    { id: 'component:server', name: 'server', path: 'src/server', fileIds: ['file:server', 'file:test', 'file:asset'] },
+    { id: 'component:analysis', name: 'analysis', path: 'src/analysis', fileIds: ['file:analysis', 'file:types'] },
+  ],
+  packages: [
+    { id: 'package:app', name: 'app', path: '.', fileIds: ['file:server', 'file:test', 'file:analysis', 'file:types'] },
+  ],
+  edges: [
+    {
+      id: 'edge:value', sourceId: 'file:server', targetId: 'file:analysis', specifier: '../analysis/scanner.js',
+      kind: 'import', typeOnly: false, line: 3, resolution: 'internal',
+      bindings: [{ name: 'ScannerOptions', typeOnly: true }, { name: 'scanRepository', typeOnly: false }],
+    },
+    {
+      id: 'edge:type', sourceId: 'file:server', targetId: 'file:types', specifier: '../analysis/types.js',
+      kind: 'import', typeOnly: true, line: 4, resolution: 'internal',
+    },
+    {
+      id: 'edge:missing', sourceId: 'file:test', targetId: null, specifier: './missing.js',
+      kind: 'import', typeOnly: false, line: 2, resolution: 'unresolved',
+    },
+  ],
+};
+
+const ruleText = `
+id: server-analysis-boundary
+title: Keep the scanner behind a boundary
+requirement: Server files may not directly import analysis implementation files.
+categories: [Codebase, Static analysis]
+scope:
+  include: [src/server/**]
+  exclude: ["**/*.test.js"]
+rationale: Request handling and analysis should remain independently understandable.
+check:
+  kind: forbid-import
+  targets: [src/analysis/**]
+evidence:
+  - Current structural import graph
+`;
+
+test('parses the compact rule schema and normalizes its fields', () => {
+  const rule = parseRule(ruleText);
+  assert.equal(rule.id, 'server-analysis-boundary');
+  assert.deepEqual(rule.categories, ['Codebase', 'Static analysis']);
+  assert.deepEqual(rule.include, ['src/server/**']);
+  assert.deepEqual(rule.exclude, ['**/*.test.js']);
+  assert.deepEqual(rule.check, { kind: 'forbid-import', targets: ['src/analysis/**'] });
+});
+
+test('rejects unknown categories and unsupported checks', () => {
+  assert.throws(
+    () => parseRule(ruleText.replace('Static analysis', 'Zoom level').replace('forbid-import', 'guess')),
+    (error) => error instanceof RuleValidationError
+      && error.errors.some((message) => message.includes('Unknown Poteto category'))
+      && error.errors.some((message) => message.includes('check.kind')),
+  );
+});
+
+test('resolves scope without pulling dependency targets into scope', () => {
+  const result = evaluateRule(snapshot, parseRule(ruleText));
+  assert.deepEqual(result.included.sort(), ['file:asset', 'file:server']);
+  assert.deepEqual(result.excluded, ['file:test']);
+  assert.deepEqual(result.components, ['component:server']);
+  assert.equal(result.status, 'violation-found');
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].edgeId, 'edge:value');
+  assert.match(result.findings[0].message, /mixed type\/value import/i);
+  assert.ok(!result.included.includes('file:analysis'));
+  assert.equal(result.evaluations.find((item) => item.fileId === 'file:asset').status, 'not-evaluated');
+});
+
+test('does not treat a type-only import as an executable violation', () => {
+  const typeOnlySnapshot = {
+    ...snapshot,
+    files: snapshot.files.filter((file) => file.id !== 'file:asset'),
+    edges: snapshot.edges.filter((edge) => edge.id === 'edge:type'),
+  };
+  const result = evaluateRule(typeOnlySnapshot, parseRule(ruleText));
+  assert.equal(result.status, 'no-violation-found');
+  assert.deepEqual(result.findings, []);
+});
+
+test('reports unresolved imports rather than treating missing evidence as a pass', () => {
+  const rule = parseRule(ruleText.replace('exclude: ["**/*.test.js"]', 'exclude: []'));
+  const result = evaluateRule(snapshot, rule);
+  const unresolved = result.findings.find((finding) => finding.edgeId === 'edge:missing');
+  assert.equal(unresolved.status, 'unresolved');
+  assert.match(unresolved.message, /not counted as a pass/);
+});
+
+test('does not pass a file with incomplete parsing', () => {
+  const incomplete = {
+    ...snapshot,
+    files: snapshot.files
+      .filter((file) => file.id !== 'file:asset')
+      .map((file) => file.id === 'file:server'
+        ? { ...file, analysisComplete: false, parseDiagnostics: [{ line: 7, message: "'}' expected." }] }
+        : { ...file, analysisComplete: true, parseDiagnostics: [] }),
+    edges: snapshot.edges.filter((edge) => edge.id === 'edge:type'),
+  };
+  const result = evaluateRule(incomplete, parseRule(ruleText));
+  assert.equal(result.status, 'unresolved');
+  assert.equal(result.evaluations.find((item) => item.fileId === 'file:server').status, 'unresolved');
+  assert.equal(result.findings[0].line, 7);
+  assert.match(result.findings[0].message, /Structural parsing is incomplete/);
+});
+
+test('does not pass when project configuration left dependency resolution incomplete', () => {
+  const incomplete = {
+    ...snapshot,
+    dependencyResolutionComplete: false,
+    files: snapshot.files.filter((file) => file.id !== 'file:asset'),
+    edges: snapshot.edges.filter((edge) => edge.id === 'edge:type'),
+  };
+  const result = evaluateRule(incomplete, parseRule(ruleText));
+  assert.equal(result.status, 'unresolved');
+  assert.match(result.findings[0].message, /Hidden alias targets were not counted as a pass/);
+});
+
+test('previews added and removed files against a saved rule scope', () => {
+  const rule = parseRule(ruleText);
+  const saved = { ...rule, include: ['src/analysis/**'], exclude: [] };
+  const result = evaluateRule(snapshot, rule, saved);
+  assert.deepEqual(result.added.sort(), ['file:asset', 'file:server']);
+  assert.deepEqual(result.removed.sort(), ['file:analysis', 'file:types']);
+});
+
+test('reports overlapping rule scopes independently from conflicts', () => {
+  const first = parseRule(ruleText);
+  const second = { ...first, id: 'another-server-boundary', title: 'A related requirement' };
+  const relationships = analyzeRuleRelationships(snapshot, [first, second]);
+  assert.equal(relationships.overlaps.length, 1);
+  assert.deepEqual(relationships.overlaps[0].fileIds.sort(), ['file:asset', 'file:server']);
+  assert.equal(relationships.conflicts.length, 0);
+});
+
+test('reports an explicit allow/forbid conflict only for the same source and target', () => {
+  const forbidden = parseRule(ruleText);
+  const allowed = parseRule(ruleText
+    .replace('id: server-analysis-boundary', 'id: scanner-import-exception')
+    .replace('title: Keep the scanner behind a boundary', 'title: Permit the scanner adapter')
+    .replace('requirement: Server files may not directly import analysis implementation files.', 'requirement: The server adapter may directly import scanner implementation files.')
+    .replace('include: [src/server/**]', 'include: [src/server/app.js]')
+    .replace('kind: forbid-import', 'kind: allow-import')
+    .replace('targets: [src/analysis/**]', 'targets: [src/analysis/scanner.js]'));
+
+  const relationships = analyzeRuleRelationships(snapshot, [forbidden, allowed]);
+  assert.equal(relationships.conflicts.length, 1);
+  assert.deepEqual(relationships.conflicts[0].sourceFileIds, ['file:server']);
+  assert.deepEqual(relationships.conflicts[0].targetFileIds, ['file:analysis']);
+  assert.match(relationships.conflicts[0].message, /both forbid and allow/);
+  assert.equal(evaluateRule(snapshot, allowed).status, 'not-evaluated');
+});
+
+test('does not report allow/forbid conflicts when only source or target scopes overlap', () => {
+  const forbidden = parseRule(ruleText);
+  const differentTarget = parseRule(ruleText
+    .replace('id: server-analysis-boundary', 'id: type-import-exception')
+    .replace('kind: forbid-import', 'kind: allow-import')
+    .replace('targets: [src/analysis/**]', 'targets: [src/web/**]'));
+  const differentSource = parseRule(ruleText
+    .replace('id: server-analysis-boundary', 'id: analysis-exception')
+    .replace('include: [src/server/**]', 'include: [src/analysis/**]')
+    .replace('kind: forbid-import', 'kind: allow-import'));
+
+  const relationships = analyzeRuleRelationships(snapshot, [forbidden, differentTarget, differentSource]);
+  assert.equal(relationships.conflicts.length, 0);
+});

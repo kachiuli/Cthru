@@ -1,0 +1,27 @@
+{
+  "name": "cthru",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local, source-linked architecture map for JavaScript and TypeScript repositories.",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "esbuild src/web/app.js --bundle --minify --outdir=dist --entry-names=app --loader:.woff2=file --asset-names=fonts/[name]",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test",
+    "prestart": "npm run build",
+    "start": "node src/server/http.js"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.2.0",
+    "d3-shape": "^3.2.0",
+    "lucide-static": "^0.468.0",
+    "picomatch": "^4.0.3",
+    "typescript": "~5.9.3",
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/d3-shape": "^3.1.7",
+    "esbuild": "^0.28.0"
+  }
+}

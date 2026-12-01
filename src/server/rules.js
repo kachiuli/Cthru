@@ -1,0 +1,477 @@
+import YAML from 'yaml';
+import picomatch from 'picomatch';
+
+export const POTETO_CATEGORIES = Object.freeze([
+  'Codebase',
+  'Static analysis',
+  'Verification',
+  'Prose',
+]);
+
+const RULE_ID = /^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$/;
+const MAX_RULE_BYTES = 256 * 1024;
+const IMPORT_KINDS = new Set(['import', 're-export', 'dynamic-import', 'require']);
+
+/** Parse and normalize one editable Cthru YAML rule. */
+export function parseRule(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    throw new RuleValidationError(['Rule file is empty.']);
+  }
+  if (Buffer.byteLength(text, 'utf8') > MAX_RULE_BYTES) {
+    throw new RuleValidationError(['Rule file is larger than 256 KiB.']);
+  }
+
+  let value;
+  try {
+    value = YAML.parse(text, { maxAliasCount: 0, prettyErrors: true });
+  } catch (error) {
+    throw new RuleValidationError([`Invalid YAML: ${error.message}`]);
+  }
+
+  if (!isRecord(value)) {
+    throw new RuleValidationError(['A rule must be a YAML object.']);
+  }
+
+  const include = value.scope?.include ?? value.include;
+  const exclude = value.scope?.exclude ?? value.exclude ?? [];
+  const errors = [];
+
+  requireString(value.id, 'id', errors);
+  if (typeof value.id === 'string' && !RULE_ID.test(value.id)) {
+    errors.push('id must start with a lowercase letter and contain only lowercase letters, numbers, dot, dash, or underscore.');
+  }
+  requireString(value.title, 'title', errors);
+  requireString(value.requirement, 'requirement', errors);
+  requireString(value.rationale, 'rationale', errors);
+
+  const categories = normalizeStringList(value.categories ?? value.category, 'categories', errors);
+  if (categories.length === 0) {
+    errors.push('categories must contain at least one Poteto category.');
+  }
+  for (const category of categories) {
+    if (!POTETO_CATEGORIES.includes(category)) {
+      errors.push(`Unknown Poteto category "${category}".`);
+    }
+  }
+
+  const inclusions = normalizeStringList(include, 'scope.include', errors);
+  if (inclusions.length === 0) {
+    errors.push('scope.include must contain at least one file glob, package selector, or component selector.');
+  }
+  const exclusions = normalizeStringList(exclude, 'scope.exclude', errors, { optional: true });
+  validateSelectors(inclusions, 'scope.include', errors);
+  validateSelectors(exclusions, 'scope.exclude', errors);
+
+  let check;
+  if (value.check !== undefined && value.check !== null) {
+    if (!isRecord(value.check)) {
+      errors.push('check must be an object.');
+    } else {
+      if (!['forbid-import', 'allow-import'].includes(value.check.kind)) {
+        errors.push('check.kind must be "forbid-import" or "allow-import".');
+      }
+      const targets = normalizeStringList(value.check.targets, 'check.targets', errors);
+      if (targets.length === 0) {
+        errors.push('check.targets must contain at least one target file glob, package selector, component selector, or external selector.');
+      }
+      validateSelectors(targets, 'check.targets', errors, { external: true });
+      check = { kind: value.check.kind, targets };
+    }
+  }
+
+  const evidence = normalizeStringList(value.evidence, 'evidence', errors, { optional: true });
+
+  if (errors.length > 0) {
+    throw new RuleValidationError(errors);
+  }
+
+  return {
+    id: value.id.trim(),
+    title: value.title.trim(),
+    requirement: value.requirement.trim(),
+    categories: [...new Set(categories)],
+    include: [...new Set(inclusions)],
+    exclude: [...new Set(exclusions)],
+    rationale: value.rationale.trim(),
+    ...(check ? { check } : {}),
+    ...(evidence.length > 0 ? { evidence: [...new Set(evidence)] } : {}),
+  };
+}
+
+/**
+ * Resolve a rule against a structural snapshot and evaluate its supported check.
+ * Dependencies stay in dependencyContext and never become rule subjects.
+ */
+export function evaluateRule(snapshot, rule, savedRule = null) {
+  validateEvaluationInput(snapshot, rule);
+  const index = createSnapshotIndex(snapshot);
+  const scope = resolveScope(index, rule);
+  const included = scope.filter((entry) => entry.status === 'applies').map((entry) => entry.fileId);
+  const excluded = scope.filter((entry) => entry.status === 'excluded').map((entry) => entry.fileId);
+  const savedIds = resolveSavedIds(index, savedRule);
+  const added = included.filter((fileId) => !savedIds.has(fileId));
+  const removed = [...savedIds].filter((fileId) => !included.includes(fileId));
+  const evaluations = [];
+  const findings = [];
+  const dependencyContext = [];
+
+  for (const fileId of included) {
+    const file = index.filesById.get(fileId);
+    const fileEdges = index.edgesBySource.get(fileId) ?? [];
+    dependencyContext.push(...fileEdges.map((edge) => summarizeDependency(edge, index)));
+
+    if (!rule.check) {
+      evaluations.push(fileEvaluation(file, 'not-evaluated', 'This rule has no supported structural check.'));
+      continue;
+    }
+    if (rule.check.kind === 'allow-import') {
+      evaluations.push(fileEvaluation(
+        file,
+        'not-evaluated',
+        'This explicit import permission is used to expose rule conflicts; it does not assert that an import exists or passed a check.',
+      ));
+      continue;
+    }
+    if (!file.supported) {
+      evaluations.push(fileEvaluation(file, 'not-evaluated', 'Structural analysis is unsupported for this file.'));
+      continue;
+    }
+    if (!Array.isArray(snapshot.edges)) {
+      evaluations.push(fileEvaluation(file, 'not-evaluated', 'The snapshot contains no dependency edge data.'));
+      continue;
+    }
+
+    const fileFindings = [
+      ...analysisCompletenessFindings(file, snapshot),
+      ...evaluateImportBoundary(file, fileEdges, rule.check, index),
+    ];
+    findings.push(...fileFindings);
+    const hasViolation = fileFindings.some((finding) => finding.status === 'violation-found');
+    const hasUnresolved = fileFindings.some((finding) => finding.status === 'unresolved');
+    if (hasViolation) {
+      evaluations.push(fileEvaluation(file, 'violation-found', 'At least one prohibited direct executable import was found.'));
+    } else if (hasUnresolved) {
+      evaluations.push(fileEvaluation(file, 'unresolved', 'One or more executable imports could not be resolved against this snapshot.'));
+    } else {
+      evaluations.push(fileEvaluation(file, 'no-violation-found', 'No prohibited direct executable import was found in the evaluated file.'));
+    }
+  }
+
+  const status = aggregateStatus(evaluations);
+  const componentIds = [...new Set(included.map((id) => index.filesById.get(id)?.componentId).filter(Boolean))];
+
+  return {
+    ruleId: rule.id,
+    status,
+    statusLabel: statusLabel(status),
+    included,
+    excluded,
+    added,
+    removed,
+    components: componentIds,
+    scope,
+    evaluations,
+    findings,
+    dependencyContext,
+    evaluatedRevision: snapshot.revision ?? null,
+  };
+}
+
+/** Return visible scope overlaps and definition conflicts for a collection of rules. */
+export function analyzeRuleRelationships(snapshot, rules) {
+  if (!Array.isArray(rules)) {
+    throw new TypeError('rules must be an array.');
+  }
+  const index = createSnapshotIndex(snapshot);
+  const resolved = rules.map((rule, position) => ({
+    rule,
+    position,
+    files: new Set(resolveScope(index, rule).filter((entry) => entry.status === 'applies').map((entry) => entry.fileId)),
+  }));
+  const overlaps = [];
+  const conflicts = [];
+
+  for (let left = 0; left < resolved.length; left += 1) {
+    for (let right = left + 1; right < resolved.length; right += 1) {
+      const a = resolved[left];
+      const b = resolved[right];
+      const fileIds = [...a.files].filter((fileId) => b.files.has(fileId));
+      if (fileIds.length > 0) {
+        overlaps.push({ ruleIds: [a.rule.id, b.rule.id], fileIds });
+      }
+      const oppositeImportRequirements = new Set([a.rule.check?.kind, b.rule.check?.kind]);
+      if (
+        fileIds.length > 0
+        && oppositeImportRequirements.has('forbid-import')
+        && oppositeImportRequirements.has('allow-import')
+      ) {
+        const leftTargets = resolveTargetFileIds(index, a.rule.check);
+        const rightTargets = resolveTargetFileIds(index, b.rule.check);
+        const targetFileIds = [...leftTargets].filter((fileId) => rightTargets.has(fileId));
+        if (targetFileIds.length > 0) {
+          conflicts.push({
+            ruleIds: [a.rule.id, b.rule.id],
+            sourceFileIds: fileIds,
+            targetFileIds,
+            message: `Rules "${a.rule.id}" and "${b.rule.id}" both forbid and allow the same direct import boundary.`,
+          });
+        }
+      }
+    }
+  }
+  return { overlaps, conflicts };
+}
+
+export class RuleValidationError extends Error {
+  constructor(errors) {
+    super(errors.join(' '));
+    this.name = 'RuleValidationError';
+    this.errors = errors;
+  }
+}
+
+function validateEvaluationInput(snapshot, rule) {
+  if (!isRecord(snapshot) || !Array.isArray(snapshot.files)) {
+    throw new TypeError('snapshot.files must be an array.');
+  }
+  if (!isRecord(rule) || !Array.isArray(rule.include) || !Array.isArray(rule.exclude)) {
+    throw new TypeError('rule must be a normalized rule returned by parseRule.');
+  }
+}
+
+function createSnapshotIndex(snapshot) {
+  const filesById = new Map(snapshot.files.map((file) => [file.id, file]));
+  const componentsById = new Map((snapshot.components ?? []).map((component) => [component.id, component]));
+  const packagesByName = new Map();
+  for (const pkg of snapshot.packages ?? []) {
+    for (const key of [pkg.id, pkg.name, pkg.path].filter(Boolean)) {
+      packagesByName.set(String(key), pkg);
+    }
+  }
+  const edgesBySource = new Map();
+  for (const edge of snapshot.edges ?? []) {
+    const edges = edgesBySource.get(edge.sourceId) ?? [];
+    edges.push(edge);
+    edgesBySource.set(edge.sourceId, edges);
+  }
+  return { snapshot, filesById, componentsById, packagesByName, edgesBySource };
+}
+
+function resolveScope(index, rule) {
+  const scope = [];
+  for (const file of index.snapshot.files) {
+    const includeMatches = rule.include.filter((selector) => selectorMatchesFile(selector, file, index));
+    if (includeMatches.length === 0) continue;
+    const excludeMatches = rule.exclude.filter((selector) => selectorMatchesFile(selector, file, index));
+    scope.push({
+      fileId: file.id,
+      path: file.path,
+      status: excludeMatches.length > 0 ? 'excluded' : 'applies',
+      reason: excludeMatches.length > 0
+        ? `Excluded by ${excludeMatches.join(', ')}.`
+        : `Included by ${includeMatches.join(', ')}.`,
+      matchedInclusions: includeMatches,
+      matchedExclusions: excludeMatches,
+    });
+  }
+  return scope;
+}
+
+function resolveTargetFileIds(index, check) {
+  return new Set(index.snapshot.files
+    .filter((file) => check.targets.some((selector) => selectorMatchesFile(selector, file, index)))
+    .map((file) => file.id));
+}
+
+function resolveSavedIds(index, savedRule) {
+  if (!savedRule) return new Set();
+  if (Array.isArray(savedRule.included)) return new Set(savedRule.included);
+  if (Array.isArray(savedRule.include) && Array.isArray(savedRule.exclude)) {
+    return new Set(resolveScope(index, savedRule).filter((entry) => entry.status === 'applies').map((entry) => entry.fileId));
+  }
+  return new Set();
+}
+
+function selectorMatchesFile(selector, file, index) {
+  if (selector.startsWith('package:')) {
+    const key = selector.slice('package:'.length);
+    const pkg = index.packagesByName.get(key);
+    return Boolean(pkg?.fileIds?.includes(file.id));
+  }
+  if (selector.startsWith('component:')) {
+    const key = selector.slice('component:'.length);
+    const component = index.componentsById.get(key)
+      ?? [...index.componentsById.values()].find((item) => item.name === key || item.path === key);
+    return file.componentId === component?.id || Boolean(component?.fileIds?.includes(file.id));
+  }
+  if (selector.startsWith('file:')) {
+    return normalizedGlob(selector.slice('file:'.length))(normalizePath(file.path));
+  }
+  return normalizedGlob(selector)(normalizePath(file.path));
+}
+
+function evaluateImportBoundary(file, edges, check, index) {
+  const findings = [];
+  for (const edge of edges) {
+    if (!IMPORT_KINDS.has(edge.kind)) continue;
+    const executable = executableImportState(edge);
+    if (!executable.hasExecutable) continue;
+
+    const target = index.filesById.get(edge.targetId);
+    const resolution = edge.resolution ?? (target ? 'internal' : 'unresolved');
+    const mixedQualifier = executable.isMixed ? 'mixed type/value ' : '';
+
+    if (resolution === 'unresolved' || (resolution === 'internal' && !target)) {
+      findings.push({
+        fileId: file.id,
+        edgeId: edge.id,
+        line: edge.line ?? null,
+        status: 'unresolved',
+        message: `Could not resolve ${mixedQualifier}${edge.kind} "${edge.specifier ?? '(unknown)'}" against this snapshot. It was not counted as a pass.`,
+        sourcePath: file.path,
+        targetPath: null,
+      });
+      continue;
+    }
+
+    const matchesTarget = target
+      ? check.targets.some((selector) => selectorMatchesFile(selector, target, index))
+      : check.targets.some((selector) => selector.startsWith('external:') && normalizedGlob(selector.slice(9))(edge.specifier ?? ''));
+    if (!matchesTarget) continue;
+
+    findings.push({
+      fileId: file.id,
+      edgeId: edge.id,
+      line: edge.line ?? null,
+      status: 'violation-found',
+      message: `${capitalize(mixedQualifier)}${edge.kind} "${edge.specifier}" directly references a prohibited target. This establishes an import dependency, not a function call.`,
+      sourcePath: file.path,
+      targetFileId: target?.id ?? null,
+      targetPath: target?.path ?? edge.specifier,
+    });
+  }
+  return findings;
+}
+
+function analysisCompletenessFindings(file, snapshot) {
+  const findings = [];
+  if (file.analysisComplete === false) {
+    const diagnostics = Array.isArray(file.parseDiagnostics) ? file.parseDiagnostics : [];
+    findings.push({
+      fileId: file.id,
+      line: diagnostics[0]?.line ?? null,
+      status: 'unresolved',
+      message: diagnostics.length > 0
+        ? `Structural parsing is incomplete: ${diagnostics.map((item) => item.message).join(' ')}`
+        : 'Structural parsing is incomplete for this file. Missing relationships were not counted as a pass.',
+      sourcePath: file.path,
+      targetPath: null,
+      diagnostics,
+    });
+  }
+  if (snapshot.dependencyResolutionComplete === false) {
+    findings.push({
+      fileId: file.id,
+      line: null,
+      status: 'unresolved',
+      message: 'Dependency resolution is incomplete because a JavaScript or TypeScript configuration could not be resolved. Hidden alias targets were not counted as a pass.',
+      sourcePath: file.path,
+      targetPath: null,
+    });
+  }
+  return findings;
+}
+
+function executableImportState(edge) {
+  if (edge.typeOnly === true) return { hasExecutable: false, isMixed: false };
+  if (!Array.isArray(edge.bindings) || edge.bindings.length === 0) {
+    return { hasExecutable: true, isMixed: false };
+  }
+  const hasType = edge.bindings.some((binding) => binding.typeOnly === true);
+  const hasExecutable = edge.bindings.some((binding) => binding.typeOnly !== true);
+  return { hasExecutable, isMixed: hasType && hasExecutable };
+}
+
+function summarizeDependency(edge, index) {
+  const target = index.filesById.get(edge.targetId);
+  return {
+    edgeId: edge.id,
+    sourceFileId: edge.sourceId,
+    targetFileId: target?.id ?? null,
+    targetPath: target?.path ?? null,
+    specifier: edge.specifier ?? null,
+    kind: edge.kind,
+    typeOnly: edge.typeOnly === true,
+    resolution: edge.resolution ?? (target ? 'internal' : 'unresolved'),
+    line: edge.line ?? null,
+  };
+}
+
+function fileEvaluation(file, status, reason) {
+  return { fileId: file.id, path: file.path, status, statusLabel: statusLabel(status), reason };
+}
+
+function aggregateStatus(evaluations) {
+  if (evaluations.some((item) => item.status === 'violation-found')) return 'violation-found';
+  if (evaluations.some((item) => item.status === 'unresolved')) return 'unresolved';
+  if (evaluations.length === 0 || evaluations.some((item) => item.status === 'not-evaluated')) return 'not-evaluated';
+  return 'no-violation-found';
+}
+
+function statusLabel(status) {
+  return ({
+    'violation-found': 'Violation found',
+    'no-violation-found': 'No violation found within the evaluated scope',
+    'not-evaluated': 'Not evaluated',
+    unresolved: 'Unresolved or stale evidence',
+  })[status] ?? status;
+}
+
+function normalizedGlob(pattern) {
+  return picomatch(normalizePath(pattern), { dot: true, nocase: process.platform === 'win32' });
+}
+
+function normalizePath(value) {
+  return String(value ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+}
+
+function validateSelectors(selectors, field, errors, options = {}) {
+  for (const selector of selectors) {
+    if (selector.includes('\0')) {
+      errors.push(`${field} contains a null byte.`);
+      continue;
+    }
+    const knownPrefix = ['package:', 'component:', 'file:'].some((prefix) => selector.startsWith(prefix));
+    const external = options.external && selector.startsWith('external:');
+    if ((knownPrefix || external) && selector.slice(selector.indexOf(':') + 1).trim() === '') {
+      errors.push(`${field} contains an empty selector.`);
+    }
+  }
+}
+
+function normalizeStringList(value, field, errors, options = {}) {
+  if (value === undefined || value === null) {
+    if (!options.optional) errors.push(`${field} is required.`);
+    return [];
+  }
+  const list = Array.isArray(value) ? value : [value];
+  if (list.some((item) => typeof item !== 'string' || item.trim() === '')) {
+    errors.push(`${field} must contain only non-empty strings.`);
+    return [];
+  }
+  return list.map((item) => item.trim());
+}
+
+function requireString(value, field, errors) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    errors.push(`${field} must be a non-empty string.`);
+  }
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function capitalize(value) {
+  return value.length > 0 ? value[0].toUpperCase() + value.slice(1) : '';
+}

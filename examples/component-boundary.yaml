@@ -1,0 +1,20 @@
+# Illustrative rule for analyzing the Cthru repository itself.
+# It intentionally reports the server's scanner import as a known demonstration finding.
+id: inspect-import-boundary
+title: Keep repository inspection behind the analysis boundary
+requirement: Server modules must not directly import implementation modules from src/analysis.
+categories:
+  - Codebase
+  - Static analysis
+scope:
+  include:
+    - src/server/**
+  exclude:
+    - "**/*.test.js"
+rationale: A visible boundary makes repository inspection reusable and keeps request handling focused on transport and persistence.
+check:
+  kind: forbid-import
+  targets:
+    - src/analysis/**
+evidence:
+  - Structural imports from the current repository snapshot
