@@ -292,8 +292,14 @@ async function act(el) {
       el.disabled = true;
       el.textContent = 'Refreshing…';
       try {
-        accept(await request('refresh', {}));
-        notice('Snapshot and workspace rules refreshed.');
+        const active = await request('health');
+        if (active.repositoryId !== view.repositoryId) {
+          accept(await request('state'), true);
+          notice('Opened the repository currently selected in Cthru.');
+        } else {
+          accept(await request('refresh', { revision: active.snapshotRevision }));
+          notice('Snapshot and workspace rules refreshed.');
+        }
       } finally {
         busy = false;
         if (el.isConnected) render();

@@ -27,8 +27,8 @@
         },
         {
           "fileId": "file:src%2Fweb%2Fapp.js",
-          "startLine": 541,
-          "endLine": 551
+          "startLine": 547,
+          "endLine": 557
         }
       ]
     },
@@ -137,8 +137,8 @@
       "evidence": [
         {
           "fileId": "file:src%2Fweb%2Fapp.js",
-          "startLine": 541,
-          "endLine": 551
+          "startLine": 547,
+          "endLine": 557
         },
         {
           "fileId": "file:src%2Fserver%2Fhttp.js",
