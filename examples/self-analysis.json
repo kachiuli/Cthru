@@ -1,0 +1,380 @@
+{
+  "groups": [
+    {
+      "id": "group:browser",
+      "title": "Repository browser",
+      "parentId": "repository",
+      "fileIds": [
+        "file:src%2Fweb%2Fapp.js",
+        "file:src%2Fweb%2Ffavicon.svg",
+        "file:src%2Fweb%2Fgraph.js",
+        "file:src%2Fweb%2Findex.html",
+        "file:src%2Fweb%2Finspector.css",
+        "file:src%2Fweb%2Finspector.js",
+        "file:src%2Fweb%2Fitems.js",
+        "file:src%2Fweb%2Flenses.css",
+        "file:src%2Fweb%2Flenses.js",
+        "file:src%2Fweb%2Fmap.ts",
+        "file:src%2Fweb%2Frule-view.css",
+        "file:src%2Fweb%2Frule-view.js",
+        "file:src%2Fweb%2Fstyle.css"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 105,
+          "endLine": 113
+        },
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 541,
+          "endLine": 551
+        }
+      ]
+    },
+    {
+      "id": "group:evidence",
+      "title": "Evidence and rule lenses",
+      "parentId": "group:browser",
+      "fileIds": [
+        "file:src%2Fweb%2Finspector.css",
+        "file:src%2Fweb%2Finspector.js",
+        "file:src%2Fweb%2Flenses.css",
+        "file:src%2Fweb%2Flenses.js",
+        "file:src%2Fweb%2Frule-view.css",
+        "file:src%2Fweb%2Frule-view.js"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fweb%2Flenses.js",
+          "startLine": 323,
+          "endLine": 348
+        }
+      ]
+    },
+    {
+      "id": "group:workspace",
+      "title": "Local analysis service",
+      "parentId": "repository",
+      "fileIds": [
+        "file:src%2Fserver%2Fagent-analysis.js",
+        "file:src%2Fserver%2Fhttp.js",
+        "file:src%2Fserver%2Fmodel.js",
+        "file:src%2Fserver%2Frules.js",
+        "file:src%2Fserver%2Fworkspace.js"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fserver%2Fhttp.js",
+          "startLine": 76,
+          "endLine": 104
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fworkspace.js",
+          "startLine": 515,
+          "endLine": 526
+        }
+      ]
+    },
+    {
+      "id": "group:scanner",
+      "title": "Source inspection",
+      "parentId": "repository",
+      "fileIds": [
+        "file:src%2Fanalysis%2Fscanner.js",
+        "file:src%2Fscanner.js"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 1,
+          "endLine": 6
+        },
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 209,
+          "endLine": 226
+        },
+        {
+          "fileId": "file:src%2Fscanner.js",
+          "startLine": 318,
+          "endLine": 333
+        }
+      ]
+    },
+    {
+      "id": "group:agent-cli",
+      "title": "Coding agent commands",
+      "parentId": "repository",
+      "fileIds": [
+        "file:src%2Fcli.js"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fcli.js",
+          "startLine": 321,
+          "endLine": 350
+        }
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "nodeId": "repository",
+      "title": "Explore a checkout and inspect the evidence behind its map",
+      "responsibility": "Cthru combines a local structural scan with saved interpretations from the coding agent. The browser lets a reader follow dependencies and inspect the source behind a claim.",
+      "basis": "inferred",
+      "inputs": [
+        "A local checkout",
+        "Versioned agent analysis or rule edits"
+      ],
+      "outputs": [
+        "A browsable architecture graph with links to snapshot source"
+      ],
+      "effects": [
+        "Stores analysis in the local analysis workspace"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 541,
+          "endLine": 551
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fhttp.js",
+          "startLine": 84,
+          "endLine": 104
+        },
+        {
+          "fileId": "file:src%2Fcli.js",
+          "startLine": 321,
+          "endLine": 331
+        }
+      ]
+    },
+    {
+      "nodeId": "symbol:src%2Fweb%2Fapp.js%23function%3AdisplaySource%3A1",
+      "title": "Show the source behind a map selection",
+      "responsibility": "Opens a numbered source window so a reader can check a claim against the selected version of the file.",
+      "basis": "inferred",
+      "inputs": [
+        "A snapshot file ID",
+        "Inclusive start and end line numbers, defaulting to lines 1–80"
+      ],
+      "outputs": [
+        "A source dialog with numbered text and links to adjacent windows",
+        "A promise that completes after rendering"
+      ],
+      "effects": [
+        "Sends a local HTTP request and updates the browser dialog"
+      ],
+      "dependencies": [
+        "The shared JSON request helper",
+        "The POST /api/source handler",
+        "showDialog"
+      ],
+      "consumers": [
+        "Source and citation actions in the browser"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 61,
+          "endLine": 75
+        },
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 99,
+          "endLine": 113
+        },
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 286,
+          "endLine": 288
+        }
+      ]
+    },
+    {
+      "nodeId": "symbol:src%2Fanalysis%2Fscanner.js%23function%3AreadSource%3A1",
+      "title": "Return a bounded window of verified source",
+      "responsibility": "Finds the selected file and turns the verified contents into a line range that the browser and agent can read.",
+      "basis": "inferred",
+      "inputs": [
+        "Structural snapshot",
+        "File ID or repository-relative path",
+        "Optional inclusive line bounds"
+      ],
+      "outputs": [
+        "Path, total line count, normalized start and end lines, and text with a maximum of 400 lines"
+      ],
+      "effects": [
+        "Reads the current file through the scanner and propagates verification errors"
+      ],
+      "dependencies": [
+        "readSnapshotSource imported from the structural scanner"
+      ],
+      "consumers": [
+        "The workspace source service"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 1,
+          "endLine": 6
+        },
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 204,
+          "endLine": 227
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fworkspace.js",
+          "startLine": 519,
+          "endLine": 524
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "relationship:inspect-source",
+      "sourceId": "symbol:src%2Fweb%2Fapp.js%23function%3AdisplaySource%3A1",
+      "targetId": "symbol:src%2Fserver%2Fhttp.js%23function%3AcreateApp%3A1%3Aarrow%3Aoperation%3A1",
+      "type": "api",
+      "basis": "inferred",
+      "operation": "POST /api/source",
+      "description": "The browser asks the local HTTP handler for the selected source lines. The handler checks the active snapshot, delegates the read to the workspace, and returns the source window as JSON.",
+      "inputs": [
+        "Checkout root and snapshot revision",
+        "File ID and inclusive startLine/endLine"
+      ],
+      "outputs": [
+        "JSON with path, totalLines, startLine, endLine and text"
+      ],
+      "effects": [
+        "Reads the selected file; the browser renders it in a dialog"
+      ],
+      "errors": [
+        "A changed checkout or fingerprint rejects the read",
+        "The browser surfaces a failed HTTP response"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 61,
+          "endLine": 75
+        },
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 105,
+          "endLine": 113
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fhttp.js",
+          "startLine": 76,
+          "endLine": 92
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fhttp.js",
+          "startLine": 107,
+          "endLine": 109
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fworkspace.js",
+          "startLine": 255,
+          "endLine": 261
+        },
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 219,
+          "endLine": 226
+        }
+      ]
+    },
+    {
+      "id": "relationship:verify-file-bytes",
+      "sourceId": "symbol:src%2Fanalysis%2Fscanner.js%23function%3AreadSource%3A1",
+      "targetId": "symbol:src%2Fscanner.js%23function%3AreadSource%3A1",
+      "type": "call",
+      "basis": "inferred",
+      "operation": "readSnapshotSource(snapshot, file.path)",
+      "description": "The line-window reader calls the imported scanner function and waits for verified text before slicing it into lines.",
+      "inputs": [
+        "The selected snapshot and its repository-relative file path"
+      ],
+      "outputs": [
+        "UTF-8 text used to produce the requested lines"
+      ],
+      "effects": [
+        "Reads file metadata and contents, then compares the content hash to the snapshot"
+      ],
+      "errors": [
+        "Changed or unreadable files reject the request"
+      ],
+      "evidence": [
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 1,
+          "endLine": 6
+        },
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 210,
+          "endLine": 216
+        },
+        {
+          "fileId": "file:src%2Fscanner.js",
+          "startLine": 318,
+          "endLine": 339
+        }
+      ]
+    }
+  ],
+  "assessments": [
+    {
+      "ruleId": "demo-source-window",
+      "fileIds": [
+        "file:src%2Fanalysis%2Fscanner.js",
+        "file:src%2Fscanner.js",
+        "file:src%2Fserver%2Fhttp.js",
+        "file:src%2Fserver%2Fworkspace.js",
+        "file:src%2Fweb%2Fapp.js"
+      ],
+      "assessment": "no-violation-found",
+      "reasoning": "I followed the source action across all five governed files. The browser attaches the checkout root and revision, the HTTP handler guards that identity, the workspace passes its current snapshot to the line reader, and the scanner compares the bytes it actually read with the recorded hash before returning text.",
+      "uncertainty": "This is a source review of the selected request path. It does not establish what happens after a response has already been displayed, and it supplies no test execution result.",
+      "evidence": [
+        {
+          "fileId": "file:src%2Fweb%2Fapp.js",
+          "startLine": 61,
+          "endLine": 75
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fhttp.js",
+          "startLine": 84,
+          "endLine": 92
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fworkspace.js",
+          "startLine": 255,
+          "endLine": 261
+        },
+        {
+          "fileId": "file:src%2Fserver%2Fworkspace.js",
+          "startLine": 523,
+          "endLine": 524
+        },
+        {
+          "fileId": "file:src%2Fanalysis%2Fscanner.js",
+          "startLine": 209,
+          "endLine": 217
+        },
+        {
+          "fileId": "file:src%2Fscanner.js",
+          "startLine": 318,
+          "endLine": 337
+        }
+      ]
+    }
+  ]
+}

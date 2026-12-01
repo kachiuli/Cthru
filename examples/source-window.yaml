@@ -1,0 +1,15 @@
+id: demo-source-window
+title: Display source from the selected snapshot
+requirement: Show source lines only when the selected file matches the active snapshot.
+categories: [Codebase, Verification]
+scope:
+  include:
+    - src/web/app.js
+    - src/server/http.js
+    - src/server/workspace.js
+    - src/server/model.js
+    - src/analysis/scanner.js
+    - src/scanner.js
+  exclude:
+    - src/server/model.js
+rationale: A source citation must open the same text that the user is inspecting.

@@ -220,6 +220,34 @@ test("interpret services bounded source tool calls before accepting the explanat
   assert.deepEqual(result.metadata.observedFileIds, ["file:src/a.js"]);
 });
 
+
+test("bounded source search reports incomplete coverage and can continue beyond the first window", async () => {
+  const id = snapshot.files[0].id;
+  const lines = Array.from({length:240},(_,i)=>i === 223 ? "return savedRoom;" : "// code");
+  const subject = {...snapshot,files:[{...snapshot.files[0],lineCount:lines.length}]};
+  let round = 0;
+  const coverages = [];
+  await interpret(subject,{kind:"repository",id:"repository"},{
+    apiKey:"fixture",
+    readSource: async (_snapshot,_file,start,end) => ({
+      startLine:start,endLine:Math.min(end,lines.length),totalLines:lines.length,text:lines.slice(start-1,end).join("\n")
+    }),
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      const output = request.input.filter(item=>item.type === "function_call_output").at(-1);
+      if (output) coverages.push(JSON.parse(output.output));
+      if (++round > 2) return response(completed(explanation({basis:"inferred",evidence:[],references:[{fileId:id,startLine:224,endLine:224}]})));
+      return response({status:"completed",output:[{type:"function_call",call_id:"s"+round,name:"search_source",
+        arguments:JSON.stringify({query:"savedRoom",fileIds:[id],startLine:round === 1 ? 1 : coverages[0].coverage[0].nextLine,maxResults:5})}]});
+    }
+  });
+  assert.equal(coverages[0].matches.length,0);
+  assert.equal(coverages[0].truncated,true);
+  assert.ok(coverages[0].coverage[0].nextLine > 1);
+  assert.equal(coverages[1].matches[0].line,224);
+  assert.equal(coverages[1].coverage[0].nextLine,null);
+});
+
 test("interpret rejects model references that are outside the snapshot", async () => {
   await assertCode(
     interpret(snapshot, { kind: "repository", id: "repository" }, {

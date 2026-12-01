@@ -1,5 +1,4 @@
 import './style.css';
-import { layoutMap } from './map.ts';
 import {
   esc,
   icon,
@@ -11,25 +10,24 @@ import {
   descriptions,
   words,
   revision,
-  edgeLabel,
-  testFile,
-  proseFile,
   buildIndex,
-  childrenOf,
   ancestry,
-  memberIds,
 } from './items.js';
 import { inspector } from './inspector.js';
 import { renderRules, openRuleEditor } from './rule-view.js';
+import { renderLens } from './lenses.js';
+import {
+  mountArchitectureGraph,
+  projectGraph,
+  renderRulePreviewGraph,
+} from './graph.js';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
 let view, idx, focus, selected;
 let page = mapPage,
-  tab = 'structure',
   offset = 0,
-  zoom = 1,
   filter = '',
   activeRule = '',
   ruleId = '';
@@ -37,11 +35,18 @@ let connectionLimit = 8,
   busy = false,
   noticeTimer,
   observedWidth = 0;
+let graphMode = 'structural',
+  includeExternal = false,
+  neighborhoodId = '',
+  graphTransform = null,
+  graphController = null,
+  currentGraph = null,
+  lensRepositoryWide = false;
 const resize = new ResizeObserver((entries) => {
   const width = Math.floor(entries[0].contentRect.width);
   if (width && width !== observedWidth) {
     observedWidth = width;
-    drawMap();
+    drawGraph();
   }
 });
 
@@ -72,7 +77,7 @@ async function request(endpoint, data) {
 function accept(next, reset = false) {
   view = next;
   if (view.snapshot) {
-    idx = buildIndex(view.snapshot);
+    idx = buildIndex(view.snapshot, view.agentAnalysis);
     focus = (!reset && focus && idx.get(focus.kind, focus.id)) || idx.root;
     selected = (!reset && selected && idx.get(selected.kind, selected.id)) || focus;
   }
@@ -81,76 +86,14 @@ function accept(next, reset = false) {
     activeRule = '';
     ruleId = '';
     offset = 0;
-    zoom = 1;
     filter = '';
-    tab = 'structure';
+    graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
+    includeExternal = false;
+    neighborhoodId = '';
+    graphTransform = null;
+    lensRepositoryWide = false;
   }
   render();
-}
-
-function modelEvidence() {
-  const rows = [];
-  for (const entry of Object.values(view.explanations ?? {})) {
-    for (const evidence of entry.result.evidence ?? []) {
-      if (evidence.category !== page) continue;
-      const related = idx.get(entry.selection.kind, entry.selection.id);
-      rows.push(
-        `<div class="rule-ref">${badge(entry.stale ? 'Needs refresh' : 'Model · ' + evidence.status, 'violet')}<p>${esc(evidence.description)}</p>${related ? button(related.title, 'locate', related.icon, 'text-link', related.id, related.kind) : ''}</div>`
-      );
-    }
-  }
-  return rows.length
-    ? '<section class="detail-section"><h4>Model evidence</h4>' + rows.join('') + '</section>'
-    : '';
-}
-
-function layerContent(s) {
-  const rules = view.rules.filter((entry) => entry.rule.categories.includes(page));
-  let records, heading, sub;
-  if (page === 'Static analysis') {
-    records = s.edges.map((edge) => ({
-      item: idx.get('edge', edge.id),
-      label: edge.specifier,
-      sub: idx.files.get(edge.sourceId)?.path + ':' + edge.line,
-      tag: edge.resolution,
-    }));
-    heading = 'Import references';
-    sub = 'Static references extracted from the current snapshot.';
-  } else {
-    const files = s.files.filter((f) =>
-      page === 'Codebase' ? f.supported : page === 'Verification' ? testFile(f.path) : proseFile(f.path)
-    );
-    records = files.map((file) => ({
-      item: idx.get('file', file.id),
-      label: file.path,
-      sub: page === 'Verification' ? 'Discovered by file name or test directory' : words(file.language),
-      tag: page === 'Verification' ? 'Execution unknown' : file.supported ? 'Parsed' : 'Source',
-    }));
-    heading =
-      page === 'Codebase'
-        ? 'Source files'
-        : page === 'Verification'
-          ? 'Test files'
-          : 'Documentation & guidance';
-    sub =
-      page === 'Verification'
-        ? 'Cthru discovered these files by path. Test execution results are unavailable.'
-        : page === 'Prose'
-          ? 'Open guidance in the source viewer. Compatible YAML can be copied into workspace rules.'
-          : 'Select a file to inspect its declarations and source.';
-  }
-  const matched = records.filter((x) => (x.label + ' ' + x.sub).toLowerCase().includes(filter.toLowerCase()));
-  return `<div class="layer-layout"><section class="panel"><header class="panel-head"><span>${icon(catIcons[cats.indexOf(page)])} ${esc(heading)} <small>${records.length}</small></span></header><div class="layer-pad"><p>${esc(sub)}</p><label class="searchbox">${icon('search')}<input id="layer-search" placeholder="Filter records…" value="${esc(filter)}"></label></div>
-    <div class="record-list">${
-      matched
-        .slice(offset, offset + 40)
-        .map(
-          ({ item, label, sub, tag }) =>
-            `<button class="record" ${action('locate', item.id, item.kind)}><span class="tile ${item.color}">${icon(item.icon)}</span><span><strong>${esc(label)}</strong><small>${esc(sub)}</small></span>${badge(tag)}</button>`
-        )
-        .join('') || '<p class="empty">No matching records in this snapshot.</p>'
-    }</div>${matched.length > 40 ? `<div class="pager">${offset > 0 ? button('Previous', 'prev-layer', 'chevron-left', 'subtle-button') : ''}${offset + 40 < matched.length ? button('Next', 'next-layer', 'chevron-right', 'subtle-button') : ''}</div>` : ''}</section>
-    <aside class="panel layer-rules"><header class="panel-head"><span>${icon('notebook-tabs')} Requirements</span></header><div class="layer-pad">${rules.map((r) => `<div class="rule-ref">${button(r.rule.title, 'rule', 'notebook-tabs', 'text-link', r.rule.id)}<small>${esc(r.stale ? 'Stale evidence' : r.evaluation.statusLabel)}</small></div>`).join('') || '<p>No requirements assigned to this view.</p>'}${button('New rule', 'new-rule', 'plus', 'button')}${modelEvidence()}</div></aside></div>`;
 }
 
 function showDialog(title, body, wide = false) {
@@ -210,12 +153,11 @@ function showSearch() {
   input.focus();
 }
 
-function showModel() {
+function showAgentRequest(item = selected) {
+  const prompt = `Use Cthru to investigate ${item?.title || view.snapshot.name} in ${view.snapshot.root}. Run cthru context ${JSON.stringify(item?.id || 'repository')}, read the relevant source evidence, then submit source-backed groups, roles, relationships, contracts, or rule assessments with cthru submit. Refresh the structure first if the repository changed.`;
   showDialog(
-    'Model enrichment',
-    `<div class="dialog-pad">${badge(view.model.configured ? 'Configured' : 'Not configured', view.model.configured ? 'teal' : 'amber')}<p>On-demand explanations use OpenAI. Generating one sends the selected structure and relevant source excerpts to the provider.</p><div class="kv"><span>Model</span><strong>${esc(view.model.model)}</strong></div><p>Set these variables in the terminal that runs Cthru, then restart the server.</p><h4>PowerShell</h4><pre class="signature">$env:OPENAI_API_KEY = "your-key"
-$env:OPENAI_MODEL = "${esc(view.model.model)}"
-npm start</pre><p>The API key stays on the local server.</p></div>`
+    'Prepare coding-agent request',
+    `<div class="dialog-pad"><p>Cthru does not invoke your chat agent from this browser. Copy this request into the coding-agent conversation that can access the repository.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The agent uses Cthru's local command interface. No separate model API key is required.</p></div>`
   );
 }
 function openPath() {
@@ -247,19 +189,20 @@ function locate(item, drill) {
   if (dialog.open) dialog.close();
   const parents = ancestry(item, idx);
   focus =
-    drill && ['file', 'component', 'repository'].includes(item.kind) ? item : parents.at(-2) || idx.root;
+    drill && ['file', 'component', 'package', 'group', 'repository', 'symbol'].includes(item.kind)
+      ? item
+      : parents.at(-2) || idx.root;
   selected = item;
   page = mapPage;
-  tab = 'structure';
-  zoom = 1;
   connectionLimit = 8;
-  const pos = childrenOf(focus, idx, view.snapshot).findIndex((x) => x.id === item.id);
-  offset = Math.max(0, Math.floor(pos / 6) * 6);
+  neighborhoodId = '';
+  graphTransform = null;
   render();
 }
 
 async function act(el) {
   const { action: a, id, kind } = el.dataset;
+  const item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (a === 'close') {
     if (dialog.open) dialog.close();
     return;
@@ -269,21 +212,27 @@ async function act(el) {
     app.classList.toggle('nav-open');
     return;
   }
-  if (a === 'model') return showModel();
+  if (a === 'agent' || a === 'agent-request') return showAgentRequest(item);
   if (!view.snapshot) return openPath();
-  const item = idx.get(kind, id);
   switch (a) {
     case 'page':
+      if (!(cats.includes(page) && cats.includes(id))) filter = '';
       page = id;
       offset = 0;
-      filter = '';
       app.classList.remove('nav-open');
       render();
       break;
+    case 'copy-agent': {
+      const text = document.querySelector('#agent-request-text')?.value;
+      if (text) await navigator.clipboard.writeText(text);
+      notice('Coding-agent request copied.');
+      break;
+    }
     case 'search':
       showSearch();
       break;
     case 'select':
+    case 'select-graph':
       if (item) {
         selected = item;
         connectionLimit = 8;
@@ -294,34 +243,44 @@ async function act(el) {
       locate(item, false);
       break;
     case 'drill':
+    case 'drill-graph':
       locate(item, true);
       break;
-    case 'tab':
-      tab = id;
-      offset = 0;
+    case 'graph-mode':
+      graphMode = id;
+      graphTransform = null;
       render();
       break;
     case 'more-edges':
       connectionLimit += 20;
       render();
       break;
-    case 'prev':
-    case 'next':
-      offset += a === 'prev' ? -6 : 6;
-      drawMap();
-      break;
     case 'prev-layer':
     case 'next-layer':
       offset += a === 'prev-layer' ? -40 : 40;
       render();
       break;
-    case 'zoom-in':
-    case 'zoom-out':
-    case 'zoom-reset':
-      zoom =
-        a === 'zoom-reset'
-          ? 1
-          : Math.max(0.65, Math.min(1.75, Math.round((zoom + (a === 'zoom-in' ? 0.15 : -0.15)) * 100) / 100));
+    case 'graph-fit':
+      graphController?.fit();
+      break;
+    case 'graph-zoom-in':
+      graphController?.zoom(1.15);
+      break;
+    case 'graph-zoom-out':
+      graphController?.zoom(0.87);
+      break;
+    case 'toggle-external':
+      includeExternal = !includeExternal;
+      graphTransform = null;
+      render();
+      break;
+    case 'focus-neighborhood':
+      neighborhoodId = neighborhoodId ? '' : selected?.id;
+      graphTransform = null;
+      render();
+      break;
+    case 'lens-context':
+      lensRepositoryWide = id === 'repository';
       render();
       break;
     case 'source':
@@ -411,18 +370,22 @@ document.addEventListener('click', (event) => {
   act(el).catch((error) => notice(error.message));
 });
 document.addEventListener('dblclick', (event) => {
-  const el = event.target.closest('.map-node');
-  if (el) locate(idx.get(el.dataset.kind, el.dataset.id), true);
+  const el = event.target.closest('.arch-node');
+  if (el) locate(currentGraph?.items.get(el.dataset.nodeId) ?? idx.getAny(el.dataset.nodeId), true);
 });
 app.addEventListener('input', (event) => {
-  if (event.target.id === 'layer-search') {
+  if (event.target.id === 'lens-search') {
     filter = event.target.value;
     offset = 0;
     render();
-    const input = document.querySelector('#layer-search');
+    const input = document.querySelector('#lens-search');
     input.focus();
     input.setSelectionRange(filter.length, filter.length);
   }
+});
+document.addEventListener('cthru:rule-preview', (event) => {
+  if (!event.detail?.evaluation || !event.detail?.container) return;
+  renderRulePreviewGraph(event.detail.container, view.snapshot, event.detail.evaluation, idx);
 });
 dialog.addEventListener('click', (e) => {
   if (e.target === dialog) {
@@ -465,122 +428,124 @@ function render() {
     <button class="repo-switch" ${action('open')}><span class="repo-icon">${icon('folder-git-2', 18)}</span><strong>${esc(s?.name || 'Open repository')}</strong>${icon('chevrons-up-down', 14)}</button>
     <div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav('Rules', 'notebook-tabs', null, view.rules?.length || 0)}
     <div class="nav-label views-label">Poteto views</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</div>
-    <div class="side-bottom"><button ${action('model')}><span class="tile violet">${icon('sparkles', 17)}</span><span><b>Model enrichment</b><small>${view.model.configured ? esc(view.model.model) : 'Not configured'}</small></span>${icon('chevron-right', 14)}</button></div></aside>
+    <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 17)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <div class="main-shell"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" aria-label="Toggle navigation" ${action('mobile')}>${icon('menu')}</button>${icon('panels-top-left', 16)}<span>Workspace</span><b>/</b><strong>${esc(s?.name || 'Repositories')}</strong></div><span class="local-status"><i></i> Local workspace</span></header>
     <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s ? button('Refresh', 'refresh', 'refresh-cw') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
+    ${(view.validationErrors || []).slice(-3).map((e) => `<div class="alert">Agent update rejected · ${esc(e.message ?? e)}</div>`).join('')}
     ${staleExplanations()}
     ${s?.warnings?.length ? `<details class="warning-details"><summary>${s.warnings.length} scanner notice(s)</summary>${s.warnings.map((x) => `<p>${esc(x.path || '')} ${esc(x.message ?? x)}</p>`).join('')}</details>` : ''}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === 'Rules' ? renderRules(view, ruleId) : layerContent(s)}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, repositoryWide: lensRepositoryWide })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');
     observedWidth = 0;
     resize.observe(canvas);
-    drawMap();
+    drawGraph();
   }
 }
 
 function metric(label, value, glyph, tone) {
   return `<div class="metric"><span class="metric-icon ${tone}">${icon(glyph, 19)}</span><div><small>${esc(label)}</small><strong>${Number(value).toLocaleString()}</strong></div></div>`;
 }
+
+function currentRuleEvaluation() {
+  return view.rules.find((entry) => entry.rule.id === activeRule)?.evaluation ?? null;
+}
+
+function architectureAncestry(item) {
+  if (graphMode !== 'semantic' || !item || !['file', 'symbol'].includes(item.kind))
+    return ancestry(item, idx);
+  const fileId = item.kind === 'file' ? item.id : item.file?.id;
+  const groups = view.agentAnalysis?.groups ?? [];
+  const candidates = groups.filter((group) => group.fileIds.includes(fileId));
+  if (!candidates.length) return ancestry(item, idx);
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const chainFor = (group) => {
+    const chain = [];
+    const seen = new Set();
+    let current = group;
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      chain.unshift(idx.get('group', current.id));
+      current = current.parentId === 'repository' ? null : byId.get(current.parentId);
+    }
+    return chain.filter(Boolean);
+  };
+  const chain = candidates.map(chainFor).sort((a, b) => b.length - a.length)[0];
+  const file = item.kind === 'file' ? item : idx.get('file', fileId);
+  return [idx.root, ...chain, file, ...(item.kind === 'symbol' ? [item] : [])].filter(Boolean);
+}
+
 function mapContent(s) {
-  const crumbs = ancestry(focus, idx)
+  const crumbs = architectureAncestry(focus)
     .map(
-      (a, i) =>
-        `${i ? icon('chevron-right', 12) : ''}<button ${action('drill', a.id, a.kind)}>${esc(a.title)}</button>`
+      (item, position) =>
+        `${position ? icon('chevron-right', 12) : ''}<button ${action('drill-graph', item.id, item.kind)}>${esc(item.title)}</button>`
     )
     .join('');
-  const scope = view.rules.find((x) => x.rule.id === activeRule);
-  return `<div class="metrics">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric(
-    'Declarations',
-    s.files.reduce((sum, f) => sum + f.symbols.length, 0),
-    'braces',
-    'teal'
-  )}${metric('Import references', s.edges.length, 'git-pull-request', 'amber')}</div>
-    ${scope ? `<div class="scope-strip">${icon('focus', 16)} Scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
-    <div class="workbench"><div class="map-column"><section class="panel map-panel"><header class="panel-head"><span>${icon('workflow', 17)} Repository map</span><div class="switcher"><button ${action('tab', 'structure')} class="${tab === 'structure' ? 'chosen' : ''}">Structure</button><button ${action('tab', 'imports')} class="${tab === 'imports' ? 'chosen' : ''}">Imports</button></div></header>
-    <div class="map-toolbar"><div class="crumbs">${icon('layers', 14)}${crumbs}</div><button class="icon-button" aria-label="Search snapshot" title="Search snapshot" ${action('search')}>${icon('search')}</button></div>
-    <div id="map-window" aria-label="Architecture diagram"></div>
-    <div class="map-foot"><span class="legend"><i></i>${tab === 'structure' ? 'Contains' : 'Imports'}${tab === 'structure' ? `<b class="legend-node ${activeRule ? 'scope-key' : ''}"></b>${activeRule ? 'Rule subject' : 'Selected'}` : ''}</span>${tab === 'structure' ? `<div class="zoom">${button('', 'zoom-out', 'minus', 'icon-button')}<button ${action('zoom-reset')} title="Reset zoom">${Math.round(zoom * 100)}%</button>${button('', 'zoom-in', 'plus', 'icon-button')}</div>` : '<small>Source → target</small>'}</div></section>
-    ${connections(s)}</div>${inspector(view, selected, idx)}</div>`;
+  const scope = view.rules.find((entry) => entry.rule.id === activeRule);
+  currentGraph = projectGraph({
+    snapshot: s,
+    analysis: view.agentAnalysis,
+    idx,
+    focus,
+    mode: graphMode,
+    includeExternal,
+    neighborhoodId,
+    overlay: currentRuleEvaluation(),
+  });
+  const hasSemantic = Boolean(view.agentAnalysis?.groups?.length || view.agentAnalysis?.relationships?.length);
+  const summary = [
+    currentGraph.hiddenNodes ? `${currentGraph.hiddenNodes} lower-degree nodes hidden` : '',
+    currentGraph.hiddenInternal ? `${currentGraph.hiddenInternal} internal references summarized by their node` : '',
+    currentGraph.hiddenExternal ? `${currentGraph.hiddenExternal} external references hidden` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return `<div class="metrics">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.files.reduce((sum, file) => sum + file.symbols.length, 0), 'braces', 'teal')}${metric('Directed relationships', s.edges.length + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
+    ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
+    <div class="workbench"><div class="map-column"><section class="panel map-panel"><header class="panel-head"><span>${icon('workflow', 17)} Directed architecture</span><div class="switcher"><button ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structural</button><button ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Semantic</button></div></header>
+    <div class="map-toolbar"><div class="crumbs">${icon('layers', 14)}${crumbs}</div><div class="graph-tools">${button(includeExternal ? 'Hide external' : 'External', 'toggle-external', 'package-open', includeExternal ? 'subtle-button chosen' : 'subtle-button')}${button(neighborhoodId ? 'Show all' : 'Neighbors', 'focus-neighborhood', 'focus', neighborhoodId ? 'subtle-button chosen' : 'subtle-button')}${button('', 'graph-fit', 'scan', 'icon-button')}${button('', 'search', 'search', 'icon-button')}</div></div>
+    <div id="map-window" aria-label="Directed architecture graph"></div>
+    <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}</div></div></section>
+    ${summary ? `<div class="graph-summary">${icon('info', 14)} ${esc(summary)}</div>` : ''}${connections(s)}</div>${inspector(view, selected, idx)}</div>`;
 }
 
-function connections(s) {
-  const context = selected.kind === 'edge' ? focus : selected;
-  const ids = new Set(memberIds(context, s));
-  const edges = s.edges
-    .filter((e) => ids.has(e.sourceId) || ids.has(e.targetId))
-    .sort((a, b) => (a.resolution !== 'internal') - (b.resolution !== 'internal'));
-  return `<section class="panel connections"><header class="panel-head"><span>${icon('git-pull-request', 17)} Connections <small>${edges.length}</small></span></header>
-  ${
-    edges.length
-      ? `<div class="edge-rows">${edges
-          .slice(0, connectionLimit)
-          .map(
-            (e) =>
-              `<button class="edge-row ${selected.id === e.id ? 'chosen' : ''}" ${action('select', e.id, 'edge')}><span>${esc(idx.files.get(e.sourceId)?.path)}</span>${icon('arrow-right', 14)}<span>${esc(idx.files.get(e.targetId)?.path || e.specifier)}</span><small>${esc(edgeLabel(e))}</small></button>`
-          )
+function connections() {
+  const edges = currentGraph?.edges ?? [];
+  const related = selected
+    ? edges.filter(
+        (edge) =>
+          edge.source === selected.id ||
+          edge.target === selected.id ||
+          edge.id === selected.id ||
+          edge.members?.includes(selected.id)
+      )
+    : edges;
+  const shown = (related.length ? related : edges).slice(0, connectionLimit);
+  return `<section class="panel connections"><header class="panel-head"><span>${icon('git-pull-request', 17)} Visible dependencies <small>${related.length || edges.length}</small></span></header>${
+    shown.length
+      ? `<div class="edge-rows">${shown
+          .map((edge) => {
+            const source = currentGraph.items.get(edge.source);
+            const target = currentGraph.items.get(edge.target);
+            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span>${esc(source?.title ?? edge.source)}</span>${icon('arrow-right', 14)}<span>${esc(target?.title ?? edge.target)}</span><small>${esc(edge.operation || `${edge.count} ${edge.type}`)}</small></button>`;
+          })
           .join('')}</div>`
-      : '<p class="empty">No import references for this selection.</p>'
-  }
-  ${edges.length > connectionLimit ? button('Show more connections', 'more-edges', 'chevron-down', 'more') : ''}</section>`;
+      : '<p class="empty">No directed relationships at this level.</p>'
+  }${(related.length || edges.length) > connectionLimit ? button('Show more connections', 'more-edges', 'chevron-down', 'more') : ''}</section>`;
 }
 
-function graphData() {
-  if (tab === 'structure') return childrenOf(focus, idx, view.snapshot).map((item) => ({ item }));
-  const s = view.snapshot;
-  if (focus.kind === 'repository') {
-    // Each entry represents a real, directed file import, grouped by its component pair.
-    const pairs = new Map();
-    for (const e of s.edges) {
-      const source = idx.files.get(e.sourceId),
-        target = idx.files.get(e.targetId);
-      if (!source || !target || source.componentId === target.componentId) continue;
-      const key = JSON.stringify([source.componentId, target.componentId]);
-      if (!pairs.has(key))
-        pairs.set(key, {
-          item: idx.get('component', target.componentId),
-          from: idx.get('component', source.componentId),
-          edge: e,
-          count: 0,
-        });
-      pairs.get(key).count++;
-    }
-    return [...pairs.values()];
-  }
-  const ids = new Set(memberIds(focus, s));
-  return s.edges
-    .filter((e) => ids.has(e.sourceId))
-    .map((edge) => ({ item: idx.get('edge', edge.id), edge, from: idx.get('file', edge.sourceId) }));
-}
-
-function drawMap() {
+function drawGraph() {
   const host = document.querySelector('#map-window');
-  if (!host || !view.snapshot) return;
-  const data = graphData();
-  const pageSize = 6;
-  offset = Math.min(Math.max(0, offset), Math.max(0, Math.floor((data.length - 1) / pageSize) * pageSize));
-  const shown = data.slice(offset, offset + pageSize);
-  const g = layoutMap((host.clientWidth || 620) / zoom, shown.length);
-  const scope = view.rules.find((x) => x.rule.id === activeRule)?.evaluation.included;
-  function node(item, x, y, parent = false) {
-    const inScope = scope && memberIds(item, view.snapshot).some((id) => scope.includes(id));
-    return `<button style="left:${x}px;top:${y}px;width:${g.cardWidth}px" class="map-node ${parent ? 'parent' : ''} ${selected.id === item.id && selected.kind === item.kind ? 'selected' : ''} ${inScope ? 'in-scope' : ''}" ${action('select', item.id, item.kind)} title="${esc(item.title)}"><span class="tile ${item.color}">${icon(item.icon, 18)}</span><span class="node-copy"><strong>${esc(item.title)}</strong><small>${esc(item.subtitle)}</small></span></button>`;
-  }
-  if (tab === 'imports') {
-    host.innerHTML = `<div class="import-graph">${shown.length ? shown.map(({ item, from, edge, count }) => `<button class="pair" ${action('select', edge.id, 'edge')} title="Inspect import source"><span>${icon(from.icon)}${esc(from.title)}</span><i>${icon('arrow-right', 16)}<small>${count ? count + ' ref' + (count > 1 ? 's' : '') : edgeLabel(edge)}</small></i><span>${icon(item.icon)}${esc(item.title)}</span></button>`).join('') : '<p class="empty">No outgoing imports at this level.</p>'}</div>${pager()}`;
-    return;
-  }
-  const nodes = shown.map(({ item }, i) => node(item, g.children[i].x, g.children[i].y)).join('');
-  const paths = g.children
-    .map((c) => `<path d="${c.path}"/><circle cx="${c.x}" cy="${c.y + 28}" r="2.5"/>`)
-    .join('');
-  host.innerHTML = `<div class="diagram-scroll"><div style="width:${g.width * zoom}px;height:${g.height * zoom}px"><div class="diagram" style="width:${g.width}px;height:${g.height}px;transform:scale(${zoom})">
-    <svg width="${g.width}" height="${g.height}" aria-hidden="true">${paths}</svg>${node(focus, g.parent.x, g.parent.y, true)}${nodes}${!shown.length ? '<div class="no-children">No child declarations</div>' : ''}</div></div></div>${pager()}`;
-  function pager() {
-    if (data.length <= pageSize) return '';
-    return `<div class="pager">${offset > 0 ? button('Previous', 'prev', 'chevron-left', 'subtle-button') : ''}<span>${offset + 1}–${offset + shown.length} of ${data.length}</span>${offset + pageSize < data.length ? button('Next', 'next', 'chevron-right', 'subtle-button') : ''}</div>`;
-  }
+  if (!host || !currentGraph) return;
+  graphController = mountArchitectureGraph(host, currentGraph, {
+    selectedId: selected?.id,
+    transform: graphTransform,
+    onTransform(next) {
+      graphTransform = next;
+    },
+  });
 }

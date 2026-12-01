@@ -21,7 +21,7 @@ async function body(request) {
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 131072) throw new Error('Request is too large.');
+    if (size > 1048576) throw new Error('Request is too large.');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -49,11 +49,26 @@ export function createApp(workspace, initialError = '') {
       !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
       (request.headers.origin && request.headers.origin !== 'http://' + host)
     ) {
-      send(403, { error: 'This workspace is available from its local address only.' });
+      send(403, {
+        error: 'This workspace is available from its local address only.',
+      });
       return;
     }
     const url = new URL(request.url, 'http://' + host);
     try {
+      if (url.pathname === '/api/health' && request.method === 'GET') {
+        const active = workspace.state();
+        return send(200, {
+          app: 'Cthru',
+          apiVersion: 2,
+          agentAnalysisSchemaVersion: 1,
+          workspaceBase: workspace.workspaceBase,
+          viewerUrl: 'http://' + host,
+          repositoryId: active.repositoryId ?? null,
+          snapshotRevision: active.snapshot?.revision ?? null,
+          stateRevision: active.stateRevision ?? null,
+        });
+      }
       if (url.pathname === '/api/state' && request.method === 'GET')
         return send(200, { ...workspace.state(), initialError });
       if (url.pathname === '/api/example' && request.method === 'GET')
@@ -78,7 +93,11 @@ export function createApp(workspace, initialError = '') {
             case '/api/preview':
               return workspace.preview(data.raw, data.name);
             case '/api/rules':
-              return workspace.saveRule(data.raw, data.name, data.previousRaw);
+              return workspace.saveRule(data.raw, data.name, data.previousRaw, data.stateRevision);
+            case '/api/context':
+              return workspace.context(data.selection);
+            case '/api/analysis':
+              return workspace.submitAnalysis(data.update);
             case '/api/explain':
               return workspace.explain(data.selection, data.force);
             default:
@@ -99,10 +118,17 @@ export function createApp(workspace, initialError = '') {
       else if (url.pathname === '/favicon.svg') filename = path.join(project, 'src/web/favicon.svg');
       else return send(404, { error: 'File not found.' });
       const bytes = await readFile(filename);
-      response.writeHead(200, { 'Content-Type': types[path.extname(filename)], 'Cache-Control': 'no-cache' });
+      response.writeHead(200, {
+        'Content-Type': types[path.extname(filename)],
+        'Cache-Control': 'no-cache',
+      });
       response.end(bytes);
     } catch (error) {
-      send(error.code === 'ENOENT' ? 404 : 400, { error: error.message });
+      send(error.status ?? (error.code === 'ENOENT' ? 404 : 400), {
+        error: error.message,
+        ...(error.code ? { code: error.code } : {}),
+        ...(error.details?.length ? { details: error.details } : {}),
+      });
     }
   });
   return server;
@@ -110,10 +136,16 @@ export function createApp(workspace, initialError = '') {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const workspace = createWorkspace();
+  let releaseLock;
   let initialError = '';
   try {
+    releaseLock = await workspace.acquireServerLock(process.argv[2]);
     await workspace.initialize(process.argv[2]);
   } catch (error) {
+    if (!releaseLock) {
+      console.error(error.message);
+      process.exit(1);
+    }
     initialError = error.message;
     console.error('Initial scan:', initialError);
   }
@@ -121,8 +153,17 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const port = Number(process.env.CTHRU_PORT || 4317);
   server.on('error', (error) => {
     console.error(error.message);
+    releaseLock?.().catch(() => {});
     process.exitCode = 1;
   });
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () =>
+      server.close(async () => {
+        await releaseLock?.();
+        process.exit(0);
+      })
+    );
+  }
   server.listen(port, '127.0.0.1', () =>
     console.log('Cthru is running at http://127.0.0.1:' + server.address().port)
   );

@@ -57,6 +57,21 @@ test("normalized scanner schema supports map drill-down and source ranges", asyn
   await assert.rejects(() => readSource(snapshot, state.id), /changed/);
 });
 
+
+test("indexes anonymous defaults and object-property callbacks without moving source locations", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-defaults-"));
+  t.after(() => rm(root, { recursive:true, force:true }));
+  await writeFile(path.join(root, "index.ts"), "export default function (value: string): string {\n  return value;\n}\nconst routes = { get: (id: number): number => id };\n");
+  await writeFile(path.join(root, "arrow.js"), "export default () => 1;");
+  const { files } = await scanRepository(root);
+  const file = files.find(f=>f.path === "index.ts");
+  assert.deepEqual(file.symbols.map(s => [s.name,s.kind,s.startLine,s.returnType]), [
+    ["default","function",1,"string"], ["get","arrow",4,"number"]
+  ]);
+  assert.equal(file.symbols[1].parameters[0].name,"id");
+  assert.equal(files.find(f=>f.path === "arrow.js").symbols[0].name,"default");
+});
+
 test("marks incomplete dependency evidence and preserves manifest package names", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-incomplete-"));
   t.after(() => rm(root, { recursive: true, force: true }));

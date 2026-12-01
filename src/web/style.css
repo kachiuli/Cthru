@@ -1292,3 +1292,327 @@ textarea {
     font-size: 9px;
   }
 }
+
+/* Directed architecture graph */
+#map-window {
+  min-height: 510px;
+  overflow: hidden;
+}
+.graph-viewport {
+  position: relative;
+  width: 100%;
+  height: 510px;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+.graph-viewport.dragging {
+  cursor: grabbing;
+}
+.graph-viewport.preview {
+  height: 300px;
+  cursor: default;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background-color: #f9faff;
+  background-image: radial-gradient(#cdd0df 0.75px, transparent 0.85px);
+  background-size: 14px 14px;
+}
+.graph-viewport.preview .node-select:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.graph-stage {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.graph-stage > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.arch-node {
+  position: absolute;
+  z-index: 2;
+  border: 1px solid #cfd3e1;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 3px 10px #32344a12;
+}
+.arch-node .node-select {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 27px 21px 10px;
+  text-align: left;
+  border-radius: inherit;
+}
+.arch-node .node-copy {
+  min-width: 0;
+  flex: 1;
+}
+.arch-node .node-copy strong,
+.arch-node .node-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arch-node .node-copy strong {
+  display: -webkit-box;
+  min-height: 2.45em;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.22;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.arch-node .node-copy small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.arch-node .node-expand {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  border-radius: 5px;
+  color: #74788b;
+}
+.arch-node .node-expand:hover {
+  background: #eceaf7;
+  color: var(--purple);
+}
+.arch-node.selected {
+  border-color: #7b64cc;
+  box-shadow: 0 0 0 3px #765bce1c, 0 5px 13px #3326621a;
+}
+.arch-node.context-only {
+  border-style: dashed;
+  background: #fcfcfe;
+  opacity: 0.78;
+}
+.arch-node.partial-membership::after {
+  content: 'partial';
+  position: absolute;
+  right: 7px;
+  bottom: 4px;
+  color: #86682f;
+  font-size: 8px;
+  text-transform: uppercase;
+}
+.arch-edge .edge-line {
+  fill: none;
+  stroke: #8c91a4;
+  stroke-width: 1.5;
+}
+.arch-edge.edge-agent .edge-line {
+  stroke: #288779;
+  stroke-width: 2;
+}
+.arch-edge.selected .edge-line {
+  stroke: var(--purple);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 2px #765bce55);
+}
+.arch-edge.selected text {
+  fill: #5840ad;
+  font-weight: 700;
+  opacity: 1;
+}
+.arch-edge.type-import .edge-line {
+  stroke-dasharray: 4 4;
+}
+.arch-edge.stale .edge-line {
+  opacity: 0.5;
+  stroke-dasharray: 5 5;
+}
+.arch-edge .edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 15;
+  cursor: pointer;
+}
+.arch-edge .edge-hit:hover + text,
+.arch-edge:hover text {
+  opacity: 1;
+}
+.arch-edge text {
+  fill: #686c7d;
+  paint-order: stroke;
+  stroke: #f9faff;
+  stroke-width: 4px;
+  font: 9px Inter, sans-serif;
+  text-anchor: middle;
+  opacity: 0.82;
+  pointer-events: none;
+}
+.edge-extracted marker path,
+marker#arrow-extracted path {
+  fill: #8c91a4;
+}
+marker#arrow-agent path {
+  fill: #288779;
+}
+.graph-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.graph-tools .subtle-button {
+  padding: 5px 7px;
+  color: #666b7c;
+}
+.graph-tools .chosen {
+  color: var(--purple);
+  background: var(--lavender);
+  border-radius: 5px;
+}
+.graph-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+  padding: 7px 10px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.legend .dependency-line,
+.legend .agent-line {
+  width: 18px;
+  height: 2px;
+  margin-left: 7px;
+  background: #8c91a4;
+}
+.legend .agent-line {
+  background: #288779;
+}
+.arch-node .coverage {
+  position: absolute;
+  right: 6px;
+  bottom: -17px;
+  color: #547366;
+  font-size: 8px;
+}
+.arch-node .rule-markers {
+  position: absolute;
+  left: 8px;
+  right: 7px;
+  bottom: 4px;
+  display: flex;
+  gap: 3px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rule-marker {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: #626778;
+  background: #eceef3;
+  font-size: 7.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.rule-marker b {
+  font-size: 8px;
+}
+.rule-marker.violation {
+  color: #973e3b;
+  background: #fbe7e5;
+}
+.rule-marker.unresolved {
+  color: #895f20;
+  background: #fff0d7;
+}
+.rule-marker.new {
+  color: #286b8e;
+  background: #e3f2fa;
+}
+.rule-marker.removed,
+.rule-marker.excluded {
+  color: #636776;
+  background: #e7e8ed;
+}
+.rule-marker.included {
+  color: #2f755f;
+  background: #e3f3ec;
+}
+.rule-marker.context {
+  border: 1px dashed #8b8f9e;
+  padding-block: 0;
+}
+.arch-node.rule-included {
+  border-color: #3e967f;
+  box-shadow: inset 4px 0 #3e967f;
+}
+.arch-node.rule-new {
+  border-color: #3389b8;
+  box-shadow: inset 4px 0 #3389b8;
+}
+.arch-node.rule-removed,
+.arch-node.rule-excluded {
+  opacity: 0.65;
+  border-color: #9b9eab;
+  background-image: repeating-linear-gradient(-45deg, transparent, transparent 5px, #ececf2 5px, #ececf2 7px);
+}
+.arch-node.rule-violation {
+  border-color: #b34a47;
+  box-shadow: inset 4px 0 #b34a47, 0 0 0 3px #b34a4714;
+}
+.arch-node.rule-unresolved {
+  border-color: #bd8433;
+  box-shadow: inset 4px 0 #bd8433;
+}
+.arch-node.rule-unevaluated {
+  border-color: #8a8e9f;
+  box-shadow: inset 4px 0 #8a8e9f;
+}
+.arch-node.rule-context {
+  border-style: dashed;
+}
+.arch-node.rule-primary-violation {
+  border-color: #b34a47;
+  box-shadow: inset 4px 0 #b34a47, 0 0 0 3px #b34a4714;
+}
+.arch-node.rule-primary-unresolved {
+  border-color: #bd8433;
+  box-shadow: inset 4px 0 #bd8433;
+}
+.arch-node.rule-primary-new {
+  border-color: #3389b8;
+  box-shadow: inset 4px 0 #3389b8;
+}
+.agent-request-text {
+  width: 100%;
+  min-height: 150px;
+  resize: vertical;
+  border: 1px solid #d6d8e3;
+  border-radius: 7px;
+  padding: 11px;
+  color: #3c3f51;
+  background: #f8f8fb;
+  line-height: 1.55;
+}
+@media (max-width: 740px) {
+  #map-window,
+  .graph-viewport {
+    min-height: 440px;
+    height: 440px;
+  }
+  .graph-tools .subtle-button {
+    font-size: 0;
+  }
+  .graph-tools .subtle-button .icon {
+    margin: 0;
+  }
+}

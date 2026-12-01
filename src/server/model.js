@@ -310,6 +310,7 @@ async function runSourceTool(call, source) {
         argumentsValue.query,
         argumentsValue.fileIds,
         argumentsValue.maxResults,
+        argumentsValue.startLine,
       );
     }
     if (call.name === "search_inventory") {
@@ -382,30 +383,35 @@ function createSourceAccess(snapshot, options) {
       path: file.path,
       startLine: resultStart,
       endLine: deliveredEnd,
+      totalLines: result.totalLines ?? file.lineCount ?? null,
       text,
       truncated,
     };
   }
 
-  async function search(queryValue, fileIdsValue, requestedMaxResults) {
+  async function search(queryValue, fileIdsValue, requestedMaxResults, requestedStart) {
     const query = cleanString(queryValue);
     if (!query || query.length > 200) throw new Error("Search text must contain 1 to 200 characters.");
     const fileIds = uniqueStrings(fileIdsValue).slice(0, 5);
     if (fileIds.length === 0) throw new Error("Select at least one file from the snapshot.");
     const maxResults = positiveInteger(requestedMaxResults, 12, 1, 20);
     const matches = [];
+    const coverage = [];
+    const start = positiveInteger(requestedStart, 1, 1, Number.MAX_SAFE_INTEGER);
 
     for (const fileId of fileIds) {
       if (matches.length >= maxResults || remainingChars <= 0) break;
       let source;
       try {
-        source = await read(fileId, 1, DEFAULT_READ_LINES, false);
+        source = await read(fileId, start, start + DEFAULT_READ_LINES - 1, false);
       } catch (error) {
-        matches.push({ fileId, error: cleanString(error?.message) || "Read failed." });
+        coverage.push({ fileId, error: cleanString(error?.message) || "Read failed." });
         continue;
       }
       const lines = source.text.split(/\r?\n/u);
+      let examined = source.startLine - 1;
       for (let index = 0; index < lines.length && matches.length < maxResults; index += 1) {
+        examined = source.startLine + index;
         const column = lines[index].toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
         if (column >= 0) {
           matches.push({
@@ -417,8 +423,13 @@ function createSourceAccess(snapshot, options) {
           });
         }
       }
+      const complete = source.startLine === 1 && source.totalLines === examined && !source.truncated;
+      coverage.push({ fileId, startLine: source.startLine, endLine: examined, totalLines: source.totalLines,
+        partialLastLine: source.truncated && examined === source.endLine, complete,
+        nextLine: examined < source.totalLines || source.totalLines === null ? examined + 1 : null });
     }
-    return recordCustomSearch({ query, matches, searchedLinesPerFile: DEFAULT_READ_LINES, truncated: matches.length >= maxResults || remainingChars <= 0 });
+    return recordCustomSearch({ query, matches, coverage, unsearchedFileIds: fileIds.slice(coverage.length),
+      truncated: coverage.length < fileIds.length || coverage.some(item => !item.complete) });
   }
 
   function recordCustomSearch(result) {
@@ -939,7 +950,7 @@ const SOURCE_TOOLS = [
   {
     type: "function",
     name: "search_source",
-    description: "Find literal text in up to five readable files from the current snapshot.",
+    description: "Search a bounded line window in up to five snapshot files. Inspect coverage and use nextLine to continue.",
     strict: true,
     parameters: {
       type: "object",
@@ -947,9 +958,10 @@ const SOURCE_TOOLS = [
       properties: {
         query: { type: "string" },
         fileIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 5 },
+        startLine: { type: "integer", minimum: 1 },
         maxResults: { type: "integer", minimum: 1, maximum: 20 },
       },
-      required: ["query", "fileIds", "maxResults"],
+      required: ["query", "fileIds", "startLine", "maxResults"],
     },
   },
   {

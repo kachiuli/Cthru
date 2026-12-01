@@ -208,11 +208,13 @@ export function analyzeRuleRelationships(snapshot, rules) {
         const leftTargets = resolveTargetFileIds(index, a.rule.check);
         const rightTargets = resolveTargetFileIds(index, b.rule.check);
         const targetFileIds = [...leftTargets].filter((fileId) => rightTargets.has(fileId));
-        if (targetFileIds.length > 0) {
+        const externalTargets = overlappingExternalTargets(snapshot, a.rule.check, b.rule.check);
+        if (targetFileIds.length > 0 || externalTargets.length > 0) {
           conflicts.push({
             ruleIds: [a.rule.id, b.rule.id],
             sourceFileIds: fileIds,
             targetFileIds,
+            externalTargets,
             message: `Rules "${a.rule.id}" and "${b.rule.id}" both forbid and allow the same direct import boundary.`,
           });
         }
@@ -275,6 +277,18 @@ function resolveScope(index, rule) {
     });
   }
   return scope;
+}
+
+function overlappingExternalTargets(snapshot, first, second) {
+  const external = check => check.targets.filter(selector => selector.startsWith('external:')).map(selector => selector.slice(9));
+  const left = external(first), right = external(second);
+  if (!left.length || !right.length) return [];
+  const candidates = new Set([
+    ...(snapshot.edges ?? []).filter(edge => edge.resolution === 'external').map(edge => edge.specifier),
+    ...[...left, ...right].filter(pattern => !picomatch.scan(pattern).isGlob),
+  ]);
+  const matches = (patterns, name) => patterns.some(pattern => normalizedGlob(pattern)(name));
+  return [...new Set([...left.filter(pattern => right.includes(pattern)), ...[...candidates].filter(name => matches(left, name) && matches(right, name))])].sort();
 }
 
 function resolveTargetFileIds(index, check) {

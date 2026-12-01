@@ -268,6 +268,88 @@
 .rule-relationships .notice p {
   margin: 7px 0 3px;
 }
+.coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.coverage-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 10px 11px;
+  border: 1px solid #e3e4ec;
+  border-left: 4px solid #b8bbc8;
+  border-radius: 7px;
+  text-align: left;
+  background: #fff;
+}
+.coverage-card.full {
+  border-left-color: #3b997d;
+}
+.coverage-card.partial {
+  border-left-color: #d09b3a;
+}
+.coverage-card.excluded {
+  border-left-color: #9296a7;
+  background: #f7f7f9;
+}
+.coverage-card strong {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.coverage-card > span:nth-of-type(n + 2) {
+  grid-column: 1 / -1;
+  font-size: 9px;
+  color: var(--muted);
+}
+.coverage-card .coverage-violation {
+  color: #a33e3c;
+  font-weight: 650;
+}
+.agent-rule-assessment {
+  padding: 12px 13px;
+  border: 1px solid #ddd8f2;
+  border-radius: 8px;
+  background: #fbfaff;
+  margin-top: 9px;
+}
+.agent-rule-assessment.stale {
+  border-color: #ead19b;
+  background: #fffaf0;
+}
+.agent-rule-assessment header {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.agent-rule-assessment header > span:last-child {
+  margin-left: auto;
+  font-size: 9px;
+  color: var(--muted);
+}
+.agent-rule-assessment h4 {
+  margin: 10px 0 5px;
+}
+.agent-rule-assessment p {
+  margin: 5px 0;
+}
+.assessment-uncertainty {
+  color: #856426;
+}
+.assessment-evidence {
+  margin-top: 7px;
+}
+.rule-preview-graph {
+  min-height: 260px;
+  border: 1px solid #e3e4ed;
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: #fafbff;
+  background-image: radial-gradient(#d5d7e4 0.8px, transparent 0.9px);
+  background-size: 16px 16px;
+}
 .badge.red {
   color: #a33e3c;
   background: #fbe8e7;
@@ -317,7 +399,7 @@
   resize: none;
   font:
     12px/1.6 Consolas,
-    'SFMono-Regular',
+    "SFMono-Regular",
     monospace;
   tab-size: 2;
   white-space: pre;

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": { "cthru": "./src/cli.js" },
   "description": "A local, source-linked architecture map for JavaScript and TypeScript repositories.",
   "engines": { "node": ">=22.13" },
   "scripts": {

@@ -1,10 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, readdir, rename, writeFile, unlink, stat } from 'node:fs/promises';
+import { link, mkdir, readFile, realpath, readdir, rename, writeFile, unlink, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { scanRepository, readSource } from '../analysis/scanner.js';
 import { parseRule, evaluateRule, analyzeRuleRelationships } from './rules.js';
 import { interpret, modelSettings } from './model.js';
+import {
+  AgentAnalysisError,
+  buildAgentContext,
+  emptyAgentAnalysis,
+  markAgentAnalysisStale,
+  nextStateRevision,
+  repositoryId,
+  validateAndMergeAgentAnalysis,
+  verifyAgentAnalysisEvidence,
+} from './agent-analysis.js';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const inside = (parent, child) => {
@@ -75,7 +85,10 @@ function interpretationFingerprint(snapshot, rules, selection, result) {
 }
 
 function materializeRules(entries, snapshot) {
-  return entries.map((entry) => ({ ...entry, evaluation: evaluateRule(snapshot, entry.rule) }));
+  return entries.map((entry) => ({
+    ...entry,
+    evaluation: evaluateRule(snapshot, entry.rule),
+  }));
 }
 
 async function readRules(dir, snapshot, previous = []) {
@@ -131,7 +144,15 @@ export function createWorkspace(
         explanations[key] = { ...entry, stale: true };
       }
     }
-    return { ...candidate, explanations };
+    return {
+      ...candidate,
+      explanations,
+      agentAnalysis: markAgentAnalysisStale(
+        candidate.agentAnalysis ?? emptyAgentAnalysis(),
+        candidate.snapshot,
+        candidate.rules
+      ),
+    };
   }
 
   async function scan(root) {
@@ -169,11 +190,20 @@ export function createWorkspace(
           '. The previous snapshot was retained.'
       );
     const { rules, ruleErrors } = await readRules(path.join(folder, 'rules'), snapshot, previous?.rules);
+    const sameStructuralState =
+      previous?.snapshot?.revision === snapshot.revision &&
+      digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.stale])) ===
+        digest(rules.map((entry) => [entry.name, entry.raw, entry.stale]));
     const candidate = withCacheState({
-      version: 1,
+      version: 2,
+      repositoryId: repositoryId(snapshot),
+      stateRevision:
+        sameStructuralState && previous?.stateRevision ? previous.stateRevision : nextStateRevision(),
       snapshot,
       rules,
       ruleErrors,
+      agentAnalysis: previous?.agentAnalysis ?? emptyAgentAnalysis(),
+      validationErrors: previous?.validationErrors ?? [],
       explanations: previous?.explanations ?? {},
       investigations: previous?.investigations ?? {},
     });
@@ -190,7 +220,12 @@ export function createWorkspace(
       current.snapshot,
       current.rules.map((entry) => entry.rule)
     );
-    return { ...current, relationships, model: modelSettings(), workspace: dir };
+    return {
+      ...current,
+      relationships,
+      model: modelSettings(),
+      workspace: dir,
+    };
   }
 
   async function initialize(defaultRoot) {
@@ -205,7 +240,11 @@ export function createWorkspace(
     } catch (error) {
       const folder = path.join(basePath, digest(root).slice(0, 20));
       const saved = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
-      if (saved?.version === 1 && saved.snapshot.root === root) {
+      if ([1, 2].includes(saved?.version) && saved.snapshot.root === root) {
+        saved.repositoryId ??= repositoryId(saved.snapshot);
+        saved.stateRevision ??= nextStateRevision();
+        saved.agentAnalysis ??= emptyAgentAnalysis();
+        saved.validationErrors ??= [];
         current = withCacheState(saved);
         dir = folder;
       }
@@ -216,9 +255,15 @@ export function createWorkspace(
   function guard(request) {
     if (!current || request.root !== current.snapshot.root || request.revision !== current.snapshot.revision)
       throw new Error('The active snapshot changed. Reload the map and try again.');
+    if (request.stateRevision !== undefined && request.stateRevision !== current.stateRevision) {
+      throw new AgentAnalysisError('Workspace state changed. Read current context and retry.', 'STATE_STALE');
+    }
   }
 
-  async function saveRule(raw, name, previousRaw) {
+  async function saveRule(raw, name, previousRaw, expectedStateRevision) {
+    if (expectedStateRevision !== undefined && expectedStateRevision !== current.stateRevision) {
+      throw new AgentAnalysisError('Workspace state changed. Refresh the rule before saving.', 'STATE_STALE');
+    }
     if (typeof raw !== 'string' || Buffer.byteLength(raw) > 65536)
       throw new Error('Rule YAML must be under 64 KiB.');
     const rule = parseRule(raw);
@@ -240,7 +285,11 @@ export function createWorkspace(
       [...current.rules.filter((item) => item !== existing), { name: fileName, raw, rule, stale: false }],
       current.snapshot
     );
-    const candidate = withCacheState({ ...current, rules });
+    const candidate = withCacheState({
+      ...current,
+      rules,
+      stateRevision: nextStateRevision(),
+    });
     await atomicWrite(filename, raw);
     await persist(candidate);
     current = candidate;
@@ -265,7 +314,10 @@ export function createWorkspace(
         revision: current.snapshot.revision,
         at: new Date().toISOString(),
       };
-      const candidate = { ...current, investigations: { ...current.investigations, [key]: attempt } };
+      const candidate = {
+        ...current,
+        investigations: { ...current.investigations, [key]: attempt },
+      };
       await persist(candidate);
       current = candidate;
       throw error;
@@ -278,7 +330,11 @@ export function createWorkspace(
       stale: false,
       fingerprint: interpretationFingerprint(current.snapshot, current.rules, selection, result),
     };
-    const attempt = { status: 'completed', at: entry.generatedAt, revision: current.snapshot.revision };
+    const attempt = {
+      status: 'completed',
+      at: entry.generatedAt,
+      revision: current.snapshot.revision,
+    };
     const candidate = {
       ...current,
       explanations: { ...current.explanations, [key]: entry },
@@ -289,6 +345,170 @@ export function createWorkspace(
     return entry;
   }
 
+  async function context(selection) {
+    return buildAgentContext({
+      snapshot: current.snapshot,
+      rules: current.rules,
+      analysis: current.agentAnalysis,
+      selection,
+      repositoryId: current.repositoryId,
+      stateRevision: current.stateRevision,
+      source: (fileId, start, end) => readSource(current.snapshot, fileId, start, end),
+    });
+  }
+
+  async function recordValidationError(error) {
+    const validationErrors = [
+      ...(current.validationErrors ?? []),
+      {
+        at: new Date().toISOString(),
+        code: error.code ?? 'ANALYSIS_INVALID',
+        error: error.message,
+        details: error.details ?? [],
+      },
+    ].slice(-20);
+    const candidate = { ...current, validationErrors };
+    await persist(candidate);
+    current = candidate;
+  }
+
+  async function submitAnalysis(update) {
+    try {
+      const liveSnapshot = await scanRepository(current.snapshot.root);
+      if (liveSnapshot.revision !== current.snapshot.revision) {
+        throw new AgentAnalysisError(
+          'Repository files changed after this snapshot. Refresh Cthru and request new context.',
+          'WORKTREE_STALE'
+        );
+      }
+      const liveRules = await readRules(path.join(dir, 'rules'), current.snapshot, current.rules);
+      const savedRuleState = digest({
+        rules: current.rules.map((entry) => [entry.name, entry.raw, entry.stale]),
+        errors: current.ruleErrors,
+      });
+      const liveRuleState = digest({
+        rules: liveRules.rules.map((entry) => [entry.name, entry.raw, entry.stale]),
+        errors: liveRules.ruleErrors,
+      });
+      if (savedRuleState !== liveRuleState) {
+        throw new AgentAnalysisError(
+          'Rule files changed after this state was read. Refresh Cthru and request new context.',
+          'RULES_STALE'
+        );
+      }
+      const agentAnalysis = validateAndMergeAgentAnalysis({
+        snapshot: current.snapshot,
+        rules: current.rules,
+        current: current.agentAnalysis,
+        update,
+        expected: {
+          repositoryId: current.repositoryId,
+          stateRevision: current.stateRevision,
+        },
+      });
+      await verifyAgentAnalysisEvidence(
+        agentAnalysis,
+        current.snapshot,
+        (fileId, start, end) => readSource(current.snapshot, fileId, start, end),
+        update
+      );
+      if (digest(agentAnalysis) === digest(current.agentAnalysis)) return state();
+      const candidate = {
+        ...current,
+        agentAnalysis,
+        stateRevision: nextStateRevision(),
+      };
+      await persist(candidate);
+      current = candidate;
+      return state();
+    } catch (error) {
+      if (error instanceof AgentAnalysisError) await recordValidationError(error);
+      throw error;
+    }
+  }
+
+  async function acquireServerLock(subjectRoot) {
+    let selectedRoot = subjectRoot;
+    if (!selectedRoot) {
+      const last = JSON.parse((await optionalText(lastFile)) ?? 'null');
+      selectedRoot = last?.root ?? process.cwd();
+    }
+    if (selectedRoot) {
+      let subject;
+      try {
+        subject = await realpath(path.resolve(selectedRoot));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        subject = path.resolve(selectedRoot);
+      }
+      let existing = basePath;
+      while (true) {
+        try {
+          const actualBase = path.join(await realpath(existing), path.relative(existing, basePath));
+          if (inside(subject, actualBase) || inside(actualBase, subject)) {
+            throw new Error('Choose a CTHRU_WORKSPACE separate from the subject repository.');
+          }
+          break;
+        } catch (error) {
+          if (error.code !== 'ENOENT' || existing === path.dirname(existing)) throw error;
+          existing = path.dirname(existing);
+        }
+      }
+    }
+    await mkdir(basePath, { recursive: true });
+    const filename = path.join(basePath, 'server.lock');
+    const token = randomUUID();
+    const claim = async () => {
+      const temporary = filename + '.' + token + '.claim';
+      try {
+        await writeFile(
+          temporary,
+          JSON.stringify({
+            pid: process.pid,
+            token,
+            createdAt: new Date().toISOString(),
+          }),
+          { flag: 'wx', mode: 0o600 }
+        );
+        await link(temporary, filename);
+        await unlink(temporary);
+        return;
+      } catch (error) {
+        await unlink(temporary).catch(() => {});
+        if (error.code !== 'EEXIST') throw error;
+      }
+      let owner;
+      try {
+        owner = JSON.parse(await readFile(filename, 'utf8'));
+      } catch {
+        owner = null;
+      }
+      if (Number.isInteger(owner?.pid)) {
+        try {
+          process.kill(owner.pid, 0);
+          throw new Error(`Another Cthru server is using this workspace (process ${owner.pid}).`);
+        } catch (error) {
+          if (!['ESRCH', 'EINVAL'].includes(error.code)) throw error;
+          throw new Error(
+            `The Cthru workspace has a stale server lock. Remove ${filename} after confirming no Cthru server is running.`
+          );
+        }
+      }
+      throw new Error(
+        `The Cthru workspace lock is unreadable. Remove ${filename} after confirming no Cthru server is running.`
+      );
+    };
+    await claim();
+    return async () => {
+      try {
+        const owner = JSON.parse(await readFile(filename, 'utf8'));
+        if (owner.token === token) await unlink(filename);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    };
+  }
+
   return {
     state,
     scan,
@@ -296,6 +516,10 @@ export function createWorkspace(
     guard,
     saveRule,
     explain,
+    context,
+    submitAnalysis,
+    acquireServerLock,
+    workspaceBase: basePath,
     refresh: () => scan(current.snapshot.root),
     source: (fileId, start, end) => readSource(current.snapshot, fileId, start, end),
     preview: (raw, name) =>

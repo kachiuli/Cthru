@@ -31,12 +31,23 @@ export const testFile = (path) => /(^|\/)(__tests__|tests?|spec)(\/|$)|\.(test|s
 export const proseFile = (path) =>
   /\.(md|mdx|rst|txt|ya?ml)$/i.test(path) || /(^|\/)(LICENSE|README|AGENTS)$/i.test(path);
 
-export function buildIndex(s) {
+export function buildIndex(s, analysis = {}) {
   const items = new Map();
   const files = new Map(s.files.map((file) => [file.id, file]));
   const add = (kind, id, title, subtitle, glyph, color, record, file) =>
     items.set(kind + ':' + id, { kind, id, title, subtitle, icon: glyph, color, record, file });
   add('repository', 'repository', s.name, s.components.length + ' components', 'layers', 'violet', s);
+  for (const pkg of s.packages ?? []) {
+    add(
+      'package',
+      pkg.id,
+      pkg.name,
+      pkg.fileIds.length + (pkg.fileIds.length === 1 ? ' file' : ' files'),
+      'package',
+      'violet',
+      pkg
+    );
+  }
   for (const c of s.components) {
     const folder = c.path && c.path !== '.' ? c.path : 'Repository root';
     const tone = testFile(c.path)
@@ -68,8 +79,35 @@ export function buildIndex(s) {
   }
   for (const e of s.edges)
     add('edge', e.id, e.specifier, edgeLabel(e), 'git-pull-request', 'violet', e, files.get(e.sourceId));
+  for (const group of analysis.groups ?? [])
+    add(
+      'group',
+      group.id,
+      group.title,
+      group.fileIds.length + (group.fileIds.length === 1 ? ' file' : ' files'),
+      'shapes',
+      group.stale ? 'slate' : 'teal',
+      group
+    );
+  for (const relationship of analysis.relationships ?? [])
+    add(
+      'relationship',
+      relationship.id,
+      relationship.operation || words(relationship.type),
+      `${words(relationship.basis)} ${words(relationship.type)}`,
+      'arrow-right-left',
+      relationship.stale ? 'slate' : 'teal',
+      relationship,
+      files.get(relationship.evidence?.[0]?.fileId)
+    );
+  const roles = new Map((analysis.roles ?? []).map((role) => [role.nodeId, role]));
+  for (const [key, item] of items) {
+    const role = roles.get(item.id);
+    if (role) items.set(key, { ...item, role });
+  }
   const get = (kind, id) => items.get(kind + ':' + id);
-  return { items, files, get, root: get('repository', 'repository') };
+  const getAny = (id) => [...items.values()].find((item) => item.id === id);
+  return { items, files, roles, get, getAny, root: get('repository', 'repository') };
 }
 
 export function edgeLabel(e) {
@@ -82,12 +120,24 @@ export function edgeLabel(e) {
 }
 export function childrenOf(item, idx, snapshot) {
   if (item.kind === 'repository') return snapshot.components.map((c) => idx.get('component', c.id));
+  if (item.kind === 'package') return item.record.fileIds.map((id) => idx.get('file', id));
+  if (item.kind === 'group') return item.record.fileIds.map((id) => idx.get('file', id));
   if (item.kind === 'component') return item.record.fileIds.map((id) => idx.get('file', id));
   if (item.kind === 'file') return item.record.symbols.map((s) => idx.get('symbol', s.id));
   return [];
 }
 export function ancestry(item, idx) {
   const result = [idx.root];
+  if (item.kind === 'group') {
+    const chain = [];
+    let current = item;
+    while (current?.kind === 'group') {
+      chain.unshift(current);
+      current = current.record.parentId === 'repository' ? null : idx.get('group', current.record.parentId);
+    }
+    return [...result, ...chain];
+  }
+  if (item.kind === 'package') return [...result, item];
   if (item.kind === 'component') return [...result, item];
   if (item.file) {
     result.push(idx.get('component', item.file.componentId), idx.get('file', item.file.id));
@@ -97,7 +147,7 @@ export function ancestry(item, idx) {
 }
 export function memberIds(item, snapshot) {
   if (item.kind === 'repository') return snapshot.files.map((f) => f.id);
-  if (item.kind === 'component') return item.record.fileIds;
+  if (['component', 'package', 'group'].includes(item.kind)) return item.record.fileIds;
   return item.file ? [item.file.id] : [];
 }
 export function itemLink(item, label = item?.title) {

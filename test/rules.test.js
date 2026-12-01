@@ -171,6 +171,17 @@ test('reports an explicit allow/forbid conflict only for the same source and tar
   assert.equal(evaluateRule(snapshot, allowed).status, 'not-evaluated');
 });
 
+
+test('flags contradictory external dependency targets in the same source scope', () => {
+  const deny = parseRule(ruleText);
+  deny.check.targets = ['external:@cloud/*'];
+  const allow = {...deny,id:'allow-store',check:{kind:'allow-import',targets:['external:@cloud/store']}};
+  const {conflicts} = analyzeRuleRelationships(snapshot,[deny,allow]);
+  assert.deepEqual(conflicts[0].externalTargets,['@cloud/store']);
+  assert.deepEqual(conflicts[0].targetFileIds,[]);
+  assert.equal(analyzeRuleRelationships(snapshot,[deny,{...allow,include:['src/web/**']}]).conflicts.length,0);
+});
+
 test('does not report allow/forbid conflicts when only source or target scopes overlap', () => {
   const forbidden = parseRule(ruleText);
   const differentTarget = parseRule(ruleText

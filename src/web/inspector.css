@@ -1,0 +1,88 @@
+.agent-role,
+.agent-contract,
+.agent-empty {
+  margin: 15px 0 18px;
+  padding: 13px;
+  border: 1px solid #dcd7f1;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #f6f3ff, #fff);
+}
+.agent-role.stale,
+.agent-contract.stale,
+.agent-assessment.stale {
+  border-color: #e6cb91;
+  background: #fffaf0;
+}
+.agent-role .fact-label {
+  margin: 0;
+}
+.agent-role h3,
+.agent-contract h3 {
+  margin: 10px 0 5px;
+  font-size: 16px;
+}
+.agent-role .detail-section,
+.agent-contract .detail-section {
+  border-color: #e5e1f1;
+}
+.role-responsibility {
+  font-size: 13px;
+  color: #44465a;
+}
+.agent-empty > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #6451b1;
+  font-size: 11px;
+  font-weight: 650;
+}
+.agent-empty p {
+  margin: 7px 0;
+}
+.contract-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+}
+.evidence-links {
+  display: grid;
+  gap: 2px;
+}
+.relationship-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 0;
+  text-align: left;
+  border-top: 1px solid #ececf2;
+}
+.relationship-link:first-child {
+  border-top: 0;
+}
+.relationship-link span:nth-child(2) {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.agent-assessment {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border: 1px solid #ddd8f1;
+  border-radius: 7px;
+  background: #faf9fe;
+}
+.agent-assessment > strong {
+  display: block;
+  margin: 7px 0 3px;
+  font-size: 11px;
+}
+.agent-assessment p {
+  margin: 3px 0;
+}
+.related-contracts .badge + span {
+  min-width: 0;
+}

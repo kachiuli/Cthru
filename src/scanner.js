@@ -621,11 +621,12 @@ function extractDeclarations(sourceFile, filePath) {
 
   function visit(node, parentId) {
     let nextParent = parentId;
-    if (ts.isFunctionDeclaration(node) && node.name) {
+    const defaultDeclaration = node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
+    if (ts.isFunctionDeclaration(node) && (node.name || defaultDeclaration)) {
       const inputs = node.parameters.map((parameter) => parameter.getText(sourceFile));
       nextParent = addSymbol(
         node,
-        node.name.text,
+        node.name?.text ?? "default",
         "function",
         parentId,
         inputs,
@@ -651,22 +652,17 @@ function extractDeclarations(sourceFile, filePath) {
     } else if (ts.isConstructorDeclaration(node)) {
       const inputs = node.parameters.map((parameter) => parameter.getText(sourceFile));
       nextParent = addSymbol(node, "constructor", "constructor", parentId, inputs, "instance", node.parameters);
-    } else if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
-    ) {
-      const inputs = node.initializer.parameters.map((parameter) => parameter.getText(sourceFile));
-      nextParent = addSymbol(
-        node,
-        node.name.text,
-        ts.isArrowFunction(node.initializer) ? "arrow" : "function",
-        parentId,
-        inputs,
-        node.type?.getText(sourceFile) ?? node.initializer.type?.getText(sourceFile) ?? "inferred",
-        node.initializer.parameters,
-      );
+    } else if ((ts.isVariableDeclaration(node) && ts.isIdentifier(node.name))
+      || ts.isPropertyAssignment(node) || ts.isExportAssignment(node)) {
+      const value = ts.isExportAssignment(node) ? node.expression : node.initializer;
+      if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) {
+        const name = ts.isExportAssignment(node) ? (node.isExportEquals ? "export=" : "default") : node.name.getText(sourceFile);
+        nextParent = addSymbol(
+          node, name, ts.isArrowFunction(value) ? "arrow" : "function", parentId,
+          value.parameters.map((parameter) => parameter.getText(sourceFile)),
+          value.type?.getText(sourceFile) ?? node.type?.getText(sourceFile) ?? "inferred", value.parameters,
+        );
+      }
     }
 
     if (

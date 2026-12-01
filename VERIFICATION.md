@@ -1,17 +1,34 @@
-# MVP verification
+# Verifying Cthru with its own source
 
-**Main subject:** the Cthru working tree at `C:\dev\Cthru`. The browser walkthrough used a real scan and a separately saved copy of the [illustrative boundary rule](examples/component-boundary.yaml). Temporary fixture repositories exercised cases that would otherwise require changing the subject.
+The demonstration uses a local Windows checkout of Cthru, the Codex shell, and Chrome. The Codex agent reads the live scanner output and supporting source. Neither the browser nor the agent needs an OpenAI API key for this workflow.
 
-| Workflow | Evidence |
-| --- | --- |
-| Open and inspect | Opened Cthru by local path in Chrome. Drilled from `src/server` to `workspace.js` and `createWorkspace`, inspected its declaration and opened the source at its recorded line. |
-| Trace a connection | The connection from `workspace.js` to `src/analysis/scanner.js` identifies `scanRepository` and `readSource` as imported bindings. The scanner file exports both. |
-| Preview a rule | Four server files matched the saved example. Two direct module references violated its illustrative boundary, one static import in `workspace.js` and one dynamic import in `model.js`. Excluding `workspace.js` in the draft removed that subject and its finding. The scanner target stayed outside scope. |
-| Save and refresh | Saved the example as workspace YAML, reloaded it, and highlighted its scope. An HTTP integration test edited YAML on disk and refreshed. It also changed source in a temporary repository, rejected stale reads and stale saves, and verified a new snapshot revision. |
-| Browse evidence | Opened all four Poteto views. Verification listed candidate test files with unknown execution status. Prose exposed repository guidance. |
-| Model and cache | Mocked provider transport exercised strict structured responses, model tools, invalid evidence, refusal, and HTTP failures. A separate persistence test changed a dependency, an unrelated file, and an applicable rule. It verified cache reuse, invalidation, and preservation of the last explanation after a failed regeneration. |
+## Follow the request
 
-**Checks:** `npm run build` builds the local assets. `npm run typecheck` checks the TypeScript map layout. `npm test` runs the scanner, rule, workspace HTTP, model, and cache tests. One symlink fixture was skipped on this Windows host because creating a symlink required additional privileges.
+In the self-analysis workspace, choose the feature map. Expand **Repository browser** to inspect its files and the nested **Evidence and rule lenses** group. Select the API connection between **Repository browser** and **Local analysis service**. The request contract records `POST /api/source`. The browser sends a selected file ID, an inclusive line range, and the active checkout and snapshot identity. The server returns the path, range, total line count and text. The response belongs to the same interaction.
 
-**Remaining limits:** live OpenAI enrichment was unverified because the server had no API key. The scanner supports the JavaScript/TypeScript family and reports unresolved relationships. Effects, consumers, API interactions, and event flows require source evidence. The supported compliance check covers direct executable import boundaries.
+Search for `displaySource` to inspect the function that divides source into numbered rows and opens the source dialog. Its role, inputs, outputs, effects and evidence come from the submitted investigation. Open a citation to inspect the implementation. The extracted imports remain available in the structural map.
+
+The live records belong to the analysis workspace for the checkout that was examined. The [captured analysis](examples/self-analysis.json) contains the records the agent submitted, and the [demonstration rule](examples/source-window.yaml) contains the final saved scope. A new installation starts with the structural scan. To repeat the investigation in another checkout, follow the [host-agent guide](AGENT-GUIDE.md). Use these queries against the demonstrated workspace.
+
+```powershell
+node src/cli.js analysis --query inspect-source
+node src/cli.js snapshot --query displaySource
+node src/cli.js rule demo-source-window
+```
+
+## Rule and refresh checks
+
+A demonstration rule named `demo-source-window` governs source windows for the active snapshot. The CLI created the baseline in the analysis workspace. The browser editor previewed a revised scope covering five files, with one explicit exclusion, two new inclusions and one removal. The preview graph displayed partial coverage. After a browser save, the CLI returned the revised YAML and the same five subjects. Its deterministic status is **Not evaluated** because this rule has no executable check. A separate source-backed agent assessment records the manual investigation and its limits.
+
+The isolated integration fixture changes working-tree source and externally authored YAML. It checks that old submissions fail, affected interpretations become stale after refresh, unaffected interpretations remain current, and rejected evidence leaves the previous records intact. Scanner and rule fixtures cover anonymous default exports, object-property arrow functions, search beyond the initial source window, external dependency conflicts, direct executable-import violations and type-only imports.
+
+```powershell
+npm test
+npm run typecheck
+npm run build
+```
+
+The production build and typecheck passed. The test suite passed 40 tests and skipped one Windows symlink fixture that requires additional privileges. Chrome displayed the five submitted groups, three roles, two relationships and one assessment after Refresh. The walkthrough exercised connection selection, nested groups, source citations, graph focus, external references, zoom and fit, all four selection-aware lenses, and the rule draft overlay. Replaying an old state revision and submitting an unknown relationship endpoint both produced errors and preserved the saved analysis.
+
+The optional standalone model provider has transport and validation tests. The host had no API key for a live test of that provider. The no-key host-agent investigation used actual source and the local browser service.
 
