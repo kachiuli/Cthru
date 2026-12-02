@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import ts from "typescript";
+import { scanRepository } from "../src/analysis/scanner.js";
+
+async function write(root, relative, contents) {
+  const filename = path.join(root, ...relative.split("/"));
+  await mkdir(path.dirname(filename), { recursive: true });
+  await writeFile(filename, contents);
+}
+
+function resolveWithTypeScript(root, importer, specifier, options, resolutionMode) {
+  const result = ts.resolveModuleName(
+    specifier,
+    path.join(root, ...importer.split("/")),
+    options,
+    ts.sys,
+    undefined,
+    undefined,
+    resolutionMode,
+  ).resolvedModule?.resolvedFileName;
+  return result ? path.relative(root, result).replaceAll("\\", "/") : null;
+}
+
+for (const mode of ["Node16", "NodeNext"]) {
+  test(`${mode} ESM requires explicit relative specifiers while require-mode imports retain fallback`, async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), `cthru-${mode.toLowerCase()}-relative-`));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    await write(root, "package.json", JSON.stringify({ name: "relative-fixture", type: "module" }));
+    await write(root, "tsconfig.json", JSON.stringify({
+      compilerOptions: { module: mode, moduleResolution: mode, target: "ES2022" },
+      include: ["src/**/*"],
+    }));
+    await write(root, "src/esm.ts", [
+      "import { value as staticValue } from './static-dir';",
+      "export const dynamicValue = import('./dynamic-dir');",
+      "export const requiredValue = require('./require-dir');",
+      "export { staticValue };",
+    ].join("\n"));
+    await write(root, "src/common.cts", "import { value } from './common-dir'; export { value };\n");
+    await write(root, "src/explicit-importer.ts", "import { value } from './explicit.js'; export { value };\n");
+    for (const directory of ["static-dir", "dynamic-dir", "require-dir", "common-dir"]) {
+      await write(root, `src/${directory}/index.ts`, `export const value = '${directory}';\n`);
+    }
+    await write(root, "src/explicit-source.ts", "export const value = 'explicit';\n");
+    // The emitted spelling remains .js while TypeScript resolves its source.
+    await write(root, "src/explicit.js", "export { value } from './explicit-source.js';\n");
+
+    const configPath = path.join(root, "tsconfig.json");
+    const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+    const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath);
+    assert.equal(resolveWithTypeScript(root, "src/esm.ts", "./static-dir", parsed.options, ts.ModuleKind.ESNext), null);
+    assert.equal(resolveWithTypeScript(root, "src/esm.ts", "./dynamic-dir", parsed.options, ts.ModuleKind.ESNext), null);
+    assert.equal(
+      resolveWithTypeScript(root, "src/common.cts", "./common-dir", parsed.options, ts.ModuleKind.CommonJS),
+      "src/common-dir/index.ts",
+    );
+
+    const snapshot = await scanRepository(root);
+    const edge = (file, specifier) => snapshot.edges.find((candidate) => (
+      candidate.from === file && candidate.specifier === specifier
+    ));
+    for (const specifier of ["./static-dir", "./dynamic-dir"]) {
+      assert.equal(edge("src/esm.ts", specifier).targetId, null);
+      assert.equal(edge("src/esm.ts", specifier).resolutionKind, "relative-unresolved");
+      assert.equal(edge("src/esm.ts", specifier).reason, "node-esm-extension-required");
+    }
+    assert.equal(edge("src/esm.ts", "./require-dir").to, "src/require-dir/index.ts");
+    assert.equal(edge("src/common.cts", "./common-dir").to, "src/common-dir/index.ts");
+    assert.equal(edge("src/explicit-importer.ts", "./explicit.js").to, "src/explicit.js");
+    assert.equal(snapshot.dependencyResolutionComplete, false);
+  });
+}
+
+test("uses TypeScript extension substitution before JavaScript with real-JS fallback", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-extension-substitution-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await write(root, "package.json", JSON.stringify({
+    name: "extension-order",
+    type: "module",
+    exports: { "./dual": "./src/dual.js" },
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { allowJs: true, module: "NodeNext", moduleResolution: "NodeNext" },
+  }));
+  await write(root, "src/main.ts", [
+    "import './dual.js';",
+    "import './module.mjs';",
+    "import './common.cjs';",
+    "import './only.js';",
+    "import './jsx-source.jsx';",
+    "import './js-fallback.js';",
+    "import 'extension-order/dual';",
+  ].join("\n"));
+  for (const filename of ["dual.js", "dual.ts", "module.mjs", "module.mts", "common.cjs", "common.cts", "only.js"]) {
+    await write(root, `src/${filename}`, `export const identity = '${filename}';\n`);
+  }
+  await write(root, "src/jsx-source.ts", "export const identity = 'jsx-to-ts';\n");
+  await write(root, "src/js-fallback.jsx", "export const identity = 'js-to-jsx';\n");
+
+  const configPath = path.join(root, "tsconfig.json");
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath);
+  const expected = {
+    "./dual.js": "src/dual.ts",
+    "./module.mjs": "src/module.mts",
+    "./common.cjs": "src/common.cts",
+    "./only.js": "src/only.js",
+    "./jsx-source.jsx": "src/jsx-source.ts",
+    "./js-fallback.js": "src/js-fallback.jsx",
+  };
+  for (const [specifier, target] of Object.entries(expected)) {
+    assert.equal(
+      resolveWithTypeScript(root, "src/main.ts", specifier, parsed.options, ts.ModuleKind.ESNext),
+      target,
+    );
+  }
+
+  const snapshot = await scanRepository(root);
+  const edge = (specifier) => snapshot.edges.find((candidate) => (
+    candidate.from === "src/main.ts" && candidate.specifier === specifier
+  ));
+  for (const [specifier, target] of Object.entries(expected)) assert.equal(edge(specifier).to, target);
+  const workspace = edge("extension-order/dual");
+  assert.equal(workspace.to, "src/dual.ts");
+  assert.equal(workspace.resolutionKind, "workspace-export");
+  assert.equal(workspace.association.kind, "package-export");
+  assert.equal(workspace.association.sourcePath, "src/dual.ts");
+});
+
+test("baseUrl resolution precedes workspace package resolution and still falls through", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-base-url-order-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await write(root, "package.json", JSON.stringify({ name: "base-url-fixture", private: true }));
+  await write(root, "pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext", baseUrl: "." },
+  }));
+  await write(root, "pkg.ts", "export default 'base-url';\n");
+  await write(root, "src/main.ts", [
+    "import local from 'pkg';",
+    "import workspace from 'workspace-only';",
+    "export { local, workspace };",
+  ].join("\n"));
+  await write(root, "esm/package.json", JSON.stringify({ name: "esm-importer", type: "module" }));
+  await write(root, "esm/main.ts", "import value from 'pkg'; export default value;\n");
+  for (const name of ["pkg", "workspace-only"]) {
+    await write(root, `packages/${name}/package.json`, JSON.stringify({
+      name,
+      exports: "./src/index.ts",
+    }));
+    await write(root, `packages/${name}/src/index.ts`, `export default '${name}';\n`);
+  }
+
+  const configPath = path.join(root, "tsconfig.json");
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath);
+  assert.equal(
+    resolveWithTypeScript(root, "src/main.ts", "pkg", parsed.options, ts.ModuleKind.CommonJS),
+    "pkg.ts",
+  );
+  assert.equal(
+    resolveWithTypeScript(root, "esm/main.ts", "pkg", parsed.options, ts.ModuleKind.ESNext),
+    null,
+  );
+
+  const snapshot = await scanRepository(root);
+  const edge = (specifier) => snapshot.edges.find((candidate) => (
+    candidate.from === "src/main.ts" && candidate.specifier === specifier
+  ));
+  assert.equal(edge("pkg").to, "pkg.ts");
+  assert.equal(edge("pkg").resolutionKind, "base-url");
+  assert.equal(edge("workspace-only").to, "packages/workspace-only/src/index.ts");
+  assert.equal(edge("workspace-only").resolutionKind, "workspace-export");
+  const esmEdge = snapshot.edges.find((candidate) => (
+    candidate.from === "esm/main.ts" && candidate.specifier === "pkg"
+  ));
+  assert.equal(esmEdge.to, "packages/pkg/src/index.ts");
+  assert.equal(esmEdge.resolutionKind, "workspace-export");
+});

@@ -105,6 +105,7 @@ export function parseRule(text) {
 export function evaluateRule(snapshot, rule, savedRule = null) {
   validateEvaluationInput(snapshot, rule);
   const index = createSnapshotIndex(snapshot);
+  const selectorDiagnostics = ruleSelectorDiagnostics(index, rule);
   const scope = resolveScope(index, rule);
   const included = scope.filter((entry) => entry.status === 'applies').map((entry) => entry.fileId);
   const excluded = scope.filter((entry) => entry.status === 'excluded').map((entry) => entry.fileId);
@@ -161,7 +162,21 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
     }
   }
 
-  const status = aggregateStatus(evaluations);
+  const conclusiveViolation = evaluations.some((item) => item.status === 'violation-found');
+  const reportedEvaluations = selectorDiagnostics.length
+    ? evaluations.map((item) =>
+        item.status === 'no-violation-found'
+          ? fileEvaluation(
+              index.filesById.get(item.fileId),
+              'unresolved',
+              'One or more explicit rule selectors do not exist in this snapshot, so this file was not counted as a pass.'
+            )
+          : item
+      )
+    : evaluations;
+  const status = selectorDiagnostics.length && !conclusiveViolation
+    ? 'unresolved'
+    : aggregateStatus(reportedEvaluations);
   const componentIds = [...new Set(included.map((id) => index.filesById.get(id)?.componentId).filter(Boolean))];
 
   return {
@@ -175,11 +190,19 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
     removed,
     components: componentIds,
     scope,
-    evaluations,
+    evaluations: reportedEvaluations,
     findings,
     dependencyContext,
+    selectorDiagnostics,
     evaluatedRevision: snapshot.revision ?? null,
   };
+}
+
+/** Reject exact structural selectors that do not exist while leaving globs editable. */
+export function validateRuleSelectors(snapshot, rule) {
+  validateEvaluationInput(snapshot, rule);
+  const errors = ruleSelectorDiagnostics(createSnapshotIndex(snapshot), rule);
+  if (errors.length) throw new RuleValidationError(errors);
 }
 
 /** Return visible scope overlaps and definition conflicts for a collection of rules. */
@@ -249,6 +272,7 @@ function validateEvaluationInput(snapshot, rule) {
 function createSnapshotIndex(snapshot) {
   const filesById = new Map(snapshot.files.map((file) => [file.id, file]));
   const componentsById = new Map((snapshot.components ?? []).map((component) => [component.id, component]));
+  const packages = snapshot.packages ?? [];
   const packagesByName = new Map();
   for (const pkg of snapshot.packages ?? []) {
     for (const key of [pkg.id, pkg.name, pkg.path].filter(Boolean)) {
@@ -261,7 +285,7 @@ function createSnapshotIndex(snapshot) {
     edges.push(edge);
     edgesBySource.set(edge.sourceId, edges);
   }
-  return { snapshot, filesById, componentsById, packagesByName, edgesBySource };
+  return { snapshot, filesById, componentsById, packages, packagesByName, edgesBySource };
 }
 
 function resolveScope(index, rule) {
@@ -313,20 +337,84 @@ function resolveSavedIds(index, savedRule) {
 
 function selectorMatchesFile(selector, file, index) {
   if (selector.startsWith('package:')) {
-    const key = selector.slice('package:'.length);
-    const pkg = index.packagesByName.get(key);
-    return Boolean(pkg?.fileIds?.includes(file.id));
+    return matchingPackages(selector, index).some((pkg) => pkg.fileIds?.includes(file.id));
   }
   if (selector.startsWith('component:')) {
-    const key = selector.slice('component:'.length);
-    const component = index.componentsById.get(key)
-      ?? [...index.componentsById.values()].find((item) => item.name === key || item.path === key);
-    return file.componentId === component?.id || Boolean(component?.fileIds?.includes(file.id));
+    return matchingComponents(selector, index).some(
+      (component) => file.componentId === component.id || component.fileIds?.includes(file.id)
+    );
   }
   if (selector.startsWith('file:')) {
+    if (index.filesById.has(selector)) return file.id === selector;
     return normalizedGlob(selector.slice('file:'.length))(normalizePath(file.path));
   }
   return normalizedGlob(selector)(normalizePath(file.path));
+}
+
+function matchingPackages(selector, index) {
+  if (index.packagesByName.has(selector)) return [index.packagesByName.get(selector)];
+  const key = selector.slice('package:'.length);
+  if (index.packagesByName.has(key)) return [index.packagesByName.get(key)];
+  if (!selectorBodyIsGlob(selector)) return [];
+  const matches = normalizedGlob(key);
+  return index.packages.filter((pkg) =>
+    [pkg.name, pkg.path, pkg.id, pkg.id?.slice('package:'.length)]
+      .filter(Boolean)
+      .some((value) => matches(normalizePath(value)))
+  );
+}
+
+function matchingComponents(selector, index) {
+  if (index.componentsById.has(selector)) return [index.componentsById.get(selector)];
+  const key = selector.slice('component:'.length);
+  const exact = [...index.componentsById.values()].find(
+    (item) => item.id === key || item.name === key || item.path === key
+  );
+  if (exact) return [exact];
+  if (!selectorBodyIsGlob(selector)) return [];
+  const matches = normalizedGlob(key);
+  return [...index.componentsById.values()].filter((component) =>
+    [component.name, component.path, component.id, component.id?.slice('component:'.length)]
+      .filter(Boolean)
+      .some((value) => matches(normalizePath(value)))
+  );
+}
+
+function selectorBodyIsGlob(selector) {
+  return picomatch.scan(selector.slice(selector.indexOf(':') + 1)).isGlob;
+}
+
+function ruleSelectorDiagnostics(index, rule) {
+  const diagnostics = [];
+  for (const [field, selectors] of [
+    ['scope.include', rule.include],
+    ['scope.exclude', rule.exclude],
+    ['check.targets', rule.check?.targets ?? []],
+  ]) {
+    for (const selector of selectors) {
+      if (selectorBodyIsGlob(selector)) continue;
+      let kind;
+      let known = true;
+      if (selector.startsWith('file:')) {
+        kind = 'file';
+        known = index.filesById.has(selector) || index.snapshot.files.some(
+          (file) => normalizePath(file.path) === normalizePath(selector.slice('file:'.length))
+        );
+      } else if (selector.startsWith('package:')) {
+        kind = 'package';
+        known = matchingPackages(selector, index).length > 0;
+      } else if (selector.startsWith('component:')) {
+        kind = 'component';
+        known = matchingComponents(selector, index).length > 0;
+      }
+      if (kind && !known) {
+        diagnostics.push(
+          `${field} contains unknown explicit ${kind} selector "${selector}". Use a current stable ID or path/name selector; use a glob when the target may not exist yet.`
+        );
+      }
+    }
+  }
+  return diagnostics;
 }
 
 function evaluateImportBoundary(file, edges, check, index) {

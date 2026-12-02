@@ -6,10 +6,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseRule } from './server/rules.js';
+import { SCANNER_VERSION } from './scanner-version.js';
+import { selectionFragment } from './viewer-link.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
-  viewer: 'viewer [repository-path]     Start or locate the viewer on this machine',
+  viewer: 'viewer [repository-path] [--selection NODE-ID]     Start or locate the viewer and link to a selection',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
@@ -92,6 +94,12 @@ async function health(url) {
   if (!response.ok || info.app !== 'Cthru' || info.apiVersion !== 2) {
     fail(
       'This port is occupied by a different service or an older Cthru viewer. Stop it or select CTHRU_PORT.',
+      'VIEWER_MISMATCH'
+    );
+  }
+  if (info.scannerVersion !== SCANNER_VERSION) {
+    fail(
+      `This viewer uses scanner ${info.scannerVersion ?? '(unreported)'}. Restart the local Cthru service to use ${SCANNER_VERSION}, or choose a separate CTHRU_PORT and CTHRU_WORKSPACE.`,
       'VIEWER_MISMATCH'
     );
   }
@@ -269,7 +277,18 @@ async function main() {
     const same = metadata.root && subject && path.relative(metadata.root, subject) === '';
     if (subject && (!same || (!started && command === 'scan')))
       metadata = await api(url, 'open', { path: subject, scanSettings, compactResponse: true });
-    return summary(metadata, url);
+    const info = summary(metadata, url);
+    if (command === 'viewer' && values.selection) {
+      await api(url, 'query', {
+        root: info.root,
+        revision: info.snapshotRevision,
+        collection: 'files',
+        selection: { kind: 'auto', id: values.selection },
+        limit: 1,
+      });
+      info.viewerUrl += '/' + selectionFragment(info.repositoryId, values.selection);
+    }
+    return info;
   }
   const info = summary(metadata, url);
   const call = (endpoint, data = {}) =>

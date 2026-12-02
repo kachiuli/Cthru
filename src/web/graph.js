@@ -273,6 +273,29 @@ function omittedNode(node, degree = 0) {
   };
 }
 
+export function graphSelectionId(model, selection, idx) {
+  if (!selection) return '';
+  if (model?.nodes?.some((node) => node.id === selection.id)) return selection.id;
+  if (selection.kind === 'component') {
+    const physical = idx?.physicalForPath(selection.record?.path);
+    if (physical && model?.nodes?.some((node) => node.id === physical.id)) return physical.id;
+  }
+  return selection.id;
+}
+
+export function graphConnectionsForSelection(model, selection, idx, focus) {
+  const edges = model?.edges ?? [];
+  if (!selection || selection.kind === 'repository' || selection.id === focus?.id) return edges;
+  const selectedId = graphSelectionId(model, selection, idx);
+  return edges.filter(
+    (edge) =>
+      edge.source === selectedId ||
+      edge.target === selectedId ||
+      edge.id === selection.id ||
+      edge.members?.includes(selection.id)
+  );
+}
+
 export function projectGraph({
   snapshot,
   analysis = { groups: [], relationships: [] },
@@ -1127,14 +1150,14 @@ export function mountArchitectureGraph(host, model, options = {}) {
   return { fit, zoom, pan, state, model, layout: renderLayout };
 }
 
-export function renderRulePreviewGraph(host, snapshot, evaluation, idx) {
+export function renderRulePreviewGraph(host, snapshot, evaluation, idx, options = {}) {
   if (!host || !snapshot || !evaluation || !idx) return null;
   const model = projectGraph({
     snapshot,
-    analysis: { groups: [], relationships: [] },
+    analysis: options.analysis ?? { groups: [], relationships: [] },
     idx,
     focus: idx.get('repository', 'repository'),
-    mode: 'structural',
+    mode: options.mode === 'semantic' ? 'semantic' : 'structural',
     overlay: evaluation,
     scopeOnly: true,
     maxNodes: 20,

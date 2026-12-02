@@ -14,6 +14,8 @@ node .\src\cli.js viewer "C:\path\to\subject"
 
 `viewer` starts or locates the local server and prints JSON with `viewerUrl`. Open that URL in a browser **on the machine running Cthru**. For a remote coding environment, use an authorized port forward or run Cthru and the subject checkout on your own machine. The browser reads shared workspace state. Chat initiates the agent investigation.
 
+To open a specific file, function, feature or investigated connection, run `node src/cli.js viewer --selection "<id-from-snapshot>"`. The browser address also follows the current selection and graph level. Copied links identify the checkout and can be reopened against its active workspace.
+
 For a foreground server you can stop with Ctrl+C, use `npm start -- "C:\path\to\subject"`. The default port is 4317; `CTHRU_PORT` selects another. The browser and CLI share one active subject per service. Use **Open repository** or `scan` to switch.
 
 ## Ask your coding agent
@@ -22,7 +24,9 @@ Codex with shell access is supported. Give it the path to the installed `src/cli
 
 > Use Cthru to map this repository. Trace one frontend request to its backend handler, explain the inputs and result, and submit the evidence to the map. After our next batch of edits, refresh it and update affected explanations.
 
-The agent scans the working tree, selects a few nodes, reads bounded source context, and submits versioned JSON. Cthru validates the update and persists it beside the structural snapshot. The browser’s **Refresh** loads the result. Submissions include uncommitted content identity and a separate state revision so competing edits can be detected. The host agent can delegate bounded investigations and submit a combined update.
+The agent scans the working tree, selects a few nodes, reads bounded source context, and submits versioned JSON. Cthru validates the update and persists it beside the structural snapshot. **Refresh** loads saved analysis and workspace rule edits. It reuses the browser’s structural map when the snapshot matches. **Rescan source** rebuilds the map after code changes. Submissions include uncommitted content identity and a separate state revision so competing edits can be detected. The host agent can delegate bounded investigations and submit a combined update.
+
+If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the running Cthru service from the updated checkout. For a foreground server, stop it with Ctrl+C and run the viewer command again. Restarting with the same workspace preserves the saved analysis and applies freshness checks.
 
 ## Explore the map
 
@@ -41,6 +45,8 @@ Use **Previous** and **Next** under each evidence list to browse every match. Fi
 Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates configured targets. Type-only imports are excluded from executable checks. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
 
 Coverage cards count governed files for scope and individual findings for check results. One file can contribute both confirmed violations and unresolved findings. Open the detailed findings to inspect their source and status.
+
+Use package names, repository-relative paths, or stable package IDs copied from the map in rule selectors. For example, `package:packages%2Fdata` identifies the package at `packages/data`. Preview checks explicit selectors against the inventory. The draft graph follows the Structural or Semantic map mode and shows partial coverage for features that span directories.
 
 Authored YAML lives in `~/.cthru-workspace/<checkout-directory>/rules/`. The UI displays the exact file path. Refresh after editing it externally. Compatible repository YAML can be copied into the workspace. `analysis.json` holds structural and semantic records, source identity, evaluations, and freshness. `CTHRU_WORKSPACE` selects an alternative directory outside the subject. Inspection reads source without installing the subject’s dependencies or executing its code.
 

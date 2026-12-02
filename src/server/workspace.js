@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { scanRepository, readSource, workingTreeRevision } from '../analysis/scanner.js';
 import { scanSettings, scannerOptions } from './scan-settings.js';
-import { parseRule, evaluateRule, analyzeRuleRelationships } from './rules.js';
+import { SCANNER_VERSION } from '../scanner-version.js';
+import { parseRule, evaluateRule, analyzeRuleRelationships, validateRuleSelectors } from './rules.js';
 import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
@@ -88,10 +89,14 @@ function interpretationFingerprint(snapshot, rules, selection, result) {
 }
 
 function materializeRules(entries, snapshot) {
-  return entries.map((entry) => ({
-    ...entry,
-    evaluation: evaluateRule(snapshot, entry.rule),
-  }));
+  return entries.map((entry) => {
+    const evaluation = evaluateRule(snapshot, entry.rule);
+    return {
+      ...entry,
+      stale: Boolean(entry.stale || evaluation.selectorDiagnostics?.length),
+      evaluation,
+    };
+  });
 }
 
 async function readRules(dir, snapshot, previous = []) {
@@ -103,17 +108,37 @@ async function readRules(dir, snapshot, previous = []) {
       if (!inside(dir, await realpath(filename)) || (await stat(filename)).size > 65536)
         throw new Error('Rule must be a local YAML file under 64 KiB.');
       const raw = await readFile(filename, 'utf8');
+      const reusable = previous.find(
+        (item) =>
+          item.name === name &&
+          item.raw === raw &&
+          !item.stale &&
+          item.evaluation?.evaluatedRevision === snapshot.revision
+      );
+      if (reusable) {
+        if (entries.some((item) => item.rule.id === reusable.rule.id)) {
+          throw new Error('Duplicate rule ID ' + reusable.rule.id);
+        }
+        entries.push(reusable);
+        continue;
+      }
       const rule = parseRule(raw);
+      validateRuleSelectors(snapshot, rule);
       if (entries.some((item) => item.rule.id === rule.id)) throw new Error('Duplicate rule ID ' + rule.id);
-      entries.push({ name, raw, rule, stale: false });
+      entries.push({ name, raw, rule, stale: false, evaluation: evaluateRule(snapshot, rule) });
     } catch (error) {
       errors.push(name + ' — ' + error.message);
       const good = previous.find((item) => item.name === name);
-      if (good && !entries.some((item) => item.rule.id === good.rule.id))
-        entries.push({ ...good, stale: true });
+      if (good && !entries.some((item) => item.rule.id === good.rule.id)) {
+        entries.push({
+          ...good,
+          stale: true,
+          evaluation: evaluateRule(snapshot, good.rule),
+        });
+      }
     }
   }
-  return { rules: materializeRules(entries, snapshot), ruleErrors: errors };
+  return { rules: entries, ruleErrors: errors };
 }
 
 /** Keep a repository's map, editable rules, and source-linked explanations together in a separate local workspace. */
@@ -226,7 +251,7 @@ export function createWorkspace(
   }
 
   function state() {
-    if (!current) return { snapshot: null, model: modelSettings(), workspace: basePath };
+    if (!current) return { snapshot: null, model: modelSettings(), workspace: basePath, scannerVersion: SCANNER_VERSION };
     const relationships = analyzeRuleRelationships(
       current.snapshot,
       current.rules.map((entry) => entry.rule)
@@ -234,9 +259,23 @@ export function createWorkspace(
     return {
       ...current,
       relationships,
+      scannerVersion: SCANNER_VERSION,
       model: modelSettings(),
       workspace: dir,
     };
+  }
+
+  async function reloadRules() {
+    if (!current) return state();
+    const { rules, ruleErrors } = await readRules(path.join(dir, 'rules'), current.snapshot, current.rules);
+    const definitions = entries => entries.map(({ name, raw, stale }) => [name, raw, stale]);
+    if (digest(definitions(rules)) !== digest(definitions(current.rules)) ||
+        digest(ruleErrors) !== digest(current.ruleErrors)) {
+      const candidate = withCacheState({ ...current, rules, ruleErrors, stateRevision: nextStateRevision() });
+      await persist(candidate);
+      current = candidate;
+    }
+    return state();
   }
 
   async function initialize(defaultRoot, requestedSettings) {
@@ -249,9 +288,15 @@ export function createWorkspace(
     try {
       await scan(root, requestedSettings);
     } catch (error) {
-      const folder = path.join(basePath, digest(root).slice(0, 20));
+      let canonicalRoot;
+      try {
+        canonicalRoot = await realpath(path.resolve(root));
+      } catch {
+        canonicalRoot = path.resolve(root);
+      }
+      const folder = path.join(basePath, digest(canonicalRoot).slice(0, 20));
       const saved = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
-      if ([1, 2].includes(saved?.version) && saved.snapshot.root === root) {
+      if ([1, 2].includes(saved?.version) && saved.snapshot.root === canonicalRoot) {
         saved.repositoryId ??= repositoryId(saved.snapshot);
         saved.stateRevision ??= nextStateRevision();
         saved.agentAnalysis ??= emptyAgentAnalysis();
@@ -281,6 +326,7 @@ export function createWorkspace(
     if (typeof raw !== 'string' || Buffer.byteLength(raw) > 65536)
       throw new Error('Rule YAML must be under 64 KiB.');
     const rule = parseRule(raw);
+    validateRuleSelectors(current.snapshot, rule);
     const existing = current.rules.find((item) => item.name === name);
     if (name && !existing) throw new Error('The saved rule changed. Refresh and try again.');
     if (existing && existing.rule.id !== rule.id) throw new Error('Keep the saved rule ID stable.');
@@ -576,6 +622,7 @@ export function createWorkspace(
 
   return {
     state,
+    reloadRules,
     scan,
     initialize,
     guard,
@@ -591,11 +638,14 @@ export function createWorkspace(
     source,
     sourcePage,
     search,
-    preview: (raw, name) =>
-      evaluateRule(
+    preview: (raw, name) => {
+      const rule = parseRule(raw);
+      validateRuleSelectors(current.snapshot, rule);
+      return evaluateRule(
         current.snapshot,
-        parseRule(raw),
+        rule,
         current.rules.find((item) => item.name === name)?.rule ?? null
-      ),
+      );
+    },
   };
 }

@@ -126,3 +126,27 @@ The scan took 28.7 seconds. It inventoried 4,139 files, parsed 2,292 without par
 
 In a live Chrome smoke check, I found a file from Shello with the repository search, filtered its Static analysis lens by specifier, selected an inline type dependency, and opened the source citation at the inline import. The inspector showed the resolved TypeScript target and the type-only classification. Cthru reported model enrichment unconfigured. The graph and rule checks in the command table are automated tests. Shello's dependencies, applications, tests, and CI were outside this acceptance run.
 
+## Scanner, selection links and rule previews
+
+Tested the working changes on Cthru `98b0446e8a09fcd684b5dc0b339b051dc7272caa` with Node's test runner and Chrome. The alias-pattern and inline type-import regressions from the preceding pass remain in the suite.
+
+- In Node16 and NodeNext fixtures, ESM imports of a directory previously picked its index file. They now report an unresolved reference. A CommonJS static import and a require call still resolve that index. A bare import with competing baseUrl and workspace targets now chooses the applicable baseUrl target first. Explicit JS, MJS and CJS specifiers follow the installed TypeScript resolver when matching sources coexist.
+- A rule using a copied package ID now finds the same forbidden import as its package path. Unknown explicit file, package or component selectors produce a diagnostic. An invalid external YAML edit preserves the last usable definition with a stale indicator. A failed scan through a relative path restores the canonical checkout's saved map.
+- In Chrome, selecting a disconnected directory showed zero visible dependencies. A two-member aggregate reopened from its browser URL. Both commands prepared for that aggregate returned source-backed context through the CLI. A CLI-generated function link reopened the declaration and its breadcrumbs.
+- In the same synthetic workspace, the semantic rule preview showed 1/2 files governed and one confirmed violation. Widening the draft showed 2/2 governed, two violations and one new inclusion. Refresh displayed the agent's revised group role and kept the selection. Rescan source displayed a newly added fixture file and a new snapshot ID.
+- The current CLI rejected an older live viewer with `VIEWER_MISMATCH`. Tests also exercise a service with a missing scanner version and a browser with an obsolete snapshot.
+
+The read-only Shello acceptance checkout was clean at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2`. The saved workspace reopened with scope `**` and a 96 MiB budget. The final scan took 30.6 seconds. Of 4,139 inventoried files, 2,292 parsed, 1,846 were unsupported and one was skipped on error. Zero were excluded or skipped by budget. There were 13,046 resolved internal references, 4,480 external references, 39 unresolved literals and 471 computed references. The initial browser state was 65,561,612 bytes. With the same snapshot, Refresh transferred about 453 kB of analysis and rule state.
+
+The host agent reread the saved private-book flow's source citations, updated three responsibilities and two relationships, and opened the module-level GET contract in Chrome. The graph, inspector and Static analysis lens showed the updated record. Its eight citations remained accessible after Refresh. The separate saved rule assessment still needs reassessment. The acceptance run used Cthru and the local checkout without invoking Shello's applications or CI.
+
+```powershell
+npm test
+npm run typecheck
+npm run build
+node .\src\cli.js scan "<local Shello checkout>" --budget-mib 96 --scope "**"
+node .\src\cli.js viewer --selection "<saved relationship ID>"
+```
+
+The full suite passed 103 tests with one Windows symlink test skipped. Type checking and the production build passed.
+

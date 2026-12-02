@@ -10,6 +10,8 @@ Use this workflow when the user asks for a repository map, a feature or function
 4. Run `cthru template`. Keep its checkout identity, snapshot fingerprint, and state revision. Fill only the record arrays you investigated. Save UTF-8 JSON in a temporary file **outside the subject**, or use stdin. Run `cthru submit <update.json>`. On success, query `cthru analysis --query <id>` and ask the user to refresh the viewer. Submissions upsert by stable record ID; empty arrays leave existing records in place.
 5. After a meaningful batch of source edits, run `cthru refresh <subject-path>` and inspect the `stale` flags in `cthru analysis`. Re-read affected source before submitting replacements. On a validation error, inspect the CLI error or `cthru errors`. On a revision conflict, inspect intervening updates and obtain a fresh template. Reconcile the records before resubmitting.
 
+Give the user a link to the selection you investigated with `cthru viewer --selection '<stable-node-or-relationship-id>'`. The returned `viewerUrl` opens that item's inspector. Use the same active checkout for the link. **Refresh** loads a submitted interpretation or YAML edit. **Rescan source** in the browser and `cthru refresh <path>` in the CLI rebuild structure after code changes.
+
 ## Larger workspaces
 
 For a larger workspace, run `cthru scan "C:\code\subject" --budget-mib 96`. To limit parsing, add repeatable inclusion globs such as `--scope "apps/**" --scope "packages/**"`. Review the coverage counts and unresolved references before interpreting missing edges. Files outside those globs stay in the inventory for source references, rule scope and Poteto lenses. Refresh and reopen reuse the saved scan settings.

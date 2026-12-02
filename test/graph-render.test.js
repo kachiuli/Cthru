@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { buildIndex } from "../src/web/items.js";
 import {
   edgeRenderRecords,
   fitGraphTransform,
@@ -8,6 +9,7 @@ import {
   graphTextSummary,
   layoutDirectedGraph,
   mountArchitectureGraph,
+  renderRulePreviewGraph,
 } from "../src/web/graph.js";
 
 function graph(nodes, edges) {
@@ -254,6 +256,75 @@ test("renders selectable overflow connections for a whole-module boundary anchor
     /data-action="select-graph" data-id="connection:boundary" data-kind="connection"/,
   );
   assert.doesNotMatch(markup, /data-action="drill-graph"/);
+});
+
+test("renders semantic groups with partial coverage in rule previews", () => {
+  const snapshot = {
+    name: "preview",
+    packages: [],
+    components: [
+      {
+        id: "component:src",
+        name: "src",
+        path: "src",
+        fileIds: ["file:a", "file:b"],
+      },
+    ],
+    files: [
+      { id: "file:a", path: "src/a.js", componentId: "component:src", supported: true, language: "javascript", symbols: [], exports: [] },
+      { id: "file:b", path: "src/b.js", componentId: "component:src", supported: true, language: "javascript", symbols: [], exports: [] },
+    ],
+    edges: [],
+  };
+  const analysis = {
+    groups: [
+      {
+        id: "group:feature",
+        title: "Feature",
+        parentId: "repository",
+        fileIds: ["file:a", "file:b"],
+        evidence: [],
+      },
+    ],
+    roles: [],
+    relationships: [],
+    assessments: [],
+  };
+  const idx = buildIndex(snapshot, analysis);
+  const viewport = {
+    classList: { add() {}, remove() {} },
+    addEventListener() {},
+    getBoundingClientRect: () => ({ width: 640, height: 400, left: 0, top: 0 }),
+  };
+  const stage = { style: {} };
+  const host = {
+    innerHTML: "",
+    querySelector(selector) {
+      return selector === ".graph-viewport" ? viewport : stage;
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+  const controller = renderRulePreviewGraph(
+    host,
+    snapshot,
+    {
+      included: ["file:a"],
+      excluded: [],
+      added: [],
+      removed: [],
+      findings: [],
+      evaluations: [],
+      dependencyContext: [],
+    },
+    idx,
+    { analysis, mode: "semantic" },
+  );
+
+  assert.deepEqual(controller.model.nodes.map((node) => node.id), ["group:feature"]);
+  assert.equal(controller.model.nodes[0].overlay.coverage, "1/2");
+  assert.match(host.innerHTML, /1\/2 governed/);
 });
 
 test("includes negative forward-curve extrema in fit bounds", () => {

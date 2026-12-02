@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
 import { pageRuleEvaluation } from './query.js';
+import { SCANNER_VERSION } from '../scanner-version.js';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const example = new URL('../../examples/component-boundary.yaml', import.meta.url);
@@ -62,6 +63,7 @@ export function createApp(workspace, initialError = '') {
         return send(200, {
           app: 'Cthru',
           apiVersion: 2,
+          scannerVersion: SCANNER_VERSION,
           agentAnalysisSchemaVersion: 1,
           workspaceBase: workspace.workspaceBase,
           viewerUrl: 'http://' + host,
@@ -84,6 +86,13 @@ export function createApp(workspace, initialError = '') {
             const opened = await workspace.scan(data.path, data.scanSettings);
             initialError = '';
             return result(opened);
+          }
+          if (url.pathname === '/api/updates') {
+            const next = await workspace.reloadRules();
+            const { snapshot, ...updates } = next;
+            if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision)
+              return { ...updates, snapshotRevision: snapshot.revision, initialError };
+            return { ...next, initialError };
           }
           workspace.guard(data);
           switch (url.pathname) {

@@ -12,6 +12,7 @@ import { builtinModules } from "node:module";
 import picomatch from "picomatch";
 import ts from "typescript";
 import YAML from "yaml";
+import { SCANNER_VERSION } from "./scanner-version.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SOURCE_BYTES = 1024 * 1024;
@@ -411,7 +412,7 @@ async function inventory(requestedRoot, options) {
 
 function snapshotRevision(files, options) {
   const identity = [
-    "workspace-scan-v5",
+    SCANNER_VERSION,
     positiveLimit(options.maxFiles, MAX_FILES),
     positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES),
     positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES),
@@ -1150,6 +1151,21 @@ function resolveReference(
   }
 
   if (specifier.startsWith(".")) {
+    if (nodeEsmReferenceRequiresExplicitExtension(
+      specifier,
+      fromFile,
+      compilerContext,
+      packageDirectories,
+      referenceKind,
+    )) {
+      return {
+        to: null,
+        status: "unresolved",
+        resolutionKind: "relative-unresolved",
+        configContext,
+        reason: "node-esm-extension-required",
+      };
+    }
     const target = resolveKnownFile(specifier, fromFile, knownFiles);
     if (target) return { to: target, status: "resolved", resolutionKind: "relative", configContext };
     const outputAssociation = associateRelativeOutputWithSource(
@@ -1176,6 +1192,26 @@ function resolveReference(
     return { to: null, status: "unresolved", resolutionKind: "tsconfig-path-unresolved", configContext, reason: "configured-path-target-missing" };
   }
 
+  const compilerOptions = compilerContext.config.options;
+  if (compilerOptions.baseUrl && !specifier.startsWith("/")) {
+    const absolute = path.resolve(compilerOptions.baseUrl, specifier);
+    if (isWithin(root, absolute)) {
+      const base = toRelative(root, absolute);
+      const candidate = nodeEsmReferenceRequiresExplicitExtension(
+        specifier,
+        fromFile,
+        compilerContext,
+        packageDirectories,
+        referenceKind,
+      )
+        ? (knownFiles.has(base) ? base : null)
+        : resolveKnownBase(base, knownFiles);
+      if (candidate) {
+        return { to: candidate, status: "resolved", resolutionKind: "base-url", configContext };
+      }
+    }
+  }
+
   const workspaceResolution = resolveWorkspacePackage(
     specifier,
     fromFile,
@@ -1188,17 +1224,6 @@ function resolveReference(
     configuredConditions,
   );
   if (workspaceResolution) return { ...workspaceResolution, configContext };
-
-  const compilerOptions = compilerContext.config.options;
-  if (compilerOptions.baseUrl && !specifier.startsWith("/")) {
-    const absolute = path.resolve(compilerOptions.baseUrl, specifier);
-    if (isWithin(root, absolute)) {
-      const candidate = resolveKnownBase(toRelative(root, absolute), knownFiles);
-      if (candidate) {
-        return { to: candidate, status: "resolved", resolutionKind: "base-url", configContext };
-      }
-    }
-  }
 
   if (specifier.startsWith("#") && !compilerContext.complete) {
     return {
@@ -1882,32 +1907,62 @@ function resolveKnownFile(specifier, fromFile, knownFiles) {
   return resolveKnownBase(base, knownFiles);
 }
 
+function nodeEsmReferenceRequiresExplicitExtension(
+  specifier,
+  fromFile,
+  compilerContext,
+  packageDirectories,
+  referenceKind,
+) {
+  if (!compilerContext.complete || path.posix.extname(specifier)) return false;
+  const compilerOptions = compilerContext.config.options;
+  const moduleResolution = moduleResolutionName(compilerOptions.moduleResolution);
+  if (!["node16", "nodenext"].includes(moduleResolution)) return false;
+  const importerFormat = importerModuleFormat(
+    fromFile,
+    moduleResolution,
+    compilerOptions.module,
+    packageDirectories,
+  );
+  const referenceMode = emittedReferenceMode(
+    referenceKind,
+    moduleResolution,
+    compilerOptions.module,
+    importerFormat.format,
+  );
+  return referenceMode.mode === "import";
+}
+
 function resolveKnownBase(base, knownFiles) {
   const extension = path.posix.extname(base).toLowerCase();
-  const candidates = [
-    base,
-  ];
+  const candidates = [];
   if (base.endsWith(".d.ts")) {
     const stem = base.slice(0, -5);
-    candidates.push(`${stem}.ts`, `${stem}.tsx`);
+    candidates.push(base, `${stem}.ts`, `${stem}.tsx`);
   } else if (base.endsWith(".d.mts")) {
-    candidates.push(`${base.slice(0, -6)}.mts`);
+    candidates.push(base, `${base.slice(0, -6)}.mts`);
   } else if (base.endsWith(".d.cts")) {
-    candidates.push(`${base.slice(0, -6)}.cts`);
-  } else if ([".js", ".jsx"].includes(extension)) {
+    candidates.push(base, `${base.slice(0, -6)}.cts`);
+  } else if (extension === ".js") {
     const stem = base.slice(0, -extension.length);
-    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.d.ts`);
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.d.ts`, base, `${stem}.jsx`);
+  } else if (extension === ".jsx") {
+    const stem = base.slice(0, -extension.length);
+    candidates.push(`${stem}.tsx`, `${stem}.ts`, `${stem}.d.ts`, base, `${stem}.js`);
   } else if (extension === ".mjs") {
-    candidates.push(`${base.slice(0, -4)}.mts`, `${base.slice(0, -4)}.d.mts`);
+    candidates.push(`${base.slice(0, -4)}.mts`, `${base.slice(0, -4)}.d.mts`, base);
   } else if (extension === ".cjs") {
-    candidates.push(`${base.slice(0, -4)}.cts`, `${base.slice(0, -4)}.d.cts`);
+    candidates.push(`${base.slice(0, -4)}.cts`, `${base.slice(0, -4)}.d.cts`, base);
   } else if (!extension) {
     candidates.push(
+      base,
       ...SUPPORTED_EXTENSIONS.keys().map((candidateExtension) => `${base}${candidateExtension}`),
       ...SUPPORTED_EXTENSIONS.keys().map((candidateExtension) => `${base}/index${candidateExtension}`),
       `${base}.json`,
       `${base}/index.json`,
     );
+  } else {
+    candidates.push(base);
   }
   return candidates.find((candidate) => knownFiles.has(candidate)) ?? null;
 }

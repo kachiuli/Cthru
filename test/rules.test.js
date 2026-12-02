@@ -7,6 +7,7 @@ import {
   analyzeRuleRelationships,
   evaluateRule,
   parseRule,
+  validateRuleSelectors,
 } from '../src/server/rules.js';
 
 const snapshot = {
@@ -219,4 +220,94 @@ test('does not report allow/forbid conflicts when only source or target scopes o
 
   const relationships = analyzeRuleRelationships(snapshot, [forbidden, differentTarget, differentSource]);
   assert.equal(relationships.conflicts.length, 0);
+});
+
+test('resolves stable package, component, and file IDs without changing path selectors', () => {
+  const stableSnapshot = {
+    revision: 'sha256:stable-selectors',
+    files: [
+      {
+        id: 'file:apps%2Fapi%2Fsrc%2Findex.ts',
+        path: 'apps/api/src/index.ts',
+        componentId: 'component:apps%2Fapi',
+        supported: true,
+        analysisComplete: true,
+        dependenciesConfigComplete: true,
+      },
+    ],
+    components: [
+      {
+        id: 'component:apps%2Fapi',
+        name: 'Api',
+        path: 'apps/api',
+        fileIds: ['file:apps%2Fapi%2Fsrc%2Findex.ts'],
+      },
+    ],
+    packages: [
+      {
+        id: 'package:apps%2Fapi',
+        name: '@fixture/api',
+        path: 'apps/api',
+        fileIds: ['file:apps%2Fapi%2Fsrc%2Findex.ts'],
+      },
+    ],
+    edges: [],
+  };
+  const base = parseRule(ruleText.replace('scope:\n  include: [src/server/**]', 'scope:\n  include: [package:apps%2Fapi]'));
+
+  for (const selector of [
+    'package:apps%2Fapi',
+    'package:@fixture/api',
+    'package:apps/api',
+    'component:apps%2Fapi',
+    'component:apps/api',
+    'file:apps%2Fapi%2Fsrc%2Findex.ts',
+    'file:apps/api/src/index.ts',
+    'file:apps/**',
+  ]) {
+    const rule = { ...base, include: [selector], exclude: [], check: undefined };
+    assert.doesNotThrow(() => validateRuleSelectors(stableSnapshot, rule), selector);
+    assert.deepEqual(evaluateRule(stableSnapshot, rule).included, [stableSnapshot.files[0].id], selector);
+  }
+});
+
+test('diagnoses unknown explicit IDs and never reports a structural pass for them', () => {
+  const subject = {
+    revision: 'sha256:unknown-selector',
+    files: [
+      {
+        id: 'file:src%2Fapp.ts',
+        path: 'src/app.ts',
+        componentId: 'component:src',
+        supported: true,
+        analysisComplete: true,
+        dependenciesConfigComplete: true,
+      },
+    ],
+    components: [{ id: 'component:src', name: 'Source', path: 'src', fileIds: ['file:src%2Fapp.ts'] }],
+    packages: [{ id: 'package:.', name: 'fixture', path: '.', fileIds: ['file:src%2Fapp.ts'] }],
+    edges: [],
+  };
+  const base = parseRule(ruleText);
+  const unknown = {
+    ...base,
+    include: ['file:src%2Fapp.ts'],
+    exclude: [],
+    check: { kind: 'forbid-import', targets: ['package:missing%2Fpackage'] },
+  };
+
+  assert.throws(
+    () => validateRuleSelectors(subject, unknown),
+    (error) =>
+      error instanceof RuleValidationError &&
+      error.errors.some((message) => message.includes('package:missing%2Fpackage'))
+  );
+  const result = evaluateRule(subject, unknown);
+  assert.equal(result.status, 'unresolved');
+  assert.equal(result.evaluations[0].status, 'unresolved');
+  assert.match(result.selectorDiagnostics[0], /unknown explicit package selector/i);
+
+  const editableGlob = { ...unknown, check: undefined, include: ['file:future/**/*.ts'] };
+  assert.doesNotThrow(() => validateRuleSelectors(subject, editableGlob));
+  assert.deepEqual(evaluateRule(subject, editableGlob).selectorDiagnostics, []);
 });

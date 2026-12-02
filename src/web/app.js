@@ -2,6 +2,8 @@ import './style.css';
 import './lenses.css';
 import './inspector.css';
 import './rule-view.css';
+import { selectionFragment } from '../viewer-link.js';
+import { SCANNER_VERSION } from '../scanner-version.js';
 import {
   esc,
   icon,
@@ -19,8 +21,11 @@ import {
 import { inspector } from './inspector.js';
 import { renderRules, openRuleEditor } from './rule-view.js';
 import { renderLens } from './lenses.js';
+import { prepareAgentRequest } from './agent-request.js';
 import {
   fileIdsFor,
+  graphConnectionsForSelection,
+  graphSelectionId,
   mountArchitectureGraph,
   projectGraph,
   renderRulePreviewGraph,
@@ -30,6 +35,7 @@ const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
 let view, idx, focus, selected;
+let projectedSelectionId = '';
 let lensPages = {};
 let page = mapPage,
   offset = 0,
@@ -80,12 +86,17 @@ async function request(endpoint, data) {
   return result;
 }
 
-function accept(next, reset = false) {
+function accept(next, reset = false, fragment = '') {
   view = next;
   if (view.snapshot) {
     idx = buildIndex(view.snapshot, view.agentAnalysis);
     focus = (!reset && focus && idx.get(focus.kind, focus.id)) || idx.root;
+    projectedSelectionId = !reset && ['connection', 'external', 'unresolved'].includes(selected?.kind) ? selected.id : '';
     selected = (!reset && selected && idx.get(selected.kind, selected.id)) || focus;
+    if (projectedSelectionId && page !== mapPage) {
+      selected = projectCurrentGraph().items.get(projectedSelectionId) ?? focus;
+      projectedSelectionId = '';
+    }
   }
   if (reset) {
     page = mapPage;
@@ -101,7 +112,54 @@ function accept(next, reset = false) {
     graphTransform = null;
     lensRepositoryWide = false;
   }
+  if (fragment && view.snapshot) restoreMapLink(fragment);
   render();
+}
+
+function restoreMapLink(fragment) {
+  const fields = new URLSearchParams(fragment.slice(1));
+  const id = fields.get('selection');
+  if (!id) return;
+  if (fields.get('repository') !== view.repositoryId) {
+    notice('This link belongs to another checkout. Open that repository and follow the link again.');
+    return;
+  }
+  const item = idx.getAny(id);
+  projectedSelectionId = !item && /^(connection|external|unresolved):/.test(id) ? id : '';
+  if (!item && !projectedSelectionId) {
+    notice('The linked selection is missing from this snapshot.');
+    return;
+  }
+  const isEdge = ['edge', 'relationship'].includes(item?.kind);
+  const source = isEdge ? idx.getAny(item.record.sourceId) : null;
+  const target = isEdge ? idx.getAny(item.record.targetId) : null;
+  const impliedMode = [item, source, target].some(node => node?.kind === 'group') ? 'semantic' : 'structural';
+  graphMode = fields.has('mode')
+    ? (fields.get('mode') === 'semantic' ? 'semantic' : 'structural')
+    : impliedMode;
+  const linkedFocus = idx.getAny(fields.get('focus'));
+  focus = linkedFocus && ['repository', 'package', 'component', 'directory', 'group', 'file', 'symbol'].includes(linkedFocus.kind)
+    ? linkedFocus : source ?? item ?? idx.root;
+  selected = item ?? focus;
+  includeExternal = fields.get('external') === '1' || item?.record?.resolution === 'external';
+  graphNodeLimit = Math.max(34, Math.min(200, Number(fields.get('limit')) || 34));
+  neighborhoodId = fields.get('neighborhood') || (!fields.has('focus') && source ? id : '');
+  activeRule = view.rules.find(entry => entry.rule.id === fields.get('rule'))?.rule.id ?? '';
+  graphTransform = null;
+  page = mapPage;
+}
+
+function syncMapLink() {
+  if (!view.snapshot || !selected) return;
+  const fragment = selectionFragment(view.repositoryId, selected.id, {
+    focus: focus.id,
+    mode: graphMode,
+    external: includeExternal && '1',
+    neighborhood: neighborhoodId,
+    limit: graphNodeLimit > 34 && graphNodeLimit,
+    rule: activeRule,
+  });
+  if (location.hash !== fragment) history.replaceState(null, '', fragment);
 }
 
 function showDialog(title, body, wide = false) {
@@ -160,7 +218,7 @@ function showSearch() {
 }
 
 function showAgentRequest(item = selected) {
-  const prompt = `Use Cthru to investigate ${item?.title || view.snapshot.name} in ${view.snapshot.root}. Run cthru context ${JSON.stringify(item?.id || 'repository')}, read the relevant source evidence, then submit source-backed groups, roles, relationships, contracts, or rule assessments with cthru submit. Refresh the structure first if the repository changed.`;
+  const prompt = prepareAgentRequest(item, view.snapshot);
   showDialog(
     'Prepare coding-agent request',
     `<div class="dialog-pad"><p>Cthru does not invoke your chat agent from this browser. Copy this request into the coding-agent conversation that can access the repository.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The agent uses Cthru's local command interface. No separate model API key is required.</p></div>`
@@ -370,18 +428,33 @@ async function act(el) {
       await displaySource(id, Number(el.dataset.line) || 1, Number(el.dataset.end) || 80);
       break;
     case 'refresh':
+    case 'rescan':
+      if (view.scannerVersion !== SCANNER_VERSION) {
+        notice('Restart the local Cthru service to load the current scanner.');
+        break;
+      }
       if (busy) break;
       busy = true;
       el.disabled = true;
-      el.textContent = 'Refreshing…';
+      el.textContent = a === 'rescan' ? 'Rescanning…' : 'Loading updates…';
       try {
-        const active = await request('health');
-        if (active.repositoryId !== view.repositoryId) {
-          accept(await request('state'), true);
-          notice('Opened the repository currently selected in Cthru.');
+        if (a === 'refresh') {
+          let next = await request('updates', { repositoryId: view.repositoryId });
+          if (!Object.hasOwn(next, 'snapshot')) {
+            next = next.repositoryId === view.repositoryId && next.snapshotRevision === view.snapshot?.revision
+              ? { ...next, snapshot: view.snapshot } : await request('state');
+          }
+          accept(next, next.repositoryId !== view.repositoryId);
+          notice('Loaded saved analysis and workspace rules.');
         } else {
-          accept(await request('refresh', { revision: active.snapshotRevision }));
-          notice('Snapshot and workspace rules refreshed.');
+          const active = await request('health');
+          if (active.repositoryId !== view.repositoryId) {
+            accept(await request('state'), true);
+            notice('The active checkout changed. Its saved map is now open.');
+          } else {
+            accept(await request('refresh', { revision: active.snapshotRevision }));
+            notice('Repository source rescanned.');
+          }
         }
       } finally {
         busy = false;
@@ -476,7 +549,10 @@ app.addEventListener('input', (event) => {
 });
 document.addEventListener('cthru:rule-preview', (event) => {
   if (!event.detail?.evaluation || !event.detail?.container) return;
-  renderRulePreviewGraph(event.detail.container, view.snapshot, event.detail.evaluation, idx);
+  renderRulePreviewGraph(event.detail.container, view.snapshot, event.detail.evaluation, idx, {
+    analysis: view.agentAnalysis,
+    mode: graphMode,
+  });
 });
 dialog.addEventListener('click', (e) => {
   if (e.target === dialog) {
@@ -485,8 +561,14 @@ dialog.addEventListener('click', (e) => {
       dialog.close();
   }
 });
+window.addEventListener('hashchange', () => {
+  if (view?.snapshot) {
+    restoreMapLink(location.hash);
+    render();
+  }
+});
 request('state')
-  .then((data) => accept(data, true))
+  .then((data) => accept(data, true, location.hash))
   .catch((error) => {
     app.innerHTML = '<p class="startup">' + esc(error.message) + '</p>';
   });
@@ -521,8 +603,9 @@ function render() {
     <div class="nav-label views-label">Poteto views</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</div>
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 17)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <div class="main-shell"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" aria-label="Toggle navigation" ${action('mobile')}>${icon('menu')}</button>${icon('panels-top-left', 16)}<span>Workspace</span><b>/</b><strong>${esc(s?.name || 'Repositories')}</strong></div><span class="local-status"><i></i> Local workspace</span></header>
-    <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s ? button('Refresh', 'refresh', 'refresh-cw') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
+    <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s ? button('Refresh', 'refresh', 'refresh-cw') + button('Rescan source', 'rescan', 'scan-line') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
+    ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${view.validationErrors?.length ? `<details class="warning-details"><summary>Recent rejected agent updates (${view.validationErrors.length})</summary>${view.validationErrors.slice(-3).map((e) => `<p>${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}</details>` : ''}
     ${staleExplanations()}
@@ -535,6 +618,7 @@ function render() {
     resize.observe(canvas);
     drawGraph();
   }
+  syncMapLink();
 }
 
 function metric(label, value, glyph, tone) {
@@ -569,16 +653,9 @@ function architectureAncestry(item) {
   return [idx.root, ...chain, file, ...(item.kind === 'symbol' ? [item] : [])].filter(Boolean);
 }
 
-function mapContent(s) {
-  const crumbs = architectureAncestry(focus)
-    .map(
-      (item, position) =>
-        `${position ? icon('chevron-right', 12) : ''}<button ${action('drill-graph', item.id, item.kind)}>${esc(item.title)}</button>`
-    )
-    .join('');
-  const scope = view.rules.find((entry) => entry.rule.id === activeRule);
-  currentGraph = projectGraph({
-    snapshot: s,
+function projectCurrentGraph() {
+  return projectGraph({
+    snapshot: view.snapshot,
     analysis: view.agentAnalysis,
     idx,
     focus,
@@ -588,6 +665,23 @@ function mapContent(s) {
     overlay: currentRuleEvaluation(),
     maxNodes: graphNodeLimit,
   });
+}
+
+function mapContent(s) {
+  const crumbs = architectureAncestry(focus)
+    .map(
+      (item, position) =>
+        `${position ? icon('chevron-right', 12) : ''}<button ${action('drill-graph', item.id, item.kind)}>${esc(item.title)}</button>`
+    )
+    .join('');
+  const scope = view.rules.find((entry) => entry.rule.id === activeRule);
+  currentGraph = projectCurrentGraph();
+  if (projectedSelectionId) {
+    const projected = currentGraph.items.get(projectedSelectionId);
+    if (projected) selected = projected;
+    else notice('The linked connection or context node is no longer visible at this level.');
+    projectedSelectionId = '';
+  }
   const hasSemantic = Boolean(view.agentAnalysis?.groups?.length || view.agentAnalysis?.relationships?.length);
   const selectedFileIds = new Set(fileIdsFor(selected, s));
   const selectedOwners = currentGraph.nodes.filter((node) =>
@@ -630,18 +724,9 @@ function mapContent(s) {
 }
 
 function connections() {
-  const edges = currentGraph?.edges ?? [];
-  const related = selected
-    ? edges.filter(
-        (edge) =>
-          edge.source === selected.id ||
-          edge.target === selected.id ||
-          edge.id === selected.id ||
-          edge.members?.includes(selected.id)
-      )
-    : edges;
-  const shown = (related.length ? related : edges).slice(0, connectionLimit);
-  return `<section class="panel connections"><header class="panel-head"><span>${icon('git-pull-request', 17)} Visible dependencies <small>${related.length || edges.length}</small></span></header>${
+  const related = graphConnectionsForSelection(currentGraph, selected, idx, focus);
+  const shown = related.slice(0, connectionLimit);
+  return `<section class="panel connections"><header class="panel-head"><span>${icon('git-pull-request', 17)} Visible dependencies <small>${related.length}</small></span></header>${
     shown.length
       ? `<div class="edge-rows">${shown
           .map((edge) => {
@@ -654,14 +739,14 @@ function connections() {
           })
           .join('')}</div>`
       : '<p class="empty">No directed relationships at this level.</p>'
-  }${(related.length || edges.length) > connectionLimit ? button('Show more connections', 'more-edges', 'chevron-down', 'more') : ''}</section>`;
+  }${related.length > connectionLimit ? button('Show more connections', 'more-edges', 'chevron-down', 'more') : ''}</section>`;
 }
 
 function drawGraph() {
   const host = document.querySelector('#map-window');
   if (!host || !currentGraph) return;
   graphController = mountArchitectureGraph(host, currentGraph, {
-    selectedId: selected?.id,
+    selectedId: graphSelectionId(currentGraph, selected, idx),
     transform: graphTransform,
     onTransform(next) {
       graphTransform = next;

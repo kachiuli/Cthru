@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ancestry, buildIndex, memberIds } from '../src/web/items.js';
-import { layoutDirectedGraph, projectGraph } from '../src/web/graph.js';
+import {
+  graphConnectionsForSelection,
+  graphSelectionId,
+  layoutDirectedGraph,
+  projectGraph,
+} from '../src/web/graph.js';
 
 const snapshot = {
   name: 'fixture',
@@ -63,6 +68,49 @@ test('projects directed aggregate dependencies and semantic relationships', () =
   assert.equal(expanded.items.get(agentEdge.id).id, 'relationship:create-order');
   const database = projectGraph({ snapshot, analysis, idx, focus: idx.get('file', 'file:db') });
   assert.equal(database.edges.some((edge) => edge.members.includes('relationship:create-order')), false);
+});
+
+test('maps component selections to physical nodes without showing unrelated connections', () => {
+  const files = ['a', 'b', 'c'].map((name) => ({
+    id: `file:${name}`,
+    path: `src/${name}/index.js`,
+    componentId: `component:${name}`,
+    supported: true,
+    language: 'javascript',
+    symbols: [],
+    exports: [],
+  }));
+  const navigationSnapshot = {
+    name: 'navigation',
+    packages: [],
+    components: files.map((file) => ({
+      id: file.componentId,
+      name: file.componentId,
+      path: file.path.split('/').slice(0, -1).join('/'),
+      fileIds: [file.id],
+    })),
+    files,
+    edges: [
+      {
+        id: 'edge:a-b',
+        sourceId: 'file:a',
+        targetId: 'file:b',
+        kind: 'import',
+        resolution: 'internal',
+        typeOnly: false,
+        specifier: '../b/index.js',
+      },
+    ],
+  };
+  const idx = buildIndex(navigationSnapshot, {});
+  const graph = projectGraph({ snapshot: navigationSnapshot, idx, focus: idx.root });
+  const connected = idx.get('component', 'component:a');
+  const isolated = idx.get('component', 'component:c');
+
+  assert.equal(graphSelectionId(graph, isolated, idx), 'directory:src%2Fc');
+  assert.equal(graphConnectionsForSelection(graph, isolated, idx, idx.root).length, 0);
+  assert.equal(graphConnectionsForSelection(graph, connected, idx, idx.root).length, 1);
+  assert.equal(graphConnectionsForSelection(graph, idx.root, idx, idx.root).length, 1);
 });
 
 test('projects neighborhood focus and partial rule coverage without adding dependency targets to scope', () => {

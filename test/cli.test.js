@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,23 @@ import { createWorkspace } from '../src/server/workspace.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+
+test('the CLI rejects a running viewer with missing or obsolete scanner semantics', async (t) => {
+  let version;
+  const server = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ app: 'Cthru', apiVersion: 2, scannerVersion: version }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { ...process.env, CTHRU_PORT: String(server.address().port) };
+  for (version of [undefined, 'workspace-scan-v5']) {
+    await assert.rejects(exec(process.execPath, [cli, 'viewer'], { env }), error => {
+      const result = JSON.parse(error.stderr);
+      return result.code === 'VIEWER_MISMATCH' && result.error.includes('Restart');
+    });
+  }
+});
 
 test('a shell agent can find nodes, inspect later source lines and save an authorized rule through the browser service', async (t) => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-shell-'));
@@ -47,6 +65,11 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal(located.root, workspace.state().snapshot.root);
   const page = await cmd('snapshot', '--query', 'persistRoom', '--kind', 'symbol');
   assert.equal(page.matched, 1);
+  const linked = await cmd('viewer', '.', '--selection', page.items[0].id);
+  const fragment = new URLSearchParams(new URL(linked.viewerUrl).hash.slice(1));
+  assert.equal(fragment.get('repository'), located.repositoryId);
+  assert.equal(fragment.get('selection'), page.items[0].id);
+  await assert.rejects(cmd('viewer', '.', '--selection', 'group:missing'), /missing from the current workspace/);
   const laterPage = await cmd('snapshot', '--kind', 'file', '--offset', '40', '--limit', '10');
   assert.equal(laterPage.total, 56);
   assert.equal(laterPage.returned, 10);
@@ -113,6 +136,24 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   });
   await writeFile(updateFile, JSON.stringify(update));
   await cmd('submit', updateFile);
+  const updates = async revision => (await fetch(located.viewerUrl + '/api/updates', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repositoryId: located.repositoryId, revision }),
+  })).json();
+  const scannedAt = workspace.state().snapshot.scannedAt;
+  const delta = await updates(located.snapshotRevision);
+  assert.equal(Object.hasOwn(delta, 'snapshot'), false);
+  assert.equal(delta.agentAnalysis.roles[0].nodeId, nodeId);
+  assert.equal(delta.snapshotRevision, located.snapshotRevision);
+  const raw = await readFile(ruleFile, 'utf8');
+  await writeFile(path.join(workspace.state().workspace, 'rules', 'room-contract.yaml'),
+    raw.replace('Room contract', 'Externally edited contract'));
+  const rulesUpdate = await updates(located.snapshotRevision);
+  assert.equal(rulesUpdate.rules[0].rule.title, 'Externally edited contract');
+  assert.notEqual(rulesUpdate.stateRevision, delta.stateRevision);
+  assert.equal(workspace.state().snapshot.scannedAt, scannedAt);
+  const full = await updates('sha256:obsolete');
+  assert.equal(full.snapshot.revision, located.snapshotRevision);
   const retraction = await cmd('template');
   retraction.remove.roles.push(nodeId);
   await writeFile(updateFile, JSON.stringify(retraction));

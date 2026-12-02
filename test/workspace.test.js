@@ -222,6 +222,57 @@ test('invalid external rule edits retain the last usable rule as stale', async (
   assert.equal(await readFile(ruleFile, 'utf8'), 'id: [invalid');
 });
 
+test('unknown explicit rule selectors are rejected and retain the last usable rule', async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-selector-test-'));
+  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const repository = path.join(temporaryRoot, 'subject');
+  const serverFile = path.join(repository, 'src', 'server', 'app.js');
+  const analysisFile = path.join(repository, 'src', 'analysis', 'scanner.js');
+  await mkdir(path.dirname(serverFile), { recursive: true });
+  await mkdir(path.dirname(analysisFile), { recursive: true });
+  await writeFile(serverFile, 'import "../analysis/scanner.js";\n');
+  await writeFile(analysisFile, 'export const scanner = true;\n');
+
+  const workspace = createWorkspace(path.join(temporaryRoot, 'workspace'));
+  await workspace.scan(repository);
+  const valid = boundaryRule.replace('src/analysis/**', 'file:src%2Fanalysis%2Fscanner.js');
+  const invalid = valid.replace('scanner.js', 'missing.js');
+  let state = await workspace.saveRule(valid, null, null);
+  const ruleFile = path.join(state.workspace, 'rules', 'server-boundary.yaml');
+
+  assert.throws(() => workspace.preview(invalid, 'server-boundary.yaml'), /unknown explicit file selector/i);
+  await assert.rejects(
+    workspace.saveRule(invalid, 'server-boundary.yaml', valid, state.stateRevision),
+    /unknown explicit file selector/i
+  );
+  assert.equal(await readFile(ruleFile, 'utf8'), valid);
+
+  await writeFile(ruleFile, invalid);
+  state = await workspace.refresh();
+  assert.equal(state.rules[0].raw, valid);
+  assert.equal(state.rules[0].stale, true);
+  assert.equal(state.rules[0].evaluation.status, 'violation-found');
+  assert.match(state.ruleErrors[0], /unknown explicit file selector/i);
+  assert.equal(await readFile(ruleFile, 'utf8'), invalid);
+});
+
+test('relative-path initialization restores the canonical last snapshot after a failed scan', async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-relative-reopen-test-'));
+  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const repository = path.join(temporaryRoot, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'index.js'), 'export const ready = true;\n');
+  const storage = path.join(temporaryRoot, 'workspace');
+  const relativeRepository = path.relative(process.cwd(), repository);
+  const first = createWorkspace(storage);
+  const saved = await first.scan(relativeRepository);
+  const reopened = createWorkspace(storage);
+
+  await assert.rejects(reopened.initialize(relativeRepository, { budgetMiB: 0 }), /Scan budget/);
+  assert.equal(reopened.state().snapshot.root, saved.snapshot.root);
+  assert.equal(reopened.state().snapshot.revision, saved.snapshot.revision);
+});
+
 test('Cthru scans itself with a known server-to-analysis relationship', async (t) => {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-self-scan-test-'));
   assert.ok(path.basename(temporaryRoot).startsWith('cthru-self-scan-test-'));
