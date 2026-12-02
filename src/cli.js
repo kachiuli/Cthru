@@ -15,8 +15,10 @@ const usage = {
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
   query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
-  source: 'source <file-id-or-path> [--start LINE] [--end LINE]',
-  search: 'search <literal> --file <id-or-path> [--start LINE] [--end LINE]',
+  source:
+    'source <file-id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
+  search:
+    'search <literal> --file <id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
   template: 'template                     Get an empty update pinned to the current state',
   submit:
     'submit <json-file|->          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments}',
@@ -36,6 +38,45 @@ function integer(text, fallback, min, max) {
   const value = Number(text);
   if (!Number.isSafeInteger(value) || value < min || value > max)
     fail(`Expected an integer from ${min} to ${max}.`);
+  return value;
+}
+
+function snapshotStale() {
+  throw Object.assign(new Error('Source snapshot changed. Start a fresh source or search window.'), {
+    code: 'SNAPSHOT_STALE',
+    status: 409,
+  });
+}
+
+function encodeCursor(value) {
+  return Buffer.from(JSON.stringify({ version: 1, ...value })).toString('base64url');
+}
+
+function decodeCursor(token) {
+  if (typeof token !== 'string' || token.length === 0 || token.length > 16_384)
+    fail('Invalid source continuation cursor.', 'CURSOR_INVALID');
+  let value;
+  try {
+    value = JSON.parse(Buffer.from(token, 'base64url').toString('utf8'));
+  } catch {
+    fail('Invalid source continuation cursor.', 'CURSOR_INVALID');
+  }
+  if (
+    value?.version !== 1 ||
+    !['source', 'search'].includes(value.mode) ||
+    typeof value.repositoryId !== 'string' ||
+    typeof value.snapshotRevision !== 'string' ||
+    typeof value.fileId !== 'string' ||
+    typeof value.path !== 'string' ||
+    !Number.isSafeInteger(value.line) ||
+    value.line < 1 ||
+    !Number.isSafeInteger(value.byteOffset) ||
+    value.byteOffset < 0 ||
+    !Number.isSafeInteger(value.endLine) ||
+    value.endLine < value.line ||
+    (value.mode === 'search' && typeof value.literal !== 'string')
+  )
+    fail('Invalid source continuation cursor.', 'CURSOR_INVALID');
   return value;
 }
 
@@ -181,6 +222,7 @@ async function main() {
       start: { type: 'string' },
       end: { type: 'string' },
       file: { type: 'string' },
+      cursor: { type: 'string' },
       selection: { type: 'string' },
       rule: { type: 'string' },
       'budget-mib': { type: 'string' },
@@ -191,6 +233,8 @@ async function main() {
   if (!command || command === 'help' || values.help)
     return { name: 'Cthru', commands: usage, guide: path.join(installation, 'AGENT-GUIDE.md') };
   if (!Object.hasOwn(usage, command)) fail('Unknown command. Use help.');
+  if (values.cursor && !['source', 'search'].includes(command))
+    fail('--cursor is only valid for source and search.');
   const required = [
     'scan',
     'context',
@@ -264,32 +308,114 @@ async function main() {
     case 'search': {
       const key = command === 'source' ? argument : values.file;
       if (!key) fail('Pass --file with an inventoried file ID or repository-relative path.');
-      const start = integer(values.start, 1, 1, Number.MAX_SAFE_INTEGER);
-      const end = integer(values.end, start + (command === 'source' ? 39 : 199), start, start + 399);
-      const source = await call('source', { fileId: key, startLine: start, endLine: end });
-      if (source.startLine < start)
-        fail('Requested start exceeds the file length (' + source.totalLines + ' lines).');
+      if (values.snapshot && values.snapshot !== info.snapshotRevision) snapshotStale();
+      const cursor = values.cursor ? decodeCursor(values.cursor) : null;
+      if (cursor && (values.start !== undefined || values.end !== undefined))
+        fail('Do not combine --cursor with --start or --end.');
+      if (cursor?.mode !== undefined && cursor.mode !== command)
+        fail('Continuation cursor belongs to a different command.', 'CURSOR_MISMATCH');
+      if (
+        cursor &&
+        (cursor.repositoryId !== info.repositoryId || cursor.snapshotRevision !== info.snapshotRevision)
+      )
+        snapshotStale();
+      if (cursor && key !== cursor.fileId && key !== cursor.path)
+        fail('Continuation cursor belongs to a different file.', 'CURSOR_MISMATCH');
+      if (cursor?.mode === 'search' && cursor.literal !== argument)
+        fail('Continuation cursor belongs to a different search literal.', 'CURSOR_MISMATCH');
+      const start = cursor?.line ?? integer(values.start, 1, 1, Number.MAX_SAFE_INTEGER);
+      const end = cursor?.endLine ??
+        integer(values.end, start + (command === 'source' ? 39 : 199), start, start + 399);
+      let result;
+      try {
+        result = await call(command, {
+          fileId: key,
+          startLine: start,
+          endLine: end,
+          ...(command === 'source'
+            ? {
+                page: true,
+                startByte: cursor?.byteOffset ?? 0,
+              }
+            : { literal: argument }),
+        });
+      } catch (error) {
+        if (/active snapshot changed/i.test(error.message)) snapshotStale();
+        if (command === 'search' && /Unknown workspace operation/.test(error.message))
+          fail(
+            'The running Cthru service does not support bounded source search. Restart it and retry.',
+            'VIEWER_MISMATCH'
+          );
+        throw error;
+      }
+      if (
+        !Object.hasOwn(result, 'requestedEndLine') ||
+        !Object.hasOwn(result, 'nextPosition') ||
+        (command === 'source' && !Object.hasOwn(result, 'textBytes')) ||
+        (command === 'search' && !Object.hasOwn(result, 'matchesBytes'))
+      )
+        fail(
+          'The running Cthru service does not support bounded source continuations. Restart it and retry.',
+          'VIEWER_MISMATCH'
+        );
+      if (result.startLine < start)
+        fail('Requested start exceeds the file length (' + result.totalLines + ' lines).');
+      const nextPosition = result.nextPosition;
+      const nextCursor = nextPosition
+        ? encodeCursor({
+            mode: command,
+            repositoryId: info.repositoryId,
+            snapshotRevision: info.snapshotRevision,
+            fileId: result.fileId,
+            path: result.path,
+            ...(command === 'search' && { literal: argument }),
+            line: nextPosition.line,
+            byteOffset: nextPosition.byteOffset,
+            endLine: result.requestedEndLine,
+          })
+        : null;
+      const continuationRequiresCursor = Boolean(
+        nextPosition && nextPosition.byteOffset > 0
+      );
+      const nextLine = continuationRequiresCursor
+        ? null
+        : nextPosition?.line ??
+          (result.requestedEndLine < result.totalLines ? result.requestedEndLine + 1 : null);
       const coverage = {
-        fileId: source.fileId,
-        path: source.path,
+        fileId: result.fileId,
+        path: result.path,
         snapshotRevision: info.snapshotRevision,
-        startLine: source.startLine,
-        endLine: source.endLine,
-        totalLines: source.totalLines,
-        nextLine: source.endLine < source.totalLines ? source.endLine + 1 : null,
+        startLine: result.startLine,
+        endLine: result.endLine,
+        requestedEndLine: result.requestedEndLine,
+        totalLines: result.totalLines,
+        windowComplete: nextCursor === null,
+        fileComplete: nextCursor === null && result.requestedEndLine >= result.totalLines,
+        ...(!continuationRequiresCursor && { nextLine }),
+        nextCursor,
+        continuationRequiresCursor,
       };
       if (command === 'source')
-        return { ...coverage, text: source.text.slice(0, 32000), textTruncated: source.text.length > 32000 };
-      const matches = [];
-      const lines = source.text.split('\n');
-      for (const [i, line] of lines.entries())
-        if (line.toLowerCase().includes(argument.toLowerCase()))
-          matches.push({ line: source.startLine + i, text: line.slice(0, 400) });
+        return {
+          ...coverage,
+          startByte: result.startByte,
+          endByte: result.endByte,
+          endLineComplete: result.endLineComplete,
+          text: result.text,
+          textBytes: result.textBytes,
+          textByteLimit: result.textByteLimit,
+          byteTruncated: result.byteTruncated,
+          textTruncated: result.byteTruncated,
+        };
       return {
         ...coverage,
-        matched: matches.length,
-        matches: matches.slice(0, 80),
-        matchesTruncated: matches.length > 80,
+        matched: result.matched,
+        matches: result.matches,
+        matchLimit: result.matchLimit,
+        matchesBytes: result.matchesBytes,
+        matchesByteLimit: result.matchesByteLimit,
+        matchesTruncated: result.matchesTruncated,
+        limitReason: result.limitReason,
       };
     }
     case 'template':

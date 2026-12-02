@@ -28,6 +28,25 @@ cthru query relationships --selection '<directory-id>'
 
 Context embeds the first declarations in the same order as the scoped symbol query. It promotes an explicitly selected declaration to the front. Continue with `query symbols --selection <id> --offset <pages.symbols.nextOffset>`; the offset counts declarations actually delivered. The files page counts selected subject files. Citations outside that scope and neighboring dependency files provide additional context. Use the per-rule finding offset with both `--selection` and `--rule`.
 
+## Source and search windows
+
+`cthru source` reads 40 lines by default. A `--start` and `--end` pair selects up to 400 inclusive lines. Each page holds up to 32 KiB of UTF-8 text with normalized line endings. Pages preserve complete lines where possible. For an oversized line, the cursor resumes at the next UTF-8 boundary.
+
+`cthru search` inspects 200 lines by default and up to 400 per window. Each page returns one result per matching line, up to 80 results or 48 KiB of match records. Each result gives a one-based line and column and a snippet near the literal. Use `source` to read a matching line in full.
+
+With either command, follow `nextCursor` on the same file and search literal until `windowComplete` is true. The cursor pins the checkout and snapshot. On a stale-cursor error, request fresh context. Once the window is complete, `nextLine` starts another window and `fileComplete` marks the end of the file. A continuation inside a line sets `continuationRequiresCursor` and omits `nextLine`.
+
+```powershell
+$fileId = '<file-id>'
+$page = cthru source $fileId --start 1 --end 120 --snapshot '<revision>' | ConvertFrom-Json
+while ($true) {
+  if ($LASTEXITCODE -ne 0) { throw 'Source read failed. Check the CLI error before resuming.' }
+  [Console]::Write($page.text)
+  if ($page.windowComplete) { break }
+  $page = cthru source $fileId --cursor $page.nextCursor | ConvertFrom-Json
+}
+```
+
 ## Record fields
 
 Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with one-based inclusive lines. Use actual ranges supported by the source. Validation establishes traceability. The interpretation and its uncertainty remain the agent's responsibility.
@@ -46,6 +65,8 @@ If a bounded investigation finds no supported connection, record that conclusion
 ## Correct or retract an interpretation
 
 When files move, a group changes membership, or a compiler alias or package export changes where an import resolves, inspect the affected roles and relationships again. The stored interpretation stays stale across refresh and reopening until you resubmit that role or relationship with current evidence. Older workspaces can also show stale records when their original resolution context cannot be verified.
+
+Cite the helper files that support a claim. Cthru tracks the resolved dependencies of each explicitly cited file alongside the endpoints. If a helper's alias starts resolving elsewhere, the interpretation needs reassessment. A citation adds evidence without adding a rule subject or a feature member.
 
 Use the optional `remove` object in a fresh `cthru template`. Each array takes stored IDs. Use `nodeId` for roles and `ruleId` for assessments. For example, to retract one relationship, set this field in the update and run `cthru submit <update.json>`.
 

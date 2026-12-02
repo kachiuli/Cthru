@@ -96,6 +96,7 @@ const edgeItem = (edge) => ({
   resolutionKind: edge.resolutionKind,
   reason: edge.reason,
   association: edge.association,
+  conditionContext: edge.conditionContext,
   configContext: edge.configContext,
   workspaceDeclaration: edge.workspaceDeclaration,
   dependencyDeclaration: edge.dependencyDeclaration,

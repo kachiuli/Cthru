@@ -30,6 +30,8 @@ Start with the workspace applications and packages, then expand a directory, fil
 
 The scanner extracts imports and re-exports, including explicit type-only references. The agent can add calls, HTTP requests, events, and data access with evidence from the relevant source. An HTTP response is an output of the request contract.
 
+When an expanded module has a contract on the module itself, the canvas keeps a module boundary alongside its children. Select the incoming or outgoing connection there to inspect the operation, inputs, outputs, citations and rule scope. The endpoint keeps its original module identity.
+
 The four **Poteto** lenses follow the selection. **Codebase** shows structure, **Static analysis** shows references and check results, **Verification** shows relevant test candidates and evidence, and **Prose** shows guidance and requirements. The repository-wide option restores the full inventory. Agent assessments carry their reasoning and uncertainty. Discovered tests have unknown execution status.
 
 Use **Previous** and **Next** under each evidence list to browse every match. Filtering searches the whole list and preserves the map selection. Map search accepts a directory's full repository-relative path or its stable ID. For an investigated connection, the lenses include supporting citations and show rules for the endpoint files.
@@ -37,6 +39,8 @@ Use **Previous** and **Next** under each evidence list to browse every match. Fi
 ## Rules and storage
 
 Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates configured targets. Type-only imports are excluded from executable checks. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
+
+Coverage cards count governed files for scope and individual findings for check results. One file can contribute both confirmed violations and unresolved findings. Open the detailed findings to inspect their source and status.
 
 Authored YAML lives in `~/.cthru-workspace/<checkout-directory>/rules/`. The UI displays the exact file path. Refresh after editing it externally. Compatible repository YAML can be copied into the workspace. `analysis.json` holds structural and semantic records, source identity, evaluations, and freshness. `CTHRU_WORKSPACE` selects an alternative directory outside the subject. Inspection reads source without installing the subject’s dependencies or executing its code.
 
@@ -48,6 +52,6 @@ For a larger repository, use `node src/cli.js scan "C:\code\subject" --budget-mi
 
 Workspace manifests and per-project TypeScript settings supply package boundaries, inherited aliases and public exports. When a public export points at an unbuilt output, the inspector shows the declared target and any source association supported by `rootDir` and `outDir`. Review missing configuration, unresolved internal references and computed imports before drawing conclusions about dependencies.
 
-Cthru selects applicable conditional exports in declaration order. A blocked or unavailable target remains visible as an unresolved reference. Coverage reports missing workspace dependencies separately from external packages. Computed references remain unknown even when every literal import can be classified.
+Cthru selects conditional exports in declaration order using the importing file's project and module format. For example, a NodeNext `.cts` static import uses the `require` condition, while a native dynamic import uses `import`. A Bundler project can activate `browser` through its TypeScript custom conditions. Inspect the connection for the effective mode, selected branch, or missing configuration. Coverage reports missing workspace dependencies separately from external packages. Blocked targets and computed references remain visible as unresolved.
 
 The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent. Run `npm test`, `npm run typecheck`, and `npm run build` to verify the checkout. [Real-repository verification](VERIFICATION.md)

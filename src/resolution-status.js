@@ -6,6 +6,10 @@ export function resolutionSummary(snapshot) {
   const summary = [unknownLiterals
     ? `${unknownLiterals} unresolved literal ${unknownLiterals === 1 ? 'reference' : 'references'}`
     : 'All scanned literal references resolved internally or were classified as external'];
+  if (coverage.uncertainConditionalReferences) {
+    const count = coverage.uncertainConditionalReferences;
+    summary.push(`${count} conditional ${count === 1 ? 'reference has' : 'references have'} an uncertain importing environment`);
+  }
   if (coverage.computedReferences) {
     const count = coverage.computedReferences;
     summary.push(`${count} computed ${count === 1 ? 'reference remains' : 'references remain'} unknown`);

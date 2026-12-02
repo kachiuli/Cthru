@@ -472,6 +472,7 @@ function supportingFiles(analysis, snapshot, nodeId) {
 }
 
 function createStructuralDependencyState(analysis, snapshot) {
+  const filesById = new Map(snapshot.files.map(file => [file.id, file]));
   const edges = new Map(snapshot.edges.map((edge) => [edge.id, edge]));
   const packageFacts = new Map(
     (snapshot.packages ?? []).map((pkg) => {
@@ -518,7 +519,7 @@ function createStructuralDependencyState(analysis, snapshot) {
           'node',
           nodeId,
           applicablePackageFacts,
-          supportingFiles(analysis, snapshot, nodeId)
+          (filesById.has(nodeId) ? [filesById.get(nodeId)] : supportingFiles(analysis, snapshot, nodeId))
             .map((file) => [file.id, fileFingerprint(file)])
             .sort((left, right) => left[0].localeCompare(right[0])),
         ]);
@@ -533,6 +534,11 @@ function createStructuralDependencyState(analysis, snapshot) {
           .map((nodeId) => [nodeId, nodeFingerprint(nodeId)])
       ),
   };
+}
+
+// Citations can depend on their own resolved imports. They do not extend endpoint membership.
+function structuralDependencyIds(record, endpointIds) {
+  return [...endpointIds, ...(record.evidence ?? []).map(reference => reference.fileId)];
 }
 
 function attachEndpointProvenance(analysis, snapshot, updatedRoleIds, updatedRelationshipIds) {
@@ -550,7 +556,7 @@ function attachEndpointProvenance(analysis, snapshot, updatedRoleIds, updatedRel
         .filter((id) => semanticNodes.has(id))
         .map((id) => [id, semanticNodes.get(id).semanticFingerprint])
     ),
-    structuralDependencies: structuralNodes.stamp(endpointIds),
+    structuralDependencies: structuralNodes.stamp(structuralDependencyIds(record, endpointIds)),
   });
   return {
     ...analysis,
@@ -806,11 +812,12 @@ export function markAgentAnalysisStale(
       previousSnapshot ? () => previousSemanticStamp(endpointIds) : null,
       canMigrate
     );
+    const dependencyIds = structuralDependencyIds(record, endpointIds);
     const structural = dependencyStatus(
       record,
       'structuralDependencies',
-      structuralState.stamp(endpointIds),
-      previousSnapshot ? () => previousStructuralStamp(endpointIds) : null,
+      structuralState.stamp(dependencyIds),
+      previousSnapshot ? () => previousStructuralStamp(dependencyIds) : null,
       canMigrate
     );
     const migrated = semantic.migrated || structural.migrated;

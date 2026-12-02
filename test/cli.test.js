@@ -120,3 +120,114 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal((await cmd('analysis', '--kind', 'role', '--query', nodeId)).matched, 0);
   assert.deepEqual(workspace.state().agentAnalysis.roles, []);
 });
+
+test('source and search continuations are lossless, bounded, and pinned to one snapshot', async (t) => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-source-cursor-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'subject');
+  await mkdir(repo);
+  const firstLine = `${'🙂'.repeat(20_000)} NEEDLE`;
+  const remaining = Array.from({ length: 120 }, (_, index) => `line ${index + 2} needle`);
+  const raw = [firstLine, ...remaining].join('\n');
+  const filename = path.join(repo, 'large.js');
+  await writeFile(filename, raw);
+
+  const workspaceBase = path.join(tmp, 'analysis');
+  const workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repo);
+  const server = createApp(workspace);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+  const env = {
+    ...process.env,
+    OPENAI_API_KEY: '',
+    CTHRU_PORT: String(port),
+    CTHRU_WORKSPACE: workspaceBase,
+  };
+  const cmd = async (...args) =>
+    JSON.parse((await exec(process.execPath, [cli, ...args], { cwd: repo, env })).stdout);
+
+  const snapshot = await cmd('viewer', '.');
+  let source = await cmd(
+    'source',
+    'large.js',
+    '--start',
+    '1',
+    '--end',
+    '1',
+    '--snapshot',
+    snapshot.snapshotRevision
+  );
+  let reconstructed = source.text;
+  assert.ok(source.textBytes <= source.textByteLimit);
+  assert.equal(Object.hasOwn(source, 'nextLine'), false);
+  assert.equal(source.continuationRequiresCursor, true);
+  while (source.nextCursor) {
+    source = await cmd('source', 'large.js', '--cursor', source.nextCursor);
+    reconstructed += source.text;
+  }
+  assert.equal(reconstructed, firstLine);
+  assert.equal(source.windowComplete, true);
+  assert.equal(source.fileComplete, false);
+  assert.equal(source.nextLine, 2);
+  assert.equal(source.nextCursor, null);
+
+  const state = workspace.state();
+  const browserSourceResponse = await fetch(`http://127.0.0.1:${port}/api/source`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      root: state.snapshot.root,
+      revision: state.snapshot.revision,
+      fileId: 'large.js',
+      startLine: 1,
+      endLine: 1,
+    }),
+  });
+  assert.equal(browserSourceResponse.status, 200);
+  assert.equal((await browserSourceResponse.json()).text, firstLine);
+
+  const firstSearch = await cmd(
+    'search',
+    'needle',
+    '--file',
+    'large.js',
+    '--start',
+    '1',
+    '--end',
+    '121'
+  );
+  assert.equal(firstSearch.matched, 80);
+  assert.equal(firstSearch.endLine, 80);
+  assert.equal(firstSearch.nextLine, 81);
+  assert.equal(firstSearch.limitReason, 'match-count');
+  assert.ok(firstSearch.matchesBytes <= firstSearch.matchesByteLimit);
+  assert.match(firstSearch.matches[0].text, /NEEDLE/i);
+  const secondSearch = await cmd(
+    'search',
+    'needle',
+    '--file',
+    'large.js',
+    '--cursor',
+    firstSearch.nextCursor
+  );
+  assert.equal(secondSearch.matched, 41);
+  assert.equal(secondSearch.matches[0].line, 81);
+  assert.equal(secondSearch.matches.at(-1).line, 121);
+  assert.equal(secondSearch.nextCursor, null);
+  assert.equal(secondSearch.nextLine, null);
+  assert.equal(secondSearch.windowComplete, true);
+  assert.equal(secondSearch.fileComplete, true);
+
+  await assert.rejects(
+    cmd('source', 'large.js', '--snapshot', 'sha256:obsolete'),
+    (error) => error.code === 3 && JSON.parse(error.stderr).code === 'SNAPSHOT_STALE'
+  );
+  await writeFile(filename, `${raw}\nchanged\n`);
+  await workspace.refresh();
+  await assert.rejects(
+    cmd('search', 'needle', '--file', 'large.js', '--cursor', firstSearch.nextCursor),
+    (error) => error.code === 3 && JSON.parse(error.stderr).code === 'SNAPSHOT_STALE'
+  );
+});

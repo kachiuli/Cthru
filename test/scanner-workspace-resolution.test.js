@@ -46,6 +46,7 @@ test("resolves pnpm public exports through per-package TypeScript output mapping
 
   await write(root, "apps/api/package.json", JSON.stringify({
     name: "@acme/api",
+    type: "module",
     dependencies: { "@acme/core": "workspace:*", react: "19.0.0" },
   }));
   await write(root, "apps/api/tsconfig.json", JSON.stringify({

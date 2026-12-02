@@ -227,6 +227,7 @@ export async function scan(requestedRoot, options = {}) {
         resolutionKind: resolution.resolutionKind,
         reason: resolution.reason ?? null,
         association: resolution.association ?? null,
+        ...(resolution.conditionContext ? { conditionContext: resolution.conditionContext } : {}),
         configContext: resolution.configContext,
         workspaceDeclaration: resolution.workspaceDeclaration ?? null,
         dependencyDeclaration: resolution.dependencyDeclaration ?? null,
@@ -236,7 +237,10 @@ export async function scan(requestedRoot, options = {}) {
   }
   edges.sort((left, right) => left.id.localeCompare(right.id));
   const configurationIncompleteFiles = new Set(edges
-    .filter((edge) => ["config-incomplete", "missing-config"].includes(edge.resolutionKind))
+    .filter((edge) => (
+      ["config-incomplete", "missing-config"].includes(edge.resolutionKind)
+      || edge.conditionContext?.selectionCertain === false
+    ))
     .map((edge) => edge.from));
   for (const file of files) {
     file.dependenciesConfigComplete = !configurationIncompleteFiles.has(file.path);
@@ -263,6 +267,7 @@ export async function scan(requestedRoot, options = {}) {
     "relative-unresolved",
     "tsconfig-path-unresolved",
     "workspace-unresolved",
+    "conditional-unresolved",
   ]);
   const coverage = {
     inventoriedFiles: files.length,
@@ -277,8 +282,9 @@ export async function scan(requestedRoot, options = {}) {
     resolvedInternal: edges.filter(edge => edge.status === "resolved").length,
     unresolvedInternal: edges.filter(edge => knownInternalUnresolvedKinds.has(edge.resolutionKind)).length,
     unresolvedConfig: edges.filter(edge => ["config-incomplete", "missing-config"].includes(edge.resolutionKind)).length,
-    unresolvedWorkspace: edges.filter(edge => edge.resolutionKind === "workspace-unresolved").length,
+    unresolvedWorkspace: edges.filter(edge => ["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)).length,
     missingWorkspaceDeclarations: edges.filter(edge => edge.reason === "workspace-declaration-target-missing").length,
+    uncertainConditionalReferences: edges.filter(edge => edge.conditionContext?.selectionCertain === false).length,
     computedReferences: edges.filter(edge => edge.computed).length,
     externalReferences: edges.filter(edge => edge.status === "external").length,
   };
@@ -286,6 +292,7 @@ export async function scan(requestedRoot, options = {}) {
     .map(([packagePath, details]) => ({
       path: packagePath,
       name: details.name ?? (packagePath === "." ? path.basename(root) : path.posix.basename(packagePath)),
+      ...(details.moduleType ? { moduleType: details.moduleType } : {}),
       manifestPath: details.manifestPath ?? null,
       workspaceDeclared: details.workspaceDeclared !== false,
       publicExports: details.publicExports,
@@ -307,6 +314,7 @@ export async function scan(requestedRoot, options = {}) {
   const literalResolutionComplete = analysisComplete
     && coverage.unresolvedInternal === 0
     && coverage.unresolvedConfig === 0
+    && coverage.uncertainConditionalReferences === 0
     && !warnings.some((warning) => ["config-error", "config-extends-skipped", "workspace-config-error"].includes(warning.code));
 
   return {
@@ -403,7 +411,7 @@ async function inventory(requestedRoot, options) {
 
 function snapshotRevision(files, options) {
   const identity = [
-    "workspace-scan-v3",
+    "workspace-scan-v4",
     positiveLimit(options.maxFiles, MAX_FILES),
     positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES),
     positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES),
@@ -506,6 +514,7 @@ async function findPackageDirectories(entries, warnings) {
       const directory = path.posix.dirname(entry.relative);
       packages.set(directory, {
         name: typeof parsed.name === "string" ? parsed.name : undefined,
+        moduleType: ["module", "commonjs"].includes(parsed.type) ? parsed.type : null,
         manifestPath: entry.relative,
         workspaceDeclared: directory === "." || !workspace.present || matchesWorkspace(directory, workspace.patterns),
         workspacePatterns: workspace.patterns,
@@ -632,7 +641,10 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
     configs.push(loaded
       ? {
         ...loaded,
-        options: { ...defaults, ...loaded.options },
+        options: effectiveCompilerOptions(loaded.options),
+        moduleResolutionProvenance: Object.hasOwn(loaded.options, "moduleResolution")
+          ? "configured"
+          : "typescript-default",
         aliasPatterns: Object.keys(loaded.options.paths ?? {}),
         configPath: relativePath,
         directory: path.posix.dirname(relativePath),
@@ -640,6 +652,7 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
       }
       : {
         options: defaults,
+        moduleResolutionProvenance: "scanner-default",
         aliasPatterns: [],
         pathsBasePath: path.dirname(configPath),
         configPath: relativePath,
@@ -650,6 +663,16 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
       });
   }
   return { defaults, configs, contextCache: new Map() };
+}
+
+function effectiveCompilerOptions(options) {
+  return {
+    allowJs: true,
+    resolveJsonModule: true,
+    ...options,
+    module: ts.getEmitModuleKind(options),
+    moduleResolution: ts.getEmitModuleResolutionKind(options),
+  };
 }
 
 async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, visited, depth, cache) {
@@ -810,6 +833,7 @@ function compilerContextForFile(filePath, configIndex) {
       inheritedConfigPaths: [],
       config: {
         options: configIndex.defaults,
+        moduleResolutionProvenance: "scanner-default",
         aliasPatterns: [],
         pathsBasePath: null,
       },
@@ -1294,12 +1318,39 @@ function resolveWorkspacePackage(
           },
         };
       }
-      const importerConditions = compilerContextForFile(fromFile, configIndex).config.options.customConditions;
-      const activeConditions = activeExportConditions(
+      const importerCompilerContext = compilerContextForFile(fromFile, configIndex);
+      const resolutionContext = conditionalResolutionContext(
+        fromFile,
         typeOnly,
         referenceKind,
-        [...configuredConditions, ...normalizeCustomConditions(importerConditions)],
+        importerCompilerContext,
+        packageDirectories,
+        configuredConditions,
       );
+      const conditionContext = exportTreeUsesConditions(exportMatch.targetTree)
+        ? resolutionContext
+        : null;
+      if (conditionContext && !conditionContext.complete) {
+        conditionContext.selectionCertain = conditionalSelectionIsInvariant(
+          exportMatch.targetTree,
+          conditionContext,
+          typeOnly,
+          referenceKind,
+          fromFile,
+        );
+      }
+      const activeConditions = new Set(resolutionContext.activeConditions);
+      if (conditionContext && !conditionContext.selectionCertain) {
+        return {
+          to: null,
+          status: "unresolved",
+          resolutionKind: "conditional-unresolved",
+          reason: "conditional-environment-unknown",
+          workspaceDeclaration,
+          conditionContext,
+          association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions),
+        };
+      }
       const exportTarget = selectPackageExport(exportMatch.targetTree, activeConditions);
       if (exportTarget.status === "no-match") {
         return {
@@ -1308,6 +1359,7 @@ function resolveWorkspacePackage(
           resolutionKind: "workspace-unresolved",
           reason: "export-conditions-not-active",
           workspaceDeclaration,
+          conditionContext,
           association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions),
         };
       }
@@ -1318,6 +1370,7 @@ function resolveWorkspacePackage(
           resolutionKind: "workspace-unresolved",
           reason: "subpath-blocked",
           workspaceDeclaration,
+          conditionContext,
           association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget),
         };
       }
@@ -1328,6 +1381,7 @@ function resolveWorkspacePackage(
           resolutionKind: "workspace-unresolved",
           reason: exportTarget.reason,
           workspaceDeclaration,
+          conditionContext,
           association: packageExportDetails(
             packagePath,
             details.name,
@@ -1347,6 +1401,7 @@ function resolveWorkspacePackage(
           resolutionKind: "workspace-unresolved",
           reason: expandedValidation.reason,
           workspaceDeclaration,
+          conditionContext,
           association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
         };
       }
@@ -1358,6 +1413,7 @@ function resolveWorkspacePackage(
           resolutionKind: "workspace-unresolved",
           reason: "export-target-outside-package",
           workspaceDeclaration,
+          conditionContext,
           association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
         };
       }
@@ -1368,6 +1424,7 @@ function resolveWorkspacePackage(
           status: "resolved",
           resolutionKind: "workspace-export",
           workspaceDeclaration,
+          conditionContext,
           association: packageExportAssociation(packagePath, details.name, exportMatch, exportTarget, expandedTarget, direct, activeConditions),
         };
       }
@@ -1389,6 +1446,7 @@ function resolveWorkspacePackage(
           status: "resolved",
           resolutionKind: "source-output",
           workspaceDeclaration,
+          conditionContext,
           association: sourceAssociation,
         };
       }
@@ -1398,6 +1456,7 @@ function resolveWorkspacePackage(
         resolutionKind: "workspace-unresolved",
         reason: "export-target-not-in-inventory",
         workspaceDeclaration,
+        conditionContext,
         association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
       };
     }
@@ -1450,12 +1509,149 @@ function matchPublicExport(publicExports, subpath) {
   return patterns.length > 0 ? { ...patterns[0].entry, wildcard: patterns[0].wildcard } : null;
 }
 
-function activeExportConditions(typeOnly, referenceKind, customConditions = []) {
-  const conditions = new Set(["default", "node", "node-addons", "module-sync"]);
-  conditions.add(referenceKind === "require" ? "require" : "import");
-  if (typeOnly) conditions.add("types");
-  for (const condition of normalizeCustomConditions(customConditions)) conditions.add(condition);
-  return conditions;
+function conditionalResolutionContext(
+  fromFile,
+  typeOnly,
+  referenceKind,
+  compilerContext,
+  packageDirectories,
+  configuredConditions,
+) {
+  const moduleResolution = moduleResolutionName(compilerContext.config.options.moduleResolution);
+  const supported = ["node16", "nodenext", "bundler"].includes(moduleResolution);
+  const importerFormat = importerModuleFormat(
+    fromFile,
+    moduleResolution,
+    compilerContext.config.options.module,
+    packageDirectories,
+  );
+  const reference = emittedReferenceMode(
+    referenceKind,
+    moduleResolution,
+    compilerContext.config.options.module,
+    importerFormat.format,
+  );
+  const scanConditions = normalizeCustomConditions(configuredConditions);
+  const tsconfigConditions = normalizeCustomConditions(compilerContext.config.options.customConditions);
+  const customConditions = [...new Set([...scanConditions, ...tsconfigConditions])];
+  const activeConditions = [];
+  const conditionSources = {};
+  const addCondition = (condition, source) => {
+    if (!activeConditions.includes(condition)) activeConditions.push(condition);
+    if (!Object.hasOwn(conditionSources, condition)) conditionSources[condition] = source;
+  };
+  addCondition("default", "universal");
+  if (["node16", "nodenext"].includes(moduleResolution)) {
+    addCondition("node", "module-resolution");
+    addCondition("node-addons", "node-runtime");
+    addCondition("module-sync", "node-runtime");
+  }
+  addCondition(reference.mode, reference.source);
+  if (typeOnly) addCondition("types", "type-only-reference");
+  for (const condition of scanConditions) addCondition(condition, "scan-options");
+  for (const condition of tsconfigConditions) addCondition(condition, "tsconfig-customConditions");
+
+  const compilerConditions = [reference.mode, "types"];
+  if (["node16", "nodenext"].includes(moduleResolution)) compilerConditions.push("node");
+  compilerConditions.push(...tsconfigConditions.filter((condition) => !compilerConditions.includes(condition)));
+  let uncertaintyReason = null;
+  if (compilerContext.status === "missing") uncertaintyReason = "no-importer-config";
+  else if (!compilerContext.complete) uncertaintyReason = "importer-config-incomplete";
+  else if (!supported) uncertaintyReason = `unsupported-module-resolution:${moduleResolution}`;
+  else if (importerFormat.format === "unknown") uncertaintyReason = "importer-module-format-unknown";
+
+  const complete = uncertaintyReason === null;
+  const runtimeConditions = activeConditions.filter((condition) => (
+    condition !== "types" || customConditions.includes("types")
+  ));
+  return {
+    supported,
+    complete,
+    selectionCertain: complete,
+    moduleResolution,
+    moduleResolutionSource: compilerContext.config.moduleResolutionProvenance === "configured"
+      ? compilerContext.path
+      : compilerContext.config.moduleResolutionProvenance === "typescript-default"
+        ? `typescript-default:${compilerContext.path}`
+        : "scanner-default",
+    moduleFormat: importerFormat.format,
+    moduleFormatSource: importerFormat.source,
+    referenceMode: reference.mode,
+    referenceModeSource: reference.source,
+    activeConditions,
+    compilerConditions,
+    runtimeConditions,
+    conditionSources,
+    customConditions,
+    uncertaintyReason,
+  };
+}
+
+function moduleResolutionName(value) {
+  if (value === ts.ModuleResolutionKind.Node16) return "node16";
+  if (value === ts.ModuleResolutionKind.NodeNext) return "nodenext";
+  if (value === ts.ModuleResolutionKind.Bundler) return "bundler";
+  if (value === ts.ModuleResolutionKind.Node10) return "node10";
+  if (value === ts.ModuleResolutionKind.Classic) return "classic";
+  return "unknown";
+}
+
+function importerModuleFormat(filePath, moduleResolution, moduleKind, packageDirectories) {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".mts") || lower.endsWith(".mjs")) {
+    return { format: "module", source: `extension:${path.posix.extname(lower)}` };
+  }
+  if (lower.endsWith(".cts") || lower.endsWith(".cjs")) {
+    return { format: "commonjs", source: `extension:${path.posix.extname(lower)}` };
+  }
+  if (moduleResolution === "bundler") {
+    return { format: "module", source: "module-resolution:bundler" };
+  }
+  if (["node16", "nodenext"].includes(moduleResolution)) {
+    const importerPackage = packageDetailsForFile(filePath, packageDirectories);
+    if (importerPackage.details?.moduleType === "module") {
+      return { format: "module", source: "package-type:module" };
+    }
+    if (importerPackage.details?.moduleType === "commonjs") {
+      return { format: "commonjs", source: "package-type:commonjs" };
+    }
+    return { format: "commonjs", source: "package-default:commonjs" };
+  }
+  if (moduleKind === ts.ModuleKind.CommonJS) {
+    return { format: "commonjs", source: "compiler-module:commonjs" };
+  }
+  if ([
+    ts.ModuleKind.ES2015,
+    ts.ModuleKind.ES2020,
+    ts.ModuleKind.ES2022,
+    ts.ModuleKind.ESNext,
+    ts.ModuleKind.Preserve,
+  ].includes(moduleKind)) {
+    return { format: "module", source: "compiler-module:esm" };
+  }
+  return { format: "unknown", source: "compiler-module:unknown" };
+}
+
+function emittedReferenceMode(referenceKind, moduleResolution, moduleKind, moduleFormat) {
+  if (referenceKind === "require") return { mode: "require", source: "require-call" };
+  if (moduleResolution === "bundler") {
+    return { mode: "import", source: "bundler-preserves-import" };
+  }
+  if (referenceKind === "dynamic") {
+    if ([ts.ModuleKind.CommonJS, ts.ModuleKind.AMD, ts.ModuleKind.UMD].includes(moduleKind)
+      && !["node16", "nodenext"].includes(moduleResolution)) {
+      return { mode: "require", source: "dynamic-import-downlevel" };
+    }
+    return { mode: "import", source: "dynamic-import-preserved" };
+  }
+  if (["node16", "nodenext"].includes(moduleResolution)) {
+    return moduleFormat === "commonjs"
+      ? { mode: "require", source: "static-import-emission" }
+      : { mode: "import", source: "static-import-emission" };
+  }
+  return moduleFormat === "commonjs"
+    ? { mode: "require", source: "compiler-module-emission" }
+    : { mode: "import", source: "compiler-module-emission" };
 }
 
 function selectPackageExport(target, activeConditions, conditions = []) {
@@ -1491,6 +1687,74 @@ function selectPackageExport(target, activeConditions, conditions = []) {
     if (selected.status !== "no-match") return selected;
   }
   return { status: "no-match", target: null, conditions };
+}
+
+function exportTreeUsesConditions(target) {
+  if (!target || typeof target !== "object") return false;
+  return Array.isArray(target)
+    ? target.some(exportTreeUsesConditions)
+    : true;
+}
+
+function conditionalSelectionIsInvariant(target, context, typeOnly, referenceKind, fromFile) {
+  const conditionNames = new Set();
+  collectExportConditionNames(target, conditionNames);
+  for (const condition of ["default", "types", "import", "require", ...context.customConditions]) {
+    conditionNames.delete(condition);
+  }
+  const fixed = new Set(["default", ...context.customConditions]);
+  if (typeOnly) fixed.add("types");
+  if (context.supported && context.moduleResolutionSource !== "scanner-default") {
+    for (const condition of context.activeConditions) {
+      if (!["default", "types", "import", "require"].includes(condition)) fixed.add(condition);
+    }
+  }
+  for (const condition of fixed) conditionNames.delete(condition);
+  const variableConditions = [...conditionNames];
+  const referenceModes = possibleReferenceModes(context, referenceKind, fromFile);
+  if (variableConditions.length > 10 || referenceModes.length === 0) return false;
+  const outcomes = new Set();
+  const combinations = 2 ** variableConditions.length;
+  for (const referenceMode of referenceModes) {
+    for (let mask = 0; mask < combinations; mask += 1) {
+      const active = new Set([...fixed, referenceMode]);
+      for (let index = 0; index < variableConditions.length; index += 1) {
+        if (mask & (2 ** index)) active.add(variableConditions[index]);
+      }
+      const selected = selectPackageExport(target, active);
+      outcomes.add(JSON.stringify({
+        status: selected.status,
+        target: selected.target ?? null,
+        reason: selected.reason ?? null,
+      }));
+      if (outcomes.size > 1) return false;
+    }
+  }
+  return true;
+}
+
+function possibleReferenceModes(context, referenceKind, fromFile) {
+  if (referenceKind === "require") return ["require"];
+  const lower = fromFile.toLowerCase();
+  if (lower.endsWith(".mts") || lower.endsWith(".mjs")) return ["import"];
+  if (context.supported && context.moduleResolutionSource !== "scanner-default") {
+    return [context.referenceMode];
+  }
+  if (referenceKind === "dynamic") return ["import", "require"];
+  if (lower.endsWith(".cts") || lower.endsWith(".cjs")) return ["import", "require"];
+  return ["import", "require"];
+}
+
+function collectExportConditionNames(target, names) {
+  if (!target || typeof target !== "object") return;
+  if (Array.isArray(target)) {
+    for (const candidate of target) collectExportConditionNames(candidate, names);
+    return;
+  }
+  for (const [condition, candidate] of Object.entries(target)) {
+    names.add(condition);
+    collectExportConditionNames(candidate, names);
+  }
 }
 
 function validatePackageExportTarget(target) {

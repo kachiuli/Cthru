@@ -291,6 +291,44 @@ export function projectGraph({
   const fileToNode = new Map();
   for (const node of base)
     for (const fileId of node.fileIds ?? []) if (!fileToNode.has(fileId)) fileToNode.set(fileId, node.id);
+  const boundaryKinds = new Set(['group', 'component', 'package', 'directory']);
+  const physicalBoundaryKinds = new Set(['component', 'package', 'directory']);
+  const focusFiles = new Set(fileIdsFor(focus, snapshot));
+  const isFocusBoundaryEndpoint = (id) => {
+    if (!boundaryKinds.has(focus.kind)) return false;
+    if (id === focus.id) return true;
+    if (!physicalBoundaryKinds.has(focus.kind) || !focusFiles.size) return false;
+    const item = idx.getAny(id);
+    if (
+      !item ||
+      !physicalBoundaryKinds.has(item.kind) ||
+      item.record?.path !== focus.record?.path
+    )
+      return false;
+    const candidateFiles = new Set(fileIdsFor(item, snapshot));
+    return (
+      candidateFiles.size === focusFiles.size &&
+      [...candidateFiles].every((fileId) => focusFiles.has(fileId))
+    );
+  };
+  const boundaryAliases = new Set(
+    (analysis.relationships ?? [])
+      .flatMap((relationship) => [relationship.sourceId, relationship.targetId])
+      .filter(isFocusBoundaryEndpoint)
+  );
+  const boundaryAnchorId = boundaryAliases.size ? focus.id : null;
+  if (boundaryAnchorId) {
+    nodes.set(
+      boundaryAnchorId,
+      containerNode(focus, {
+        boundaryAnchor: true,
+        fileIds: [],
+        subtitle: focus.kind === 'group' ? 'Whole semantic-group boundary' : 'Whole module boundary',
+        displayPriority: 200,
+      })
+    );
+    levelIds.add(boundaryAnchorId);
+  }
   const records = [];
   let hiddenExternal = 0;
 
@@ -338,6 +376,7 @@ export function projectGraph({
   }
 
   function visibleEndpoint(id) {
+    if (boundaryAliases.has(id)) return boundaryAnchorId;
     if (levelIds.has(id)) return id;
     if (focus.kind === 'symbol') return null;
     const item = idx.getAny(id);
@@ -347,6 +386,7 @@ export function projectGraph({
     return owners.size === 1 ? [...owners][0] : null;
   }
   function endpointContext(id) {
+    if (boundaryAliases.has(id)) return boundaryAnchorId;
     const item = idx.getAny(id);
     if (focus.kind === 'symbol' && ['file', 'symbol'].includes(item?.kind)) {
       if (!nodes.has(id)) nodes.set(id, containerNode(item, { contextOnly: true }));
@@ -456,6 +496,31 @@ export function projectGraph({
   let omittedEdges = [];
   if (nodes.size > maxNodes) {
     const required = new Set([focus.id, ...(neighborhood?.seedIds ?? [])].filter(Boolean));
+    const reservedBoundaryNodes = new Set();
+    if (boundaryAnchorId) {
+      reservedBoundaryNodes.add(boundaryAnchorId);
+      for (const edge of edges)
+        if (edge.source === boundaryAnchorId || edge.target === boundaryAnchorId) {
+          required.add(edge.source);
+          required.add(edge.target);
+        }
+      if (!scopeOnly && !neighborhoodId && maxNodes >= 3) {
+        const child = base
+          .filter((node) => nodes.has(node.id))
+          .sort(
+            (a, b) =>
+              Number(Boolean(b.overlay?.scopeFileIds.length)) -
+                Number(Boolean(a.overlay?.scopeFileIds.length)) ||
+              (b.displayPriority ?? 0) - (a.displayPriority ?? 0) ||
+              (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) ||
+              a.title.localeCompare(b.title)
+          )[0];
+        if (child) {
+          required.add(child.id);
+          reservedBoundaryNodes.add(child.id);
+        }
+      }
+    }
     const statePriority = [
       'violation',
       'unresolved',
@@ -474,6 +539,7 @@ export function projectGraph({
     const ordered = [...nodes.values()].sort(
       (a, b) =>
         Number(required.has(b.id)) - Number(required.has(a.id)) ||
+        Number(reservedBoundaryNodes.has(b.id)) - Number(reservedBoundaryNodes.has(a.id)) ||
         Number(Boolean(b.overlay?.scopeFileIds.length)) - Number(Boolean(a.overlay?.scopeFileIds.length)) ||
         overlayRank(a) - overlayRank(b) ||
         Number(Boolean(a.contextOnly)) - Number(Boolean(b.contextOnly)) ||
@@ -489,8 +555,13 @@ export function projectGraph({
   }
   const omittedScopeNodes = omittedNodes.filter((node) => node.scopeFileIds.length);
   const omittedScopeFileIds = [...new Set(omittedScopeNodes.flatMap((node) => node.scopeFileIds))];
+  const omittedBoundaryEdges = boundaryAnchorId
+    ? omittedEdges.filter(
+        (edge) => edge.source === boundaryAnchorId || edge.target === boundaryAnchorId
+      )
+    : [];
   const itemMap = new Map([...nodes.values()].map((node) => [node.id, node.item]));
-  for (const edge of edges) {
+  for (const edge of [...edges, ...omittedBoundaryEdges]) {
     const relationship =
       edge.origin === 'agent' && edge.members.length === 1 ? idx.get('relationship', edge.members[0]) : null;
     itemMap.set(
@@ -516,6 +587,7 @@ export function projectGraph({
     hiddenInternal,
     omittedNodes,
     omittedEdges,
+    omittedBoundaryEdges,
     omittedScopeNodes,
     omittedScopeFileIds,
     filteredNodes,
@@ -525,6 +597,7 @@ export function projectGraph({
     scopeFilteredNodes,
     scopeFilteredEdges,
     neighborhood,
+    boundaryAnchorId,
     scopeOnly,
     maxNodes,
   };
@@ -835,6 +908,7 @@ function nodeClass(node, selectedId) {
   return [
     'arch-node',
     node.contextOnly ? 'context-only' : '',
+    node.boundaryAnchor ? 'boundary-anchor' : '',
     node.partial ? 'partial-membership' : '',
     node.id === selectedId ? 'selected' : '',
     node.overlay?.state ? `rule-primary-${node.overlay.state}` : '',
@@ -879,7 +953,9 @@ export function mountArchitectureGraph(host, model, options = {}) {
     .map((node) => {
       const pos = layout.positions.get(node.id);
       const expand =
-        interactive && ['group', 'component', 'package', 'directory', 'file', 'symbol'].includes(node.kind);
+        interactive &&
+        !node.boundaryAnchor &&
+        ['group', 'component', 'package', 'directory', 'file', 'symbol'].includes(node.kind);
       const role = node.item?.role;
       const coverage = node.overlay?.coverage
         ? `<span class="coverage">${esc(node.overlay.coverage)} governed</span>`
@@ -929,7 +1005,18 @@ export function mountArchitectureGraph(host, model, options = {}) {
   const textSummary = showTextSummary
     ? `<details class="graph-text-summary"><summary>Text view · ${summary.nodes.length} nodes · ${summary.connections.length} connections</summary><div>${omitted ? `<p>${esc(omitted)}</p>` : ''}<h5>Nodes</h5><ul>${summary.nodes.map((node) => `<li>${esc(node.title)}${node.subtitle ? ` · ${esc(node.subtitle)}` : ''}</li>`).join('') || '<li>None</li>'}</ul><h5>Directed connections</h5><ul>${summary.connections.map((connection) => `<li>${esc(connection.source)} → ${esc(connection.target)} · ${esc(connection.label)}</li>`).join('') || '<li>None</li>'}</ul></div></details>`
     : '';
-  host.innerHTML = `${localTools}<div class="graph-viewport ${interactive ? '' : 'preview'} ${navigable ? 'navigable' : ''}" ${navigable ? 'tabindex="0"' : ''} aria-label="Directed architecture graph. ${summary.nodes.length} nodes and ${summary.connections.length} connections."><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" role="img" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div>${textSummary}</div>`;
+  const omittedNodeTitle = new Map((model.omittedNodes ?? []).map((node) => [node.id, node.title]));
+  const boundaryOverflow =
+    interactive && model.omittedBoundaryEdges?.length
+      ? `<details class="graph-text-summary graph-boundary-summary"><summary>${model.omittedBoundaryEdges.length} whole-module boundary ${model.omittedBoundaryEdges.length === 1 ? 'connection' : 'connections'} beyond the display limit</summary><div><h5>Boundary connections</h5><ul>${model.omittedBoundaryEdges
+          .map((edge) => {
+            const source = model.items.get(edge.source)?.title ?? omittedNodeTitle.get(edge.source) ?? edge.source;
+            const target = model.items.get(edge.target)?.title ?? omittedNodeTitle.get(edge.target) ?? edge.target;
+            return `<li><button type="button" ${action('select-graph', edge.id, 'connection')} aria-label="Inspect ${esc(`${source} to ${target}: ${edgeDisplayLabel(edge)}`)}">${esc(source)} → ${esc(target)} · ${esc(edgeDisplayLabel(edge))}</button></li>`;
+          })
+          .join('')}</ul></div></details>`
+      : '';
+  host.innerHTML = `${localTools}<div class="graph-viewport ${interactive ? '' : 'preview'} ${navigable ? 'navigable' : ''}" ${navigable ? 'tabindex="0"' : ''} aria-label="Directed architecture graph. ${summary.nodes.length} nodes and ${summary.connections.length} connections."><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" role="img" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div>${boundaryOverflow}${textSummary}</div>`;
   const viewport = host.querySelector('.graph-viewport');
   const stage = host.querySelector('.graph-stage');
   const state = {

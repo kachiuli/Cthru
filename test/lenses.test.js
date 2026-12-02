@@ -3,7 +3,7 @@ import test from 'node:test';
 import { buildIndex } from '../src/web/items.js';
 import { renderLens } from '../src/web/lenses.js';
 import { inspector } from '../src/web/inspector.js';
-import { workspaceMetadata } from '../src/server/query.js';
+import { queryWorkspace, workspaceMetadata } from '../src/server/query.js';
 
 function fixture() {
   const file = path => ({
@@ -73,6 +73,23 @@ test('agent and browser describe a computed reference even when all literal refe
   assert.equal(metadata.dependencyResolutionComplete, false);
   assert.match(metadata.resolutionSummary, /1 computed reference remains unknown/);
   assert.ok(inspector(view, idx.root, idx).includes(metadata.resolutionSummary));
+});
+
+test('edge inspector and agent query expose uncertainty about the importing environment', () => {
+  const { view, idx } = fixture();
+  const edge = view.snapshot.edges[0];
+  Object.assign(edge, {
+    targetId: null, resolution: 'unresolved', reason: 'conditional-environment-unknown',
+    conditionContext: {
+      moduleResolution: 'unknown', moduleFormat: 'unknown', moduleFormatSource: 'unknown',
+      referenceMode: 'unknown', uncertaintyReason: 'no-importer-config', selectionCertain: false,
+    },
+  });
+  const result = queryWorkspace(view, { collection: 'edges', limit: 1 });
+  assert.equal(result.items[0].conditionContext.selectionCertain, false);
+  const html = inspector(view, idx.getAny(edge.id), idx);
+  assert.match(html, /Importing environment/);
+  assert.match(html, /No importer config/);
 });
 
 test('inspector and lenses surface roles and connections for every supported architectural level', () => {

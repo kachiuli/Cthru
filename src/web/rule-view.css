@@ -307,6 +307,9 @@
   color: #a33e3c;
   font-weight: 650;
 }
+.coverage-card .coverage-unresolved {
+  color: #85580e;
+}
 .agent-rule-assessment {
   padding: 12px 13px;
   border: 1px solid #ddd8f2;

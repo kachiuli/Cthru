@@ -324,6 +324,16 @@ function structuralFacts(item, idx, view, subjects) {
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;
+    const context = record.conditionContext;
+    if (context) {
+      html += section("Importing environment",
+        row("Resolution mode", context.moduleResolution) +
+        row("Module format", context.moduleFormat) +
+        row("Format evidence", context.moduleFormatSource) +
+        row("Effective reference mode", context.referenceMode) +
+        (context.selectionCertain === false ? row("Export selection", "Undetermined") : "") +
+        (context.uncertaintyReason ? row("Uncertainty", words(context.uncertaintyReason)) : ""));
+    }
     if (association?.publicSubpath || association?.kind === "rootDir-outDir") {
       const inferred = association.kind === "rootDir-outDir";
       html += section(inferred ? "Source inferred from declared build settings" : "Package declaration",

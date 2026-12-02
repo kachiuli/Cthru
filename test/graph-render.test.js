@@ -7,6 +7,7 @@ import {
   graphRenderBounds,
   graphTextSummary,
   layoutDirectedGraph,
+  mountArchitectureGraph,
 } from "../src/web/graph.js";
 
 function graph(nodes, edges) {
@@ -189,6 +190,70 @@ test("separates mixed extracted and agent paths and explains aggregate semantics
     summary.connections.find((edge) => edge.origin === "agent").label,
     /mixed basis/i,
   );
+});
+
+test("renders selectable overflow connections for a whole-module boundary anchor", () => {
+  const model = graph(
+    [
+      {
+        id: "group:module",
+        kind: "group",
+        title: "Module",
+        boundaryAnchor: true,
+      },
+    ],
+    [],
+  );
+  const omitted = {
+    id: "connection:boundary",
+    source: "group:module",
+    target: "component:server",
+    type: "api",
+    origin: "agent",
+    members: ["relationship:module-server"],
+    count: 1,
+    operation: "POST /module",
+  };
+  model.boundaryAnchorId = "group:module";
+  model.omittedNodes = [
+    { id: "component:server", title: "Server", kind: "component" },
+  ];
+  model.omittedBoundaryEdges = [omitted];
+  model.items.set(omitted.id, {
+    id: "relationship:module-server",
+    title: "POST /module",
+  });
+
+  let markup = "";
+  const viewport = { getBoundingClientRect: () => ({ width: 640, height: 400 }) };
+  const stage = { style: {} };
+  const host = {
+    get innerHTML() {
+      return markup;
+    },
+    set innerHTML(value) {
+      markup = value;
+    },
+    querySelector(selector) {
+      return selector === ".graph-viewport" ? viewport : stage;
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+  mountArchitectureGraph(host, model, {
+    interactive: true,
+    navigable: false,
+    transform: { x: 0, y: 0, scale: 1 },
+  });
+
+  assert.match(markup, /1 whole-module boundary connection beyond the display limit/);
+  assert.match(markup, /Module → Server · POST \/module/);
+  assert.match(
+    markup,
+    /data-action="select-graph" data-id="connection:boundary" data-kind="connection"/,
+  );
+  assert.doesNotMatch(markup, /data-action="drill-graph"/);
 });
 
 test("includes negative forward-curve extrema in fit bounds", () => {

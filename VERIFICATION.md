@@ -72,3 +72,21 @@ Open the returned viewer URL on the same host. Drill from an application to the 
 
 In the read-only acceptance checkout, Chrome and the CLI both showed five relevant roles and four investigated relationships for the selected module. The selected request had 89 endpoint files, three additional cited files and seven source ranges. A later file page and declaration page were readable. Expanding one saved check produced 42 governed files, 46 exclusions and 41 additions. Previewing the saved rule after reopening produced zero additions and removals. No subject tests or applications ran. The private analysis and authored rules stayed outside the checkout.
 
+## Correction pass against `8a4672b`
+
+In the freshness fixture, the caller, helper and data source are cited separately. Redirecting the helper's alias changes its resolved dependency without changing those files. The caller's role and an investigated call now stay stale across refresh and reopening, including for an older endpoint-only stamp. Replacing the records with current citations clears their stale flags.
+
+In Chrome, an import of a missing file previously produced a red violation count alongside an unresolved overall result. The corrected card shows zero confirmed violations and one unresolved finding. A second fixture file has one prohibited import and two unresolved imports. Its card shows both counts and its findings table has three rows. Refresh preserves the distinction.
+
+The CLI fixture has 400 matching lines, including a line larger than the source page limit. Previously `source` reported line 400 and a null continuation while its text stopped inside line 3. Search returned 80 matching lines and no continuation. Following the corrected cursors reproduced all 243,811 normalized UTF-8 bytes in nine source pages and all 400 matching line numbers in five search pages. The default 40-line window also reconstructed exactly.
+
+The export fixtures compile a NodeNext CommonJS importer and execute its emitted code under Node. Its static import loads the CommonJS branch and its dynamic import loads the ESM branch. A separate Bundler project compares TypeScript's resolution trace with esbuild's browser inputs. Both select the explicitly activated browser branch.
+
+The Chrome overflow fixture expands a module with two files and 37 external contracts under a 34-node limit. A child remains on the canvas. Five boundary connections appear in an expandable list, where selecting a connection opens its operation, inputs, outputs and citation. In the private acceptance checkout, the whole-module request also stays on the canvas while its API module is expanded. Opening a child and returning to the module showed one copy of that request.
+
+The read-only full-inventory scan used a 96 MiB budget and took 25.3 seconds. It inventoried 4,139 files and parsed 2,292. Of the remainder, 1,846 had unsupported formats and one contained binary content. The scan excluded zero files and reached no size limit. It resolved 12,918 internal references, identified 4,444 external references, and reported 36 unresolved literals and 471 computed references.
+
+The host agent read the supporting source and submitted ten responsibilities and seven relationships with model enrichment unconfigured. Chrome and the scoped CLI queries agreed on five relevant responsibilities and four relationships for the selected module. The request inspector opened its actual handler citation. Refreshing and reopening preserved the state revision, the current contract, its seven citations and the applicable rule. The Verification lens identified candidate test paths and reported that execution evidence was unavailable.
+
+On Windows, `npm test` passed 87 tests and skipped the symlink test because symlink creation was unavailable. `npm run typecheck` and `npm run build` passed.
+

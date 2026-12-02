@@ -245,6 +245,216 @@ test('keeps same-file function endpoints distinct when a function is the graph f
   assert.equal(graph.hiddenInternal, 0);
 });
 
+test('keeps whole focused-container contracts on a boundary anchor at the display limit', () => {
+  const boundarySnapshot = {
+    name: 'boundary contracts',
+    packages: [],
+    components: [
+      {
+        id: 'component:module',
+        name: 'Module',
+        path: 'src/module',
+        fileIds: ['file:module-a', 'file:module-b'],
+      },
+      { id: 'component:client', name: 'Client', path: 'src/client', fileIds: ['file:client'] },
+      { id: 'component:server', name: 'Server', path: 'src/server', fileIds: ['file:server'] },
+    ],
+    files: [
+      { id: 'file:module-a', path: 'src/module/a.js', componentId: 'component:module', supported: true, language: 'javascript', symbols: [], exports: [] },
+      { id: 'file:module-b', path: 'src/module/b.js', componentId: 'component:module', supported: true, language: 'javascript', symbols: [], exports: [] },
+      { id: 'file:client', path: 'src/client/index.js', componentId: 'component:client', supported: true, language: 'javascript', symbols: [], exports: [] },
+      { id: 'file:server', path: 'src/server/index.js', componentId: 'component:server', supported: true, language: 'javascript', symbols: [], exports: [] },
+    ],
+    edges: [],
+  };
+  const boundaryAnalysis = {
+    groups: [
+      {
+        id: 'group:module',
+        title: 'Module feature',
+        parentId: 'repository',
+        fileIds: ['file:module-a', 'file:module-b'],
+        stale: false,
+      },
+    ],
+    roles: [],
+    relationships: [
+      {
+        id: 'relationship:module-server',
+        sourceId: 'group:module',
+        targetId: 'file:server',
+        type: 'api',
+        operation: 'POST /module',
+        basis: 'documented',
+        stale: false,
+      },
+      {
+        id: 'relationship:client-module',
+        sourceId: 'file:client',
+        targetId: 'group:module',
+        type: 'event',
+        operation: 'module.changed',
+        basis: 'inferred',
+        stale: false,
+      },
+    ],
+  };
+  const idx = buildIndex(boundarySnapshot, boundaryAnalysis);
+  const focus = idx.get('group', 'group:module');
+  const graph = projectGraph({
+    snapshot: boundarySnapshot,
+    analysis: boundaryAnalysis,
+    idx,
+    focus,
+    mode: 'semantic',
+    maxNodes: 3,
+  });
+
+  const anchor = graph.nodes.find((node) => node.id === focus.id);
+  assert.equal(anchor?.boundaryAnchor, true);
+  assert.deepEqual(anchor?.fileIds, []);
+  assert.equal(graph.nodes.some((node) => node.id === 'file:module-a'), true);
+  assert.equal(
+    graph.nodes.filter((node) => ['component:client', 'component:server'].includes(node.id)).length,
+    1
+  );
+  assert.equal(graph.omittedBoundaryEdges.length, 1);
+  const projectedConnections = [...graph.edges, ...graph.omittedBoundaryEdges];
+  assert.deepEqual(
+    new Set(projectedConnections.flatMap((edge) => edge.members)),
+    new Set(['relationship:module-server', 'relationship:client-module'])
+  );
+  for (const edge of projectedConnections) {
+    assert.ok(edge.source === 'group:module' || edge.target === 'group:module');
+    assert.ok(graph.items.get(edge.id));
+  }
+  assert.ok(graph.omittedNodes.some((node) => node.id === 'file:module-b'));
+  assert.equal(
+    projectedConnections.some((edge) =>
+      ['file:module-a', 'file:module-b'].includes(edge.source) ||
+      ['file:module-a', 'file:module-b'].includes(edge.target)
+    ),
+    false
+  );
+
+  const overflow = projectGraph({
+    snapshot: boundarySnapshot,
+    analysis: boundaryAnalysis,
+    idx,
+    focus,
+    mode: 'semantic',
+    maxNodes: 2,
+  });
+  assert.equal(overflow.boundaryAnchorId, 'group:module');
+  assert.equal(overflow.omittedBoundaryEdges.length, 1);
+  const omittedConnection = overflow.omittedBoundaryEdges[0];
+  assert.ok(omittedConnection.members.includes('relationship:module-server'));
+  assert.equal(overflow.items.get(omittedConnection.id).id, 'relationship:module-server');
+
+  const neighborhood = projectGraph({
+    snapshot: boundarySnapshot,
+    analysis: boundaryAnalysis,
+    idx,
+    focus,
+    mode: 'semantic',
+    neighborhoodId: 'relationship:module-server',
+    maxNodes: 3,
+  });
+  assert.equal(
+    neighborhood.nodes.some((node) => ['file:module-a', 'file:module-b'].includes(node.id)),
+    false
+  );
+
+  const scopePreview = projectGraph({
+    snapshot: boundarySnapshot,
+    analysis: boundaryAnalysis,
+    idx,
+    focus,
+    mode: 'semantic',
+    overlay: {
+      included: ['file:module-a'],
+      excluded: [],
+      added: [],
+      removed: [],
+      findings: [],
+      evaluations: [],
+      dependencyContext: [],
+    },
+    scopeOnly: true,
+    maxNodes: 3,
+  });
+  assert.deepEqual(scopePreview.nodes.map((node) => node.id), ['file:module-a']);
+});
+
+test('aliases a focused physical module boundary only by matching path and membership', () => {
+  const physicalSnapshot = {
+    name: 'physical aliases',
+    packages: [],
+    components: [
+      {
+        id: 'component:module',
+        name: 'Module',
+        path: 'src/module',
+        fileIds: ['file:a', 'file:b'],
+      },
+      { id: 'component:server', name: 'Server', path: 'src/server', fileIds: ['file:server'] },
+    ],
+    files: [
+      { id: 'file:a', path: 'src/module/a.js', componentId: 'component:module', supported: true, language: 'javascript', symbols: [], exports: [] },
+      { id: 'file:b', path: 'src/module/b.js', componentId: 'component:module', supported: true, language: 'javascript', symbols: [], exports: [] },
+      { id: 'file:server', path: 'src/server/index.js', componentId: 'component:server', supported: true, language: 'javascript', symbols: [], exports: [] },
+    ],
+    edges: [],
+  };
+  const physicalAnalysis = {
+    groups: [
+      {
+        id: 'group:same-files',
+        title: 'Different semantic identity',
+        parentId: 'repository',
+        fileIds: ['file:a', 'file:b'],
+        stale: false,
+      },
+    ],
+    roles: [],
+    relationships: [
+      {
+        id: 'relationship:physical-module',
+        sourceId: 'component:module',
+        targetId: 'file:server',
+        type: 'api',
+        basis: 'documented',
+        stale: false,
+      },
+      {
+        id: 'relationship:semantic-group',
+        sourceId: 'group:same-files',
+        targetId: 'file:server',
+        type: 'api',
+        basis: 'inferred',
+        stale: false,
+      },
+    ],
+  };
+  const idx = buildIndex(physicalSnapshot, physicalAnalysis);
+  const focus = idx.get('directory', 'directory:src%2Fmodule');
+  const graph = projectGraph({ snapshot: physicalSnapshot, analysis: physicalAnalysis, idx, focus });
+
+  assert.equal(graph.boundaryAnchorId, focus.id);
+  assert.ok(
+    graph.edges.some(
+      (edge) =>
+        edge.source === focus.id &&
+        edge.target === 'component:server' &&
+        edge.members.includes('relationship:physical-module')
+    )
+  );
+  assert.equal(
+    graph.edges.some((edge) => edge.members.includes('relationship:semantic-group')),
+    false
+  );
+});
+
 test('keeps focused file declarations ahead of import context at the node limit', () => {
   const dependencies = Array.from({ length: 6 }, (_, index) => ({
     id: `file:dependency-${index}`,

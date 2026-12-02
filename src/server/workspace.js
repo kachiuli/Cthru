@@ -7,6 +7,7 @@ import { scanSettings, scannerOptions } from './scan-settings.js';
 import { parseRule, evaluateRule, analyzeRuleRelationships } from './rules.js';
 import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
+import { pageSourceText, searchSourceText } from './source-navigation.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -389,6 +390,35 @@ export function createWorkspace(
     return { ...excerpt, fileId: file.id, hash: file.hash };
   }
 
+  async function sourcePage(fileId, start, end, startByte = 0) {
+    const file = current.snapshot.files.find(
+      (candidate) => candidate.id === fileId || candidate.path === fileId
+    );
+    const excerpt = await readSource(current.snapshot, fileId, start, end);
+    return {
+      path: excerpt.path,
+      totalLines: excerpt.totalLines,
+      fileId: file.id,
+      hash: file.hash,
+      ...pageSourceText(excerpt, startByte),
+    };
+  }
+
+  async function search(fileId, literal, start, end) {
+    const file = current.snapshot.files.find(
+      (candidate) => candidate.id === fileId || candidate.path === fileId
+    );
+    if (!file) throw new Error(`File is not present in this snapshot: ${fileId}`);
+    const excerpt = await readSource(current.snapshot, fileId, start, end);
+    return {
+      path: excerpt.path,
+      totalLines: excerpt.totalLines,
+      fileId: file.id,
+      hash: file.hash,
+      ...searchSourceText(excerpt, literal),
+    };
+  }
+
   async function recordValidationError(error) {
     const validationErrors = [
       ...(current.validationErrors ?? []),
@@ -559,6 +589,8 @@ export function createWorkspace(
     workspaceBase: basePath,
     refresh: () => scan(current.snapshot.root),
     source,
+    sourcePage,
+    search,
     preview: (raw, name) =>
       evaluateRule(
         current.snapshot,

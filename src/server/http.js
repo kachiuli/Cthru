@@ -93,7 +93,21 @@ export function createApp(workspace, initialError = '') {
               return result(refreshed);
             }
             case '/api/source':
-              return workspace.source(data.fileId, data.startLine ?? 1, data.endLine ?? 80);
+              return data.page === true
+                ? workspace.sourcePage(
+                    data.fileId,
+                    data.startLine ?? 1,
+                    data.endLine ?? 80,
+                    data.startByte ?? 0
+                  )
+                : workspace.source(data.fileId, data.startLine ?? 1, data.endLine ?? 80);
+            case '/api/search':
+              return workspace.search(
+                data.fileId,
+                data.literal,
+                data.startLine ?? 1,
+                data.endLine ?? 200
+              );
             case '/api/preview':
               return data.compactResponse
                 ? pageRuleEvaluation(workspace.preview(data.raw, data.name), data)

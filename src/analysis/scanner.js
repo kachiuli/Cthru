@@ -180,6 +180,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
         name: legacyPackage?.name
           ?? (packagePath === "." ? legacySnapshot.name : path.posix.basename(packagePath)),
         path: packagePath,
+        ...(legacyPackage?.moduleType ? { moduleType: legacyPackage.moduleType } : {}),
         manifestPath: legacyPackage?.manifestPath ?? null,
         workspaceDeclared: legacyPackage?.workspaceDeclared !== false,
         publicExports: legacyPackage?.publicExports ?? null,

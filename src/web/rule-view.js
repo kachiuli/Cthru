@@ -1,4 +1,3 @@
-import "./rule-view.css";
 import { action, badge, button, cats, esc, icon, words } from "./items.js";
 
 const DEFAULT_RULE = `id: new-rule
@@ -125,9 +124,15 @@ function renderComponents(view, ids = []) {
 export function ruleCoverage(view, evaluation) {
   const included = new Set(evaluation.included ?? []);
   const excluded = new Set(evaluation.excluded ?? []);
-  const findings = new Set(
-    (evaluation.findings ?? []).map((finding) => finding.fileId),
-  );
+  const findingsByFile = new Map();
+  for (const { fileId, status } of evaluation.findings ?? []) {
+    const counts = findingsByFile.get(fileId) ?? { violations: 0, unresolved: 0 };
+    if (status === "violation-found") counts.violations++;
+    if (status === "unresolved") counts.unresolved++;
+    findingsByFile.set(fileId, counts);
+  }
+  const evaluated = new Set((evaluation.evaluations ?? [])
+    .filter(result => result.status !== "not-evaluated").map(result => result.fileId));
   const containers = [
     ...(view.snapshot?.components ?? []).map((component) => ({
       id: component.id,
@@ -165,7 +170,9 @@ export function ruleCoverage(view, evaluation) {
         included: governed.length,
         excluded: exceptions.length,
         total: container.fileIds.length,
-        violations: governed.filter((fileId) => findings.has(fileId)).length,
+        evaluated: governed.some(id => evaluated.has(id)),
+        violations: governed.reduce((sum, id) => sum + (findingsByFile.get(id)?.violations ?? 0), 0),
+        unresolved: governed.reduce((sum, id) => sum + (findingsByFile.get(id)?.unresolved ?? 0), 0),
       },
     ];
   });
@@ -175,7 +182,15 @@ function renderCoverage(view, evaluation) {
   const coverage = ruleCoverage(view, evaluation);
   if (!coverage.length)
     return '<p class="quiet">No component or semantic group is covered by this scope.</p>';
-  return `<div class="coverage-grid">${coverage.map((item) => `<button class="coverage-card ${item.state}" ${action("locate", item.id, item.kind)}><strong>${esc(item.label)}</strong><span>${badge(item.kind === "group" ? "Semantic group" : "Component", item.kind === "group" ? "violet" : "blue")}${badge(words(item.state), item.state === "full" ? "green" : item.state === "partial" ? "amber" : "slate")}${item.stale ? badge("Group needs refresh", "amber") : ""}</span><span>${item.included} of ${item.total} included${item.excluded ? ` · ${item.excluded} excluded` : ""}</span>${item.violations ? `<span class="coverage-violation">${item.violations} violation${item.violations === 1 ? "" : "s"}</span>` : ""}</button>`).join("")}</div>`;
+  return `<div class="coverage-grid">${coverage.map(item => {
+    const findings = item.evaluated
+      ? `<span class="${item.violations ? "coverage-violation" : ""}">${item.violations} confirmed violation${item.violations === 1 ? "" : "s"}</span>
+         <span class="${item.unresolved ? "coverage-unresolved" : ""}">${item.unresolved} unresolved finding${item.unresolved === 1 ? "" : "s"}</span>`
+      : "";
+    return `<button class="coverage-card ${item.state}" ${action("locate", item.id, item.kind)}>
+      <strong>${esc(item.label)}</strong><span>${badge(item.kind === "group" ? "Semantic group" : "Component", item.kind === "group" ? "violet" : "blue")}${badge(words(item.state), item.state === "full" ? "green" : item.state === "partial" ? "amber" : "slate")}${item.stale ? badge("Group needs refresh", "amber") : ""}</span>
+      <span>${item.included} of ${item.total} files included${item.excluded ? ` · ${item.excluded} excluded` : ""}</span>${findings}</button>`;
+  }).join("")}</div>`;
 }
 
 function renderFindings(view, findings = []) {

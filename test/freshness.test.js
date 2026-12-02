@@ -36,6 +36,69 @@ const relationship = (id, sourceId, targetId, file) => ({
   evidence: evidence(file),
 });
 
+test('cited helper resolution invalidates its dependants across refresh, migration and reopening', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-cited-resolution-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repo = path.join(temporary, 'subject');
+  const base = path.join(temporary, 'analysis');
+  const configure = target => write(repo, 'tsconfig.json', JSON.stringify({
+    compilerOptions: { paths: { '@data': ['./' + target + '.ts'] } },
+  }));
+  await write(repo, 'app.ts', "import { read } from './helper.js'; export function run() { return read(); }\n");
+  await write(repo, 'helper.ts', "import { value } from '@data'; export function read() { return value; }\n");
+  await write(repo, 'consumer.ts', "import { run } from './app.js'; export const answer = run();\n");
+  await write(repo, 'a.ts', 'export const value = 1;\n');
+  await write(repo, 'b.ts', 'export const value = 2;\n');
+  await write(repo, 'other.ts', 'export const other = 3;\n');
+  await configure('a');
+  let workspace = createWorkspace(base);
+  let state = await workspace.scan(repo);
+  const find = name => state.snapshot.files.find(file => file.path === name + '.ts');
+  const app = find('app'), helper = find('helper'), consumer = find('consumer'), other = find('other');
+  const records = target => {
+    const refs = [app, helper, find(target)].flatMap(evidence);
+    return {
+      roles: [{ ...role(app.id, 'Read the value from ' + target, app), evidence: refs }],
+      relationships: [{
+        ...relationship('relationship:read', consumer.id, app.id, consumer), type: 'call',
+        description: 'The caller receives the value exported by ' + target,
+        evidence: [consumer, app, helper].flatMap(evidence),
+      }],
+    };
+  };
+  const initial = records('a');
+  initial.roles.push(role(other.id, 'Independent value', other));
+  state = await workspace.submitAnalysis(update(state, initial));
+
+  // Simulate an 8a4672b relationship with resolution stamps only on its endpoints.
+  const savedPath = path.join(state.workspace, 'analysis.json');
+  const saved = JSON.parse(await readFile(savedPath, 'utf8'));
+  const oldStamp = saved.agentAnalysis.relationships[0].structuralDependencies;
+  assert.ok(oldStamp[helper.id]);
+  assert.equal(Object.hasOwn(oldStamp, find('a').id), false);
+  delete oldStamp[helper.id];
+  await writeFile(savedPath, JSON.stringify(saved));
+  await configure('b');
+  workspace = createWorkspace(base);
+  await workspace.initialize(repo);
+  state = workspace.state();
+  const check = expected => {
+    assert.equal(state.snapshot.edges.find(edge => edge.sourceId === helper.id).targetId, find('b').id);
+    assert.equal(state.agentAnalysis.roles.find(record => record.nodeId === app.id).stale, expected);
+    assert.equal(state.agentAnalysis.relationships[0].stale, expected);
+    assert.equal(state.agentAnalysis.roles.find(record => record.nodeId === other.id).stale, false);
+  };
+  check(true);
+  state = await workspace.refresh();
+  check(true);
+  workspace = createWorkspace(base);
+  await workspace.initialize(repo);
+  state = workspace.state();
+  check(true);
+  state = await workspace.submitAnalysis(update(state, records('b')));
+  check(false);
+});
+
 test('config-only resolution changes stale affected roles and relationships but not unrelated records', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-resolution-freshness-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));

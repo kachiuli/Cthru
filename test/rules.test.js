@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { renderRules, ruleCoverage } from '../src/web/rule-view.js';
 
 import {
   RuleValidationError,
@@ -56,6 +57,29 @@ check:
 evidence:
   - Current structural import graph
 `;
+
+test('component cards count confirmed and unresolved findings individually, including on the same file', () => {
+  const rule = parseRule(ruleText);
+  const violation = snapshot.edges[0];
+  const missing = { ...snapshot.edges[2], sourceId: violation.sourceId };
+  for (const [edges, status, confirmed, unresolved] of [
+    [[missing], 'unresolved', 0, 1],
+    [[violation], 'violation-found', 1, 0],
+    [[violation, missing, { ...missing, id: 'edge:missing-again', line: 17 }], 'violation-found', 1, 2],
+  ]) {
+    const subject = { ...snapshot, edges };
+    const evaluation = evaluateRule(subject, rule);
+    const view = { snapshot: subject, rules: [{ name: 'boundary.yaml', rule, evaluation }] };
+    assert.equal(evaluation.status, status);
+    assert.equal(evaluation.findings.length, confirmed + unresolved);
+    const card = ruleCoverage(view, evaluation)[0];
+    assert.equal(card.violations, confirmed);
+    assert.equal(card.unresolved, unresolved);
+    const html = renderRules(view, rule.id);
+    assert.match(html, new RegExp(confirmed + ' confirmed violation'));
+    assert.match(html, new RegExp(unresolved + ' unresolved finding'));
+  }
+});
 
 test('parses the compact rule schema and normalizes its fields', () => {
   const rule = parseRule(ruleText);

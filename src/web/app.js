@@ -1,6 +1,7 @@
 import './style.css';
 import './lenses.css';
 import './inspector.css';
+import './rule-view.css';
 import {
   esc,
   icon,
