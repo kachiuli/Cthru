@@ -174,8 +174,8 @@ function normalizeGroup(value, index, snapshot) {
   if (!GROUP_ID.test(id)) throw new AgentAnalysisError(`groups[${index}].id must use group:<stable-slug>.`);
   const parentId = requiredString(value.parentId, `groups[${index}].parentId`, 120);
   const fileIds = unique(stringList(value.fileIds, `groups[${index}].fileIds`, 20_000));
-  const knownFiles = new Set(snapshot.files.map((file) => file.id));
-  if (fileIds.some((fileId) => !knownFiles.has(fileId))) {
+  const filesById = new Map(snapshot.files.map((file) => [file.id, file]));
+  if (fileIds.some((fileId) => !filesById.has(fileId))) {
     throw new AgentAnalysisError(`groups[${index}] contains an unknown file ID.`);
   }
   const evidence = validateEvidence(value.evidence, snapshot, `groups[${index}].evidence`);
@@ -186,9 +186,7 @@ function normalizeGroup(value, index, snapshot) {
     fileIds,
     evidence,
     sourceHashes: {
-      ...Object.fromEntries(
-        fileIds.map((fileId) => [fileId, snapshot.files.find((file) => file.id === fileId).hash])
-      ),
+      ...Object.fromEntries(fileIds.map((fileId) => [fileId, filesById.get(fileId).hash])),
       ...evidenceHashes(evidence, snapshot),
     },
     stale: false,
