@@ -10,6 +10,20 @@ Use this workflow when the user asks for a repository map, a feature or function
 4. Run `cthru template`. Keep its checkout identity, snapshot fingerprint, and state revision. Fill only the record arrays you investigated. Save UTF-8 JSON in a temporary file **outside the subject**, or use stdin. Run `cthru submit <update.json>`. On success, query `cthru analysis --query <id>` and ask the user to refresh the viewer. Submissions upsert by stable record ID; empty arrays leave existing records in place.
 5. After a meaningful batch of source edits, run `cthru refresh <subject-path>` and inspect the `stale` flags in `cthru analysis`. Re-read affected source before submitting replacements. On a validation error, inspect the CLI error or `cthru errors`. On a revision conflict, inspect intervening updates and obtain a fresh template. Reconcile the records before resubmitting.
 
+## Larger workspaces
+
+For a larger workspace, run `cthru scan "C:\code\subject" --budget-mib 96`. To limit parsing, add repeatable inclusion globs such as `--scope "apps/**" --scope "packages/**"`. Review the coverage counts and unresolved references before interpreting missing edges. Files outside those globs stay in the inventory for source references, rule scope and Poteto lenses. Refresh and reopen reuse the saved scan settings.
+
+Use the node ID returned by `snapshot` to page a selection. Each query returns the total matches, the delivered items and `nextOffset`. Continue until `nextOffset` is null. For example, for a package in `apps/api`, run these commands and substitute the actual file ID or rule ID for the placeholders.
+
+```powershell
+cthru query files --selection 'package:apps%2Fapi' --offset 0 --limit 25
+cthru query files --selection 'package:apps%2Fapi' --offset 25 --limit 25
+cthru query symbols --selection '<file-id>' --limit 10
+cthru query edges --selection '<file-id>' --limit 10
+cthru query findings --rule '<rule-id>' --limit 10
+```
+
 ## Record fields
 
 Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with one-based inclusive lines. Use actual ranges supported by the source. Validation establishes traceability. The interpretation and its uncertainty remain the agent's responsibility.
@@ -22,6 +36,20 @@ Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with
 | `assessments` | `ruleId`, `fileIds` matching the complete resolved included scope, `assessment`, `reasoning`, `uncertainty`, and `evidence`. Record limitations when evidence covers only part of the scope. |
 
 Relationship types are `import`, `call`, `api`, `event`, and `data-access`. Use `documented`, `inferred`, or `unresolved` for the basis of an interpretation. Describe effects and callers only when the evidence supports them. Assessment values are `violation-found`, `no-violation-found`, `not-evaluated`, and `unresolved`. They describe an agent's review; a discovered test file supplies no execution result.
+
+If a bounded investigation finds no supported connection, record that conclusion and the source range inspected in the selected node's role. Leave the relationship array empty. Treat configured checks, historical documentation and proposed features according to their stated authority.
+
+## Correct or retract an interpretation
+
+When you change a semantic group, re-read its affected roles and relationships. A stale interpretation needs a new source-backed submission, including after the service reopens the checkout.
+
+Use the optional `remove` object in a fresh `cthru template`. Each array takes stored IDs. Use `nodeId` for roles and `ruleId` for assessments. For example, to retract one relationship, set this field in the update and run `cthru submit <update.json>`.
+
+```json
+{"remove":{"relationships":["relationship:load-session"]}}
+```
+
+To replace a group with a different ID, retract the old ID in `remove.groups` and include the new definition in `groups`. In the same update, reparent or retract its children, retract any role on the old ID, and repoint or retract relationships that use the old group. Role `dependencies` and `consumers` are descriptive text. Review them if they mention the old group. Cthru validates the resulting state as a single transaction. Empty arrays leave records alone. Retraction changes the analysis workspace only. Confirm the result with `cthru analysis --query <id>` and **Refresh** in the browser.
 
 ## Rule edits
 

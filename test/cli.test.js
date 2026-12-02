@@ -21,6 +21,14 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
     path.join(repo, 'entry.js'),
     '\n'.repeat(213) + 'export function persistRoom(room) { return room.id; }\n'
   );
+  await Promise.all(
+    Array.from({ length: 55 }, (_, index) =>
+      writeFile(
+        path.join(repo, `extra-${String(index).padStart(2, '0')}.js`),
+        `export const value${index} = ${index};\n`
+      )
+    )
+  );
   const workspaceBase = path.join(tmp, 'analysis');
   const workspace = createWorkspace(workspaceBase);
   await workspace.initialize(repo);
@@ -39,6 +47,25 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal(located.root, workspace.state().snapshot.root);
   const page = await cmd('snapshot', '--query', 'persistRoom', '--kind', 'symbol');
   assert.equal(page.matched, 1);
+  const laterPage = await cmd('snapshot', '--kind', 'file', '--offset', '40', '--limit', '10');
+  assert.equal(laterPage.total, 56);
+  assert.equal(laterPage.returned, 10);
+  assert.equal(laterPage.nextOffset, 50);
+  const packages = await cmd('snapshot', '--kind', 'package');
+  const selectedPage = await cmd(
+    'query',
+    'files',
+    '--selection',
+    packages.items[0].id,
+    '--offset',
+    '40',
+    '--limit',
+    '2'
+  );
+  assert.equal(selectedPage.total, 56);
+  assert.equal(selectedPage.returned, 2);
+  assert.equal(selectedPage.nextOffset, 42);
+  assert.equal((await cmd('snapshot', '--full')).snapshot.files.length, 56);
   const context = await cmd('context', page.items[0].id);
   assert.equal(context.snapshotRevision, located.snapshotRevision);
   const first = await cmd('search', 'persistRoom', '--file', 'entry.js');
@@ -61,4 +88,24 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
     assert.ok(JSON.parse(error.stderr).error);
     return true;
   });
+
+  const nodeId = page.items[0].id;
+  const fileId = context.selection.fileIds[0];
+  const updateFile = path.join(tmp, 'agent-update.json');
+  const update = await cmd('template');
+  update.roles.push({
+    nodeId,
+    title: 'Return the room ID',
+    responsibility: 'Read the identifier from a room.',
+    basis: 'inferred',
+    evidence: [{ fileId, startLine: 214, endLine: 214 }],
+  });
+  await writeFile(updateFile, JSON.stringify(update));
+  await cmd('submit', updateFile);
+  const retraction = await cmd('template');
+  retraction.remove.roles.push(nodeId);
+  await writeFile(updateFile, JSON.stringify(retraction));
+  await cmd('submit', updateFile);
+  assert.equal((await cmd('analysis', '--kind', 'role', '--query', nodeId)).matched, 0);
+  assert.deepEqual(workspace.state().agentAnalysis.roles, []);
 });

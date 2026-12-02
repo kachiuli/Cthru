@@ -53,6 +53,7 @@ export function selectionFileIds(selection, view) {
   if (!selection || selection.kind === "repository")
     return view.snapshot.files.map((file) => file.id);
   if (selection.kind === "group") return selection.record.fileIds ?? [];
+  if (selection.kind === "directory") return selection.record.fileIds ?? [];
   if (selection.kind === "package") return selection.record.fileIds ?? [];
   if (selection.kind === "component") return selection.record.fileIds ?? [];
   if (selection.kind === "file" || selection.kind === "symbol")

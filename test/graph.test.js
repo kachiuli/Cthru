@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildIndex } from '../src/web/items.js';
+import { ancestry, buildIndex, memberIds } from '../src/web/items.js';
 import { layoutDirectedGraph, projectGraph } from '../src/web/graph.js';
 
 const snapshot = {
@@ -38,18 +38,20 @@ const analysis = {
     },
   ],
 };
+const webNodeId = 'directory:src%2Fweb';
+const serverNodeId = 'directory:src%2Fserver';
 
 test('projects directed aggregate dependencies and semantic relationships', () => {
   const idx = buildIndex(snapshot, analysis);
   const structural = projectGraph({ snapshot, analysis, idx, focus: idx.root });
-  assert.deepEqual(new Set(structural.nodes.map((node) => node.id)), new Set(['component:web', 'component:server']));
-  assert.ok(structural.edges.some((edge) => edge.source === 'component:web' && edge.target === 'component:server' && edge.origin === 'extracted'));
-  assert.ok(structural.edges.some((edge) => edge.source === 'component:web' && edge.target === 'component:server' && edge.origin === 'agent' && edge.operation === 'POST /orders'));
+  assert.deepEqual(new Set(structural.nodes.map((node) => node.id)), new Set([webNodeId, serverNodeId]));
+  assert.ok(structural.edges.some((edge) => edge.source === webNodeId && edge.target === serverNodeId && edge.origin === 'extracted'));
+  assert.ok(structural.edges.some((edge) => edge.source === webNodeId && edge.target === serverNodeId && edge.origin === 'agent' && edge.operation === 'POST /orders'));
   assert.equal(structural.hiddenInternal, 2);
 
   const semantic = projectGraph({ snapshot, analysis, idx, focus: idx.root, mode: 'semantic' });
   assert.ok(semantic.nodes.some((node) => node.id === 'group:checkout'));
-  assert.ok(semantic.nodes.some((node) => node.id === 'component:server' && node.partial));
+  assert.ok(semantic.nodes.some((node) => node.id === serverNodeId && node.partial));
   const expanded = projectGraph({
     snapshot,
     analysis,
@@ -74,9 +76,9 @@ test('projects neighborhood focus and partial rule coverage without adding depen
     evaluations: [{ fileId: 'file:web', status: 'violation-found' }],
     dependencyContext: [{ targetFileId: 'file:api' }],
   };
-  const graph = projectGraph({ snapshot, analysis, idx, focus: idx.root, overlay: evaluation, neighborhoodId: 'component:web' });
-  const web = graph.nodes.find((node) => node.id === 'component:web');
-  const server = graph.nodes.find((node) => node.id === 'component:server');
+  const graph = projectGraph({ snapshot, analysis, idx, focus: idx.root, overlay: evaluation, neighborhoodId: webNodeId });
+  const web = graph.nodes.find((node) => node.id === webNodeId);
+  const server = graph.nodes.find((node) => node.id === serverNodeId);
   assert.equal(web.overlay.state, 'violation');
   assert.equal(web.overlay.coverage, '1/1');
   assert.equal(server.overlay.state, 'context');
@@ -99,4 +101,396 @@ test('stale semantic groups retain valid members and report missing members', ()
   assert.deepEqual(group.fileIds, ['file:web']);
   assert.equal(group.missingCount, 1);
   assert.match(group.subtitle, /1 missing/);
+});
+
+test('prioritizes scoped nodes before the display limit and reports any scoped omissions', () => {
+  const files = ['a', 'b', 'c', 'z'].map((id) => ({
+    id: `file:${id}`,
+    path: `${id}.js`,
+    componentId: `component:${id}`,
+    supported: true,
+    language: 'javascript',
+    symbols: [],
+    exports: [],
+  }));
+  const limitedSnapshot = {
+    name: 'limited',
+    packages: [],
+    components: files.map((file) => ({
+      id: file.componentId,
+      name: file.path,
+      path: file.path,
+      fileIds: [file.id],
+    })),
+    files,
+    edges: [],
+  };
+  const idx = buildIndex(limitedSnapshot, {});
+  const evaluation = {
+    included: ['file:b', 'file:c', 'file:z'],
+    excluded: [],
+    added: [],
+    removed: [],
+    findings: [],
+    evaluations: [],
+    dependencyContext: [],
+  };
+  const graph = projectGraph({
+    snapshot: limitedSnapshot,
+    idx,
+    focus: idx.root,
+    overlay: evaluation,
+    maxNodes: 2,
+  });
+
+  assert.deepEqual(new Set(graph.nodes.map((node) => node.id)), new Set(['file:b', 'file:c']));
+  assert.equal(graph.hiddenNodes, 2);
+  assert.deepEqual(graph.omittedScopeFileIds, ['file:z']);
+  assert.deepEqual(graph.omittedScopeNodes.map((node) => node.id), ['file:z']);
+  assert.ok(graph.omittedNodes.some((node) => node.id === 'file:a' && node.degree === 0));
+
+  const preview = projectGraph({
+    snapshot: limitedSnapshot,
+    idx,
+    focus: idx.root,
+    overlay: evaluation,
+    scopeOnly: true,
+    maxNodes: 2,
+  });
+  assert.deepEqual(new Set(preview.nodes.map((node) => node.id)), new Set(['file:b', 'file:c']));
+  assert.deepEqual(preview.scopeFilteredNodes.map((node) => node.id), ['file:a']);
+  assert.deepEqual(preview.omittedScopeFileIds, ['file:z']);
+  assert.equal(preview.hiddenNodes, 1);
+});
+
+test('resolves node, aggregate edge, and relationship member neighborhood selections without blanking the graph', () => {
+  const idx = buildIndex(snapshot, analysis);
+  const complete = projectGraph({ snapshot, analysis, idx, focus: idx.root });
+  const relationshipEdge = complete.edges.find((edge) =>
+    edge.members.includes('relationship:create-order')
+  );
+  for (const neighborhoodId of [relationshipEdge.id, 'relationship:create-order']) {
+    const graph = projectGraph({ snapshot, analysis, idx, focus: idx.root, neighborhoodId });
+    assert.equal(graph.neighborhood.kind, 'edge');
+    assert.equal(graph.neighborhood.unresolved, false);
+    assert.deepEqual(
+      new Set(graph.neighborhood.seedIds),
+      new Set([webNodeId, serverNodeId])
+    );
+    assert.ok(graph.edges.some((edge) => edge.members.includes('relationship:create-order')));
+  }
+
+  const invalid = projectGraph({
+    snapshot,
+    analysis,
+    idx,
+    focus: idx.root,
+    neighborhoodId: 'relationship:missing',
+  });
+  assert.equal(invalid.neighborhood.unresolved, true);
+  assert.equal(invalid.nodes.length, complete.nodes.length);
+});
+
+test('keeps same-file function endpoints distinct when a function is the graph focus', () => {
+  const functionSnapshot = {
+    name: 'functions',
+    packages: [],
+    components: [{ id: 'component:src', name: 'src', path: 'src', fileIds: ['file:functions'] }],
+    files: [
+      {
+        id: 'file:functions',
+        path: 'src/functions.js',
+        componentId: 'component:src',
+        supported: true,
+        language: 'javascript',
+        symbols: [
+          { id: 'symbol:load', name: 'load', kind: 'function', startLine: 1, endLine: 3, parameters: [] },
+          { id: 'symbol:parse', name: 'parse', kind: 'function', startLine: 5, endLine: 7, parameters: [] },
+        ],
+        exports: [],
+      },
+    ],
+    edges: [],
+  };
+  const functionAnalysis = {
+    groups: [],
+    roles: [],
+    relationships: [
+      {
+        id: 'relationship:load-parse',
+        sourceId: 'symbol:load',
+        targetId: 'symbol:parse',
+        type: 'call',
+        operation: 'parse()',
+        basis: 'inferred',
+        stale: false,
+      },
+    ],
+  };
+  const idx = buildIndex(functionSnapshot, functionAnalysis);
+  const graph = projectGraph({
+    snapshot: functionSnapshot,
+    analysis: functionAnalysis,
+    idx,
+    focus: idx.get('symbol', 'symbol:load'),
+  });
+
+  assert.deepEqual(new Set(graph.nodes.map((node) => node.id)), new Set(['symbol:load', 'symbol:parse']));
+  assert.equal(graph.nodes.find((node) => node.id === 'symbol:parse').contextOnly, true);
+  assert.ok(
+    graph.edges.some(
+      (edge) => edge.source === 'symbol:load' && edge.target === 'symbol:parse'
+    )
+  );
+  assert.equal(graph.hiddenInternal, 0);
+});
+
+test('keeps focused file declarations ahead of import context at the node limit', () => {
+  const dependencies = Array.from({ length: 6 }, (_, index) => ({
+    id: `file:dependency-${index}`,
+    path: `packages/dependency-${index}/index.ts`,
+    componentId: `component:dependency-${index}`,
+    supported: true,
+    language: 'typescript',
+    symbols: [],
+    exports: [],
+  }));
+  const focused = {
+    id: 'file:focused',
+    path: 'src/focused.ts',
+    componentId: 'component:src',
+    supported: true,
+    language: 'typescript',
+    symbols: [
+      { id: 'symbol:first', name: 'first', kind: 'function', startLine: 1, endLine: 2, parameters: [] },
+      { id: 'symbol:second', name: 'second', kind: 'function', startLine: 4, endLine: 5, parameters: [] },
+    ],
+    exports: [],
+  };
+  const declarationSnapshot = {
+    name: 'declarations',
+    packages: [],
+    components: [
+      { id: 'component:src', name: 'src', path: 'src', fileIds: [focused.id] },
+      ...dependencies.map((file) => ({
+        id: file.componentId,
+        name: file.componentId,
+        path: file.path.split('/').slice(0, -1).join('/'),
+        fileIds: [file.id],
+      })),
+    ],
+    files: [focused, ...dependencies],
+    edges: dependencies.map((file, index) => ({
+      id: `edge:dependency-${index}`,
+      sourceId: focused.id,
+      targetId: file.id,
+      kind: 'import',
+      resolution: 'internal',
+      typeOnly: false,
+      specifier: `dependency-${index}`,
+    })),
+  };
+  const idx = buildIndex(declarationSnapshot, {});
+  const graph = projectGraph({
+    snapshot: declarationSnapshot,
+    idx,
+    focus: idx.get('file', focused.id),
+    maxNodes: 3,
+  });
+
+  assert.deepEqual(
+    new Set(graph.nodes.map((node) => node.id)),
+    new Set(['file:focused', 'symbol:first', 'symbol:second'])
+  );
+  assert.ok(graph.omittedNodes.every((node) => node.id.startsWith('file:dependency-')));
+});
+
+test('preserves mixed aggregate operations, bases, and freshness without promoting the first contract', () => {
+  const mixedAnalysis = {
+    ...analysis,
+    relationships: [
+      analysis.relationships[0],
+      {
+        ...analysis.relationships[0],
+        id: 'relationship:update-order',
+        operation: 'PATCH /orders/:id',
+        basis: 'inferred',
+        stale: true,
+      },
+      {
+        ...analysis.relationships[0],
+        id: 'relationship:unlabelled-order',
+        operation: '',
+        basis: 'documented',
+        stale: false,
+      },
+    ],
+  };
+  const idx = buildIndex(snapshot, mixedAnalysis);
+  const graph = projectGraph({ snapshot, analysis: mixedAnalysis, idx, focus: idx.root });
+  const edge = graph.edges.find(
+    (candidate) => candidate.origin === 'agent' && candidate.type === 'api'
+  );
+
+  assert.equal(edge.count, 3);
+  assert.deepEqual(edge.operations, ['POST /orders', 'PATCH /orders/:id']);
+  assert.deepEqual(edge.bases, ['documented', 'inferred']);
+  assert.equal(edge.unlabelledOperationCount, 1);
+  assert.equal(edge.staleCount, 1);
+  assert.equal(edge.currentCount, 2);
+  assert.equal(edge.mixedOperation, true);
+  assert.equal(edge.mixedBasis, true);
+  assert.equal(edge.mixedStale, true);
+  assert.equal(edge.operation, undefined);
+  assert.equal(edge.basis, undefined);
+  assert.equal(edge.stale, true);
+  assert.equal('memberSemantics' in edge, false);
+});
+
+test('projects workspace applications before ancillary directories and drills through physical directories', () => {
+  const packagePaths = [
+    'apps/admin',
+    'apps/api',
+    'apps/mobile',
+    'apps/web',
+    'apps/worker',
+    'packages/shared',
+  ];
+  const appFiles = packagePaths.map((path) => ({
+    id: `file:${path}`,
+    path: `${path}/src/index.ts`,
+    componentId: `component:${path}`,
+    packageId: `package:${path}`,
+    supported: true,
+    language: 'typescript',
+    symbols: [],
+    exports: [],
+  }));
+  const apiRoute = {
+    id: 'file:api-route',
+    path: 'apps/api/src/routes/health.ts',
+    componentId: 'component:apps/api',
+    packageId: 'package:apps/api',
+    supported: true,
+    language: 'typescript',
+    symbols: [],
+    exports: [],
+  };
+  const supportingFiles = [
+    {
+      id: 'file:docs', path: 'docs/architecture.md', componentId: 'component:docs',
+      packageId: 'package:.', supported: false, language: 'markdown', symbols: [], exports: [],
+    },
+    {
+      id: 'file:tests', path: 'tests/integration.test.ts', componentId: 'component:tests',
+      packageId: 'package:.', supported: true, language: 'typescript', symbols: [], exports: [],
+    },
+    {
+      id: 'file:root', path: 'package.json', componentId: 'component:.',
+      packageId: 'package:.', supported: false, language: 'json', symbols: [], exports: [],
+    },
+  ];
+  const files = [...appFiles, apiRoute, ...supportingFiles];
+  const physicalSnapshot = {
+    name: 'monorepo',
+    packages: [
+      {
+        id: 'package:.', name: 'monorepo', path: '.',
+        fileIds: supportingFiles.map((file) => file.id),
+      },
+      ...packagePaths.map((path) => ({
+        id: `package:${path}`,
+        name: path.split('/').at(-1),
+        path,
+        fileIds: files.filter((file) => file.path.startsWith(`${path}/`)).map((file) => file.id),
+      })),
+    ],
+    components: [...new Set(files.map((file) => file.componentId))].map((id) => ({
+      id, name: id, path: id.slice('component:'.length),
+      fileIds: files.filter((file) => file.componentId === id).map((file) => file.id),
+    })),
+    files,
+    edges: [],
+  };
+  const idx = buildIndex(physicalSnapshot, {});
+  const overview = projectGraph({
+    snapshot: physicalSnapshot,
+    idx,
+    focus: idx.root,
+    maxNodes: 6,
+  });
+
+  assert.deepEqual(
+    new Set(overview.nodes.map((node) => node.id)),
+    new Set(packagePaths.map((path) => `package:${path}`))
+  );
+  assert.ok(overview.omittedNodes.some((node) => node.id === 'directory:docs'));
+  assert.ok(overview.omittedNodes.some((node) => node.id === 'directory:tests'));
+
+  const api = idx.get('package', 'package:apps/api');
+  const apiGraph = projectGraph({ snapshot: physicalSnapshot, idx, focus: api });
+  assert.deepEqual(apiGraph.nodes.map((node) => node.id), ['directory:apps%2Fapi%2Fsrc']);
+  const src = idx.get('directory', 'directory:apps%2Fapi%2Fsrc');
+  const srcGraph = projectGraph({ snapshot: physicalSnapshot, idx, focus: src });
+  assert.deepEqual(
+    new Set(srcGraph.nodes.map((node) => node.id)),
+    new Set(['file:apps/api', 'directory:apps%2Fapi%2Fsrc%2Froutes'])
+  );
+  const route = idx.get('file', apiRoute.id);
+  assert.deepEqual(
+    ancestry(route, idx).map((item) => item.id),
+    [
+      'repository',
+      'package:apps/api',
+      'directory:apps%2Fapi%2Fsrc',
+      'directory:apps%2Fapi%2Fsrc%2Froutes',
+      'file:api-route',
+    ]
+  );
+  assert.deepEqual(new Set(memberIds(src, physicalSnapshot)), new Set(['file:apps/api', 'file:api-route']));
+
+  const semanticAnalysis = {
+    groups: appFiles.slice(0, 3).map((file, index) => ({
+      id: `group:feature-${index}`,
+      title: `Feature ${index}`,
+      parentId: 'repository',
+      fileIds: [file.id],
+      stale: false,
+    })),
+    roles: [],
+    relationships: [],
+  };
+  const semanticIdx = buildIndex(physicalSnapshot, semanticAnalysis);
+  const semantic = projectGraph({
+    snapshot: physicalSnapshot,
+    analysis: semanticAnalysis,
+    idx: semanticIdx,
+    focus: semanticIdx.root,
+    mode: 'semantic',
+    maxNodes: 4,
+  });
+  for (const group of semanticAnalysis.groups)
+    assert.ok(semantic.nodes.some((node) => node.id === group.id));
+
+  const scopedSemantic = projectGraph({
+    snapshot: physicalSnapshot,
+    analysis: semanticAnalysis,
+    idx: semanticIdx,
+    focus: semanticIdx.root,
+    mode: 'semantic',
+    overlay: {
+      included: [appFiles[3].id],
+      excluded: [],
+      added: [],
+      removed: [],
+      findings: [],
+      evaluations: [],
+      dependencyContext: [],
+    },
+    maxNodes: 4,
+  });
+  assert.deepEqual(
+    new Set(scopedSemantic.nodes.map((node) => node.id)),
+    new Set(['package:apps/web', ...semanticAnalysis.groups.map((group) => group.id)])
+  );
 });

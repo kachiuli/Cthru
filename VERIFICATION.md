@@ -32,3 +32,19 @@ The production build and typecheck passed. The test suite passed 40 tests and sk
 
 The optional standalone model provider has transport and validation tests. The host had no API key for a live test of that provider. The no-key host-agent investigation used actual source and the local browser service.
 
+## Correction pass against `2df3bf7`
+
+The local checkout and remote branch matched the reviewed revision. In an isolated Cthru checkout, a group edit invalidated a role and a relationship, then Refresh incorrectly marked both current. The old service accepted a requested retraction while keeping the record. Chrome showed the first operation and a Current badge on a two-member connection that included stale evidence. Repository Neighbors cleared all seven overview nodes.
+
+A separate fixture had 46 components, a chain of imports, and a rarely referenced component with a direct-import violation. The previous preview drew its dependency target and omitted the governed component. The previous Fit also left a 3,384-pixel-wide stage in an 865-pixel viewport. These fixtures use static source inspection only.
+
+After correction, Chrome displayed the rarely referenced governed component alongside its context target. Widening the draft displayed 20 areas and reported 25 scoped omissions. Zoom, Fit, expanded preview and the text view were available. Repository Neighbors retained the overview, node and connection neighborhoods retained their endpoints, and a same-file call remained visible from both declarations. Two parallel connections followed different paths. The investigated aggregate displayed both the current documented contract and the stale inferred contract with separate source links.
+
+On a real checkout, the local agent submitted source-backed records without provider credentials. A membership edit invalidated the affected records across refresh and reopening. A new interpretation restored currency, explicit retraction persisted, and a conflicting submission left the saved state intact. An isolated source edit exercised content-based invalidation.
+
+## Workspace resolution and drill-down
+
+Synthetic pnpm fixtures exercise inherited project configuration, conditional public exports, blocked subpaths, and mapping unbuilt outputs to inventoried source. A 520-file fixture verifies later pages of files, symbols, edges and findings, including a submitted group containing every fixture file.
+
+A separate read-only monorepo acceptance run exercised application → directory → file → function navigation and a source-backed browser-to-database read. The browser displayed the request and response contract, function inputs and effects, and selection-sensitive Poteto views. An edited import boundary appeared on the draft graph and the agent could read the saved scope. Its private map and evidence are stored in the local analysis workspace.
+

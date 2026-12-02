@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
+import { pageRuleEvaluation } from './query.js';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const example = new URL('../../examples/component-boundary.yaml', import.meta.url);
@@ -21,7 +22,7 @@ async function body(request) {
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1048576) throw new Error('Request is too large.');
+    if (size > 8 * 1024 * 1024) throw new Error('Request is too large (8 MiB maximum).');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -57,7 +58,7 @@ export function createApp(workspace, initialError = '') {
     const url = new URL(request.url, 'http://' + host);
     try {
       if (url.pathname === '/api/health' && request.method === 'GET') {
-        const active = workspace.state();
+        const active = workspace.metadata();
         return send(200, {
           app: 'Cthru',
           apiVersion: 2,
@@ -65,39 +66,48 @@ export function createApp(workspace, initialError = '') {
           workspaceBase: workspace.workspaceBase,
           viewerUrl: 'http://' + host,
           repositoryId: active.repositoryId ?? null,
-          snapshotRevision: active.snapshot?.revision ?? null,
+          snapshotRevision: active.snapshotRevision ?? null,
           stateRevision: active.stateRevision ?? null,
         });
       }
+      if (url.pathname === '/api/meta' && request.method === 'GET')
+        return send(200, { ...workspace.metadata(), initialError });
       if (url.pathname === '/api/state' && request.method === 'GET')
-        return send(200, { ...workspace.state(), initialError });
+        return send(200, { ...workspace.state(), analysisCapabilities: { remove: true }, initialError });
       if (url.pathname === '/api/example' && request.method === 'GET')
         return send(200, { raw: await readFile(example, 'utf8') });
       if (url.pathname.startsWith('/api/') && request.method === 'POST') {
         const data = await body(request);
         const operation = async () => {
+          const result = (value) => (data.compactResponse ? workspace.metadata() : value);
           if (url.pathname === '/api/open') {
-            const result = await workspace.scan(data.path);
+            const opened = await workspace.scan(data.path, data.scanSettings);
             initialError = '';
-            return result;
+            return result(opened);
           }
           workspace.guard(data);
           switch (url.pathname) {
             case '/api/refresh': {
-              const result = await workspace.refresh();
+              const refreshed = await workspace.refresh();
               initialError = '';
-              return result;
+              return result(refreshed);
             }
             case '/api/source':
               return workspace.source(data.fileId, data.startLine ?? 1, data.endLine ?? 80);
             case '/api/preview':
-              return workspace.preview(data.raw, data.name);
+              return data.compactResponse
+                ? pageRuleEvaluation(workspace.preview(data.raw, data.name), data)
+                : workspace.preview(data.raw, data.name);
             case '/api/rules':
-              return workspace.saveRule(data.raw, data.name, data.previousRaw, data.stateRevision);
+              return result(
+                await workspace.saveRule(data.raw, data.name, data.previousRaw, data.stateRevision)
+              );
             case '/api/context':
               return workspace.context(data.selection);
+            case '/api/query':
+              return workspace.query(data);
             case '/api/analysis':
-              return workspace.submitAnalysis(data.update);
+              return result(await workspace.submitAnalysis(data.update));
             case '/api/explain':
               return workspace.explain(data.selection, data.force);
             default:
@@ -140,7 +150,12 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   let initialError = '';
   try {
     releaseLock = await workspace.acquireServerLock(process.argv[2]);
-    await workspace.initialize(process.argv[2]);
+    await workspace.initialize(
+      process.argv[2],
+      process.env.CTHRU_INITIAL_SCAN_SETTINGS
+        ? JSON.parse(process.env.CTHRU_INITIAL_SCAN_SETTINGS)
+        : undefined
+    );
   } catch (error) {
     if (!releaseLock) {
       console.error(error.message);

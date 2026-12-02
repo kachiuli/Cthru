@@ -26,7 +26,7 @@ The agent scans the working tree, selects a few nodes, reads bounded source cont
 
 ## Explore the map
 
-Follow directed references at the overview and expand a group or file to inspect its members. Switch between extracted structure and agent-defined features. Select a connection to see its direction, supporting records, contract, and source. The inspector labels extracted facts, interpreted responsibilities, and stale evidence. Magnification and expansion have separate controls.
+Start with the workspace applications and packages, then expand a directory, file, or declaration. Switch to Semantic to inspect agent-defined features that cross directory boundaries. Select a connection to see its direction and source. When several contracts share a connection, expand their individual records to inspect operations, evidence and freshness. Use **Neighbors** to focus on a node or connection, and **Inspect omissions** to reach areas beyond the display limit.
 
 The scanner extracts imports and re-exports, including explicit type-only references. The agent can add calls, HTTP requests, events, and data access with evidence from the relevant source. An HTTP response is an output of the request contract.
 
@@ -41,5 +41,9 @@ Authored YAML lives in `~/.cthru-workspace/<checkout-directory>/rules/`. The UI 
 ## Coverage
 
 The scanner covers JS, JSX, TS, TSX, and modern module extensions. It inventories other files, skips symlinks, dependencies, and build output, and restricts source reads to permitted text files. Default limits are 10,000 files, 2 MiB per analyzed file, 30 MiB of parsed source, and 1 MiB per viewable file. Computed imports and unsupported resolution patterns can remain unresolved. Runtime tracing and whole-program call inference are outside this version.
+
+For a larger repository, use `node src/cli.js scan "C:\code\subject" --budget-mib 96`. The JSON result reports parsed, excluded, unsupported and skipped files, elapsed scan time and dependency resolution coverage. Optional repeated `--scope` globs select source to parse while retaining the file inventory. Scan settings persist with the checkout.
+
+Workspace manifests and per-project TypeScript settings supply package boundaries, inherited aliases and public exports. When a public export points at an unbuilt output, the inspector shows the declared target and any source association supported by `rootDir` and `outDir`. Review missing configuration, unresolved internal references and computed imports before drawing conclusions about dependencies.
 
 The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent. Run `npm test`, `npm run typecheck`, and `npm run build` to verify the checkout. [Real-repository verification](VERIFICATION.md)

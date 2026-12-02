@@ -10,6 +10,30 @@ import { createWorkspace } from '../src/server/workspace.js';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 
+test('scan settings retain inventory, distinguish parse limits, and survive refresh and reopen', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-scan-settings-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'subject');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'entry.ts'), 'export const id = 1;');
+  await writeFile(path.join(repo, 'large.ts'), '// ' + 'a'.repeat(1048576));
+  await writeFile(path.join(repo, 'test.js'), 'export const candidate = true;');
+  await writeFile(path.join(repo, 'README.md'), 'Current guidance');
+  const store = path.join(dir, 'analysis');
+  const workspace = createWorkspace(store);
+  const first = await workspace.scan(repo, { budgetMiB: 1, scope: ['*.ts'] });
+  const coverage = first.snapshot.coverage;
+  assert.deepEqual([coverage.inventoriedFiles, coverage.parsedFiles, coverage.excludedFiles,
+    coverage.unsupportedFiles, coverage.skippedByLimit, coverage.skippedByError], [4, 1, 1, 1, 1, 0]);
+  const second = await workspace.scan(repo, { budgetMiB: 2 });
+  assert.equal(second.snapshot.coverage.parsedFiles, 2);
+  assert.notEqual(second.snapshot.revision, first.snapshot.revision);
+  assert.deepEqual((await workspace.refresh()).snapshot.scanSettings, { budgetMiB: 2, scope: ['*.ts'] });
+  const reopened = createWorkspace(store);
+  await reopened.initialize(repo);
+  assert.equal(reopened.state().snapshot.revision, second.snapshot.revision);
+});
+
 async function listen(server) {
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -120,6 +144,12 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
   state = saved.value;
   assert.equal(state.rules.length, 1);
   assert.equal(state.rules[0].evaluation.status, 'violation-found');
+  assert.deepEqual(state.rules[0].evaluation.added, []);
+  assert.equal(state.rules[0].evaluation.comparedWithSaved, false);
+  const unchanged = await post(baseUrl, '/api/preview', guarded(state, { raw: boundaryRule, name: 'server-boundary.yaml' }));
+  assert.equal(unchanged.value.comparedWithSaved, true);
+  assert.deepEqual(unchanged.value.added, []);
+  assert.deepEqual(unchanged.value.removed, []);
   const ruleFile = path.join(state.workspace, 'rules', 'server-boundary.yaml');
   assert.equal(await readFile(ruleFile, 'utf8'), boundaryRule);
 
@@ -130,6 +160,7 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
   state = refreshedRule.value;
   assert.equal(state.rules[0].raw, revisedRule);
   assert.deepEqual(state.rules[0].evaluation.included, [analysisRecord.id]);
+  assert.deepEqual(state.rules[0].evaluation.added, []);
   assert.equal(state.rules[0].evaluation.status, 'no-violation-found');
 
   const rejectedOverwrite = await post(baseUrl, '/api/rules', guarded(state, {
@@ -164,6 +195,7 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
   const reopened = createWorkspace(storage);
   await reopened.initialize(repository);
   assert.equal(reopened.state().rules[0].raw, revisedRule);
+  assert.deepEqual(reopened.state().rules[0].evaluation.added, []);
   assert.equal(reopened.state().snapshot.revision, state.snapshot.revision);
 });
 

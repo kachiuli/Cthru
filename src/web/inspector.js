@@ -58,74 +58,30 @@ function linkedNodeList(values, idx) {
 }
 
 function lookupItem(idx, id) {
-  if (!id) return null;
-  for (const kind of [
-    "repository",
-    "group",
-    "package",
-    "component",
-    "file",
-    "symbol",
-    "relationship",
-    "edge",
-  ]) {
-    const item = idx.get(kind, id);
-    if (item) return item;
-  }
-  return null;
+  return idx.getAny(id) ?? null;
 }
 
-function lookupNodeFiles(nodeId, snapshot, analysis = {}) {
-  const file = snapshot.files.find((candidate) => candidate.id === nodeId);
-  if (file) return [file.id];
-  const component = snapshot.components.find(
-    (candidate) => candidate.id === nodeId,
-  );
-  if (component) return component.fileIds;
-  const pkg = snapshot.packages?.find((candidate) => candidate.id === nodeId);
-  if (pkg) return pkg.fileIds;
-  const group = analysis.groups?.find((candidate) => candidate.id === nodeId);
-  if (group) return group.fileIds;
-  for (const candidate of snapshot.files) {
-    if (candidate.symbols.some((symbol) => symbol.id === nodeId))
-      return [candidate.id];
-  }
-  return [];
-}
-
-function selectionFiles(item, view) {
-  const snapshot = view.snapshot;
-  if (["group", "component", "package"].includes(item.kind))
-    return item.record.fileIds ?? [];
-  if (item.kind === "relationship") {
-    return [
-      ...new Set([
-        ...lookupNodeFiles(item.record.sourceId, snapshot, view.agentAnalysis),
-        ...lookupNodeFiles(item.record.targetId, snapshot, view.agentAnalysis),
-      ]),
-    ];
-  }
+function selectionFiles(item, view, idx) {
+  const filesFor = (id) => {
+    const endpoint = idx.getAny(id);
+    return endpoint ? memberIds(endpoint, view.snapshot) : [];
+  };
+  if (item.kind === "relationship")
+    return [...new Set([item.record.sourceId, item.record.targetId].flatMap(filesFor))];
+  if (item.kind === "edge")
+    return [item.record.sourceId, item.record.targetId].filter(Boolean);
   if (item.kind === "connection") {
-    const endpointIds = [item.record.source, item.record.target].flatMap((id) =>
-      lookupNodeFiles(id, snapshot, view.agentAnalysis),
-    );
-    const ids = (item.record.members ?? []).flatMap((memberId) => {
-      const edge = snapshot.edges.find(
-        (candidate) => candidate.id === memberId,
-      );
-      if (edge) return [edge.sourceId, edge.targetId].filter(Boolean);
-      const relationship = view.agentAnalysis?.relationships?.find(
-        (candidate) => candidate.id === memberId,
-      );
-      return relationship
-        ? [relationship.sourceId, relationship.targetId].flatMap((id) =>
-            lookupNodeFiles(id, snapshot, view.agentAnalysis),
-          )
-        : [];
-    });
-    return [...new Set([...endpointIds, ...ids])];
+    const endpoints = new Set([item.record.source, item.record.target]);
+    for (const id of item.record.members ?? []) {
+      const record = idx.getAny(id)?.record;
+      if (record) {
+        endpoints.add(record.sourceId);
+        endpoints.add(record.targetId);
+      }
+    }
+    return [...new Set([...endpoints].flatMap(filesFor))];
   }
-  return memberIds(item, snapshot);
+  return memberIds(item, view.snapshot);
 }
 
 function contractDetails(record, idx) {
@@ -178,12 +134,20 @@ function agentConnection(record, idx) {
   const members = (record.members ?? [])
     .map((id) => idx.get("relationship", id))
     .filter(Boolean);
-  return `<section class="agent-role ${record.stale ? "stale" : ""}">
-    <div class="row spread"><span class="fact-label agent"><span></span> Agent relationship aggregate</span><span>${badge(words(record.basis), basisTone(record.basis))}${record.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
-    <h3>${esc(record.operation || words(record.type))}</h3>
+  const { staleCount, currentCount, bases } = record;
+  const contracts = members.map(({ id, record: contract }) => {
+    const status = contract.stale ? badge("Needs refresh", "amber") : badge("Current", "teal");
+    return `<details class="contract-member"><summary><strong>${esc(contract.operation || words(contract.type))}</strong> ${badge(words(contract.type), "blue")}${badge(words(contract.basis), basisTone(contract.basis))}${status}</summary>
+      <p>${esc(contract.description)}</p>${contractDetails(contract, idx)}
+      ${button("Inspect relationship", "select", "arrow-right", "text-link", id, "relationship")}</details>`;
+  });
+  return `<section class="agent-role ${staleCount ? "stale" : ""}">
+    <div class="row spread"><span class="fact-label agent"><span></span> Agent relationship aggregate</span></div>
+    <h3>${esc(record.count)} ${esc(words(record.type))} relationships</h3>
     <div class="contract-route">${source ? itemLink(source) : `<code>${esc(record.source)}</code>`}${icon("arrow-right", 14)}${target ? itemLink(target) : `<code>${esc(record.target)}</code>`}</div>
-    ${row("Submitted contracts", record.count)}
-    ${members.length ? section("Underlying contracts", members.map((member) => itemLink(member, member.record.operation || member.record.description)).join("")) : ""}
+    ${row("Freshness", `${currentCount} current · ${staleCount} stale`)}
+    ${row("Evidence basis", bases.map(words).join(" · "))}
+    ${section("Underlying contracts", contracts.join(""))}
   </section>`;
 }
 
@@ -191,13 +155,27 @@ function structuralFacts(item, idx, view) {
   const snapshot = view.snapshot;
   const file = item.file;
   const record = item.record;
-  const ids = new Set(selectionFiles(item, view));
+  const ids = new Set(selectionFiles(item, view, idx));
   const incoming = snapshot.edges.filter((edge) => ids.has(edge.targetId));
   const outgoing = snapshot.edges.filter((edge) => ids.has(edge.sourceId));
   let html = "";
 
   if (item.kind === "repository") {
     html += `<p class="intro">${snapshot.components.length} structural components across ${snapshot.files.length} scanned files.</p>`;
+    if (snapshot.coverage) {
+      const c = snapshot.coverage;
+      html += section("Scan coverage",
+        row("Inventoried", c.inventoriedFiles) + row("Parsed JS / TS", c.parsedFiles) +
+        row("Outside parsing scope", c.excludedFiles) + row("Unsupported formats", c.unsupportedFiles) +
+        row("Skipped by limits / errors", `${c.skippedByLimit} / ${c.skippedByError}`) +
+        row("Resolved / unresolved internal references", `${c.resolvedInternal} / ${c.unresolvedInternal}`) +
+        row("Unresolved workspace imports", c.unresolvedWorkspace) +
+        row("Unresolved without compiler context", c.unresolvedConfig ?? 0) +
+        row("External references", c.externalReferences) +
+        row("Computed references", c.computedReferences) +
+        row("Resolution coverage", snapshot.dependencyResolutionComplete ? "Complete for scanned references" : "Incomplete") +
+        row("Parsing scope", (snapshot.scanSettings?.scope ?? ["**"]).join(", ")));
+    }
     html += section(
       "Snapshot",
       row("Fingerprint", revision(snapshot.revision)) +
@@ -244,7 +222,7 @@ function structuralFacts(item, idx, view) {
     );
   }
 
-  if (item.kind === "component" || item.kind === "package") {
+  if (["component", "package", "directory"].includes(item.kind)) {
     html += `<p class="intro">Structural module containing ${ids.size} ${ids.size === 1 ? "file" : "files"}.</p>`;
     html += button(
       "Explore files",
@@ -265,13 +243,23 @@ function structuralFacts(item, idx, view) {
         row("Imports from here", outgoing.length) +
         row("Imports into here", incoming.length),
     );
+    if (item.kind === "package" && record.publicExports?.length) {
+      const exports = record.publicExports.map((entry) => row(
+        entry.key, entry.targets.map(({ target, conditions }) =>
+          conditions.length ? `${target} (${conditions.join(" → ")})` : target).join(" · ") || "Unavailable"
+      ));
+      html += `<details><summary>${exports.length} declared public exports</summary>${exports.join("")}</details>`;
+    }
   }
 
   if (item.kind === "file") {
     html += `<div class="path-box"><code>${esc(file.path)}</code></div>`;
     html += section(
       "File structure",
-      row("Analysis", file.supported ? "Parsed source" : "Inventory only") +
+      row("Analysis", file.analysisStatus ? words(file.analysisStatus) : file.supported ? "Parsed source" : "Inventory only") +
+        (file.configContext?.path ? row("Compiler project", file.configContext.path) : "") +
+        (file.configContext?.status === "missing" ? row("Compiler context", "No project configuration found") :
+          file.configContext?.complete === false ? row("Compiler context", "Incomplete · see scanner notices") : "") +
         row("Declarations", file.symbols.length) +
         row("Exports", file.exports.length),
     );
@@ -309,6 +297,7 @@ function structuralFacts(item, idx, view) {
 
   if (item.kind === "symbol") {
     const documented = Boolean(record.documentation);
+    html += button("Explore declaration relationships", "drill", "focus", "button full", item.id, item.kind);
     html += documented
       ? `<p class="intro">${esc(record.documentation)}</p>${badge("Documented declaration", "teal")}`
       : badge("No documented responsibility", "slate");
@@ -351,8 +340,21 @@ function structuralFacts(item, idx, view) {
       "Extracted dependency",
       row("Kind", edgeLabel(record)) +
         row("Resolution", record.resolution) +
+        (record.resolutionKind ? row("Resolution method", words(record.resolutionKind)) : "") +
+        (record.reason ? row("Limitation", words(record.reason)) : "") +
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
+    const association = record.association;
+    if (association?.exportTarget || association?.kind === "rootDir-outDir") {
+      const inferred = association.kind === "rootDir-outDir";
+      html += section(inferred ? "Source inferred from declared build settings" : "Package declaration",
+        (association.publicSubpath ? row("Public export", association.publicSubpath) : "") +
+        row(association.exportTarget ? "Declared target" : "Referenced output", association.exportTarget ?? association.outputPath) +
+        (association.exportConditions?.length ? row("Conditions", association.exportConditions.join(" → ")) : "") +
+        (inferred ? row("Compiler project", association.configPath) +
+          row("Source / output roots", `${association.rootDir} → ${association.outDir}`) +
+          row("Associated source", association.sourcePath) : ""));
+    }
     html += section(
       "Imported interface",
       list(
@@ -443,7 +445,7 @@ function structuralFacts(item, idx, view) {
   return html;
 }
 
-function relevantAgentRecords(view, item, fileIds) {
+function relevantAgentRecords(view, item, fileIds, idx) {
   const analysis = view.agentAnalysis ?? {};
   const ids = new Set(fileIds);
   const role = (analysis.roles ?? []).find(
@@ -470,7 +472,10 @@ function relevantAgentRecords(view, item, fileIds) {
         return true;
       if (item.kind === "symbol") return false;
       const endpoints = [relationship.sourceId, relationship.targetId].flatMap(
-        (id) => lookupNodeFiles(id, view.snapshot, view.agentAnalysis),
+        (id) => {
+          const endpoint = idx.getAny(id);
+          return endpoint ? memberIds(endpoint, view.snapshot) : [];
+        },
       );
       return endpoints.some((id) => ids.has(id));
     },
@@ -526,11 +531,12 @@ function ruleContent(view, fileIds, idx) {
 
 /** Render extracted facts and source-backed coding-agent interpretation without requiring a provider key. */
 export function inspector(view, item, idx) {
-  const fileIds = selectionFiles(item, view);
+  const fileIds = selectionFiles(item, view, idx);
   const { role, groups, relationships } = relevantAgentRecords(
     view,
     item,
     fileIds,
+    idx,
   );
   const facts = structuralFacts(item, idx, view);
   const primaryAnalysis = role
@@ -561,7 +567,7 @@ export function inspector(view, item, idx) {
       ${primaryAnalysis || `<div class="agent-empty"><span>${icon("bot", 15)} ${item.kind === "connection" || item.kind === "edge" ? "No submitted connection contract" : "No current agent role"}</span><p>Ask your coding agent to investigate this selection and submit source-backed analysis.</p>${button("Prepare agent request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>`}
       <div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}
       ${groupContent ? section(item.kind === "symbol" ? "Semantic feature membership (via file)" : "Semantic feature membership", groupContent) : ""}
-      ${relationshipContent ? section("Investigated connections", relationshipContent, "related-contracts") : ""}
+      ${relationshipContent && item.kind !== "connection" ? section("Investigated connections", relationshipContent, "related-contracts") : ""}
       ${section(item.kind === "symbol" ? "Applicable rules (via containing file)" : "Applicable rules", ruleContent(view, fileIds, idx))}
     </div>
   </aside>`;

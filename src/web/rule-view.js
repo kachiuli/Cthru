@@ -327,13 +327,12 @@ function renderPreview(preview, view) {
   return `<div class="preview-content">
     <h3>Draft scope ${badge(preview.statusLabel ?? statusText(preview.status), statusTone(preview.status))}</h3>
     <p class="quiet">Applies means the file is a subject of this requirement. Excluded means an explicit exclusion won. Missing information is never shown as a pass.</p>
-    <dl class="kv"><div><dt>Applies</dt><dd>${fileCount(applied.length)}</dd></div><div><dt>Excluded</dt><dd>${fileCount(excluded.length)}</dd></div><div><dt>Newly included</dt><dd>${fileCount(preview.added?.length ?? 0)}</dd></div><div><dt>Removed from saved scope</dt><dd>${fileCount(preview.removed?.length ?? 0)}</dd></div></dl>
+    <dl class="kv"><div><dt>Applies</dt><dd>${fileCount(applied.length)}</dd></div><div><dt>Excluded</dt><dd>${fileCount(excluded.length)}</dd></div>${preview.comparedWithSaved ? `<div><dt>Newly included</dt><dd>${fileCount(preview.added.length)}</dd></div><div><dt>Removed from saved scope</dt><dd>${fileCount(preview.removed.length)}</dd></div>` : ""}</dl>
     <h4>Graph preview</h4><p class="quiet">Subjects, exceptions, changes, findings, unresolved results, and context targets use distinct graph states.</p><div class="rule-preview-graph" data-preview-revision="${esc(preview.evaluatedRevision ?? "")}"></div>
     <h4>Coverage by component</h4>${renderCoverage(view, preview)}
     <h4>Resolved subjects</h4>${renderScopeEntries(view, [...applied, ...excluded])}
     <h4>Components and paths</h4>${renderComponents(view, preview.components)}
-    <h4>Newly included</h4>${renderFileIds(view, preview.added, "green", "No files newly included.")}
-    <h4>Removed</h4>${renderFileIds(view, preview.removed, "red", "No files removed from the saved scope.")}
+    ${preview.comparedWithSaved ? `<h4>Newly included</h4>${renderFileIds(view, preview.added, "green", "No files newly included.")}<h4>Removed</h4>${renderFileIds(view, preview.removed, "red", "No files removed from the saved scope.")}` : '<p class="quiet">Save a first version to establish a baseline for scope changes.</p>'}
     <h4>Evaluation meaning</h4>${renderEvaluations(view, preview.evaluations)}
     <h4>Findings</h4>${renderFindings(view, preview.findings)}
     <h4>Dependency context</h4><p class="quiet">Shown for investigation only. These targets are not additional rule subjects.</p>${renderDependencyContext(view, preview.dependencyContext)}

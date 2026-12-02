@@ -1,10 +1,10 @@
-import { edgePath } from './map.ts';
+import { edgeLabelPoint, edgePath } from './map.ts';
 import { action, esc, icon, words } from './items.js';
 
 function fileIdsFor(item, snapshot) {
   if (!item) return [];
   if (item.kind === 'repository') return snapshot.files.map((file) => file.id);
-  if (['group', 'component', 'package'].includes(item.kind)) return item.record.fileIds ?? [];
+  if (['group', 'component', 'package', 'directory'].includes(item.kind)) return item.record.fileIds ?? [];
   if (item.kind === 'file') return [item.id];
   return item.file ? [item.file.id] : [];
 }
@@ -20,6 +20,7 @@ function containerNode(item, extra = {}) {
     color: item.color,
     item,
     fileIds: item.record?.fileIds ?? (item.file ? [item.file.id] : []),
+    displayPriority: item.displayPriority ?? item.record?.displayPriority ?? 0,
     ...extra,
   };
 }
@@ -31,41 +32,37 @@ function visibleLevel(snapshot, analysis, idx, focus, mode) {
     const valid = group.fileIds.filter((id) => knownFiles.has(id));
     const missing = group.fileIds.length - valid.length;
     const item = idx.get('group', group.id);
-    return containerNode(
-      missing ? { ...item, subtitle: `${item.subtitle} · ${missing} missing` } : item,
-      { fileIds: valid, missingCount: missing, ...extra }
-    );
+    return containerNode(missing ? { ...item, subtitle: `${item.subtitle} · ${missing} missing` } : item, {
+      fileIds: valid,
+      missingCount: missing,
+      displayPriority: 120,
+      ...extra,
+    });
   };
+  const physicalNodes = (parent, allowed = null) =>
+    idx
+      .physicalChildren(parent)
+      .map((item) => {
+        const allMembers = fileIdsFor(item, snapshot).filter((id) => knownFiles.has(id));
+        const members = allowed ? allMembers.filter((id) => allowed.has(id)) : allMembers;
+        if (!members.length) return null;
+        return containerNode(item, {
+          fileIds: members,
+          partial: members.length < allMembers.length,
+        });
+      })
+      .filter(Boolean);
   const nodes = [];
   if (focus.kind === 'repository') {
     if (mode === 'semantic' && groups.size) {
       const top = [...groups.values()].filter((group) => group.parentId === 'repository');
       const claimed = new Set(top.flatMap((group) => group.fileIds));
       nodes.push(...top.map((group) => groupNode(group)));
-      for (const component of snapshot.components) {
-        const remaining = component.fileIds.filter((id) => !claimed.has(id));
-        if (!remaining.length) continue;
-        nodes.push(
-          containerNode(idx.get('component', component.id), {
-            fileIds: remaining,
-            partial: remaining.length < component.fileIds.length,
-          })
-        );
-      }
+      const remaining = new Set(snapshot.files.map((file) => file.id).filter((id) => !claimed.has(id)));
+      nodes.push(...physicalNodes(focus, remaining));
       return nodes;
     }
-    const packages = snapshot.packages.filter((pkg) => pkg.path !== '.');
-    const covered = new Set(packages.flatMap((pkg) => pkg.fileIds));
-    if (packages.length > 1) {
-      nodes.push(...packages.map((pkg) => containerNode(idx.get('package', pkg.id))));
-      for (const component of snapshot.components) {
-        const remaining = component.fileIds.filter((id) => !covered.has(id));
-        if (remaining.length)
-          nodes.push(containerNode(idx.get('component', component.id), { fileIds: remaining }));
-      }
-    } else {
-      nodes.push(...snapshot.components.map((component) => containerNode(idx.get('component', component.id))));
-    }
+    nodes.push(...physicalNodes(focus));
     return nodes;
   }
 
@@ -81,7 +78,8 @@ function visibleLevel(snapshot, analysis, idx, focus, mode) {
     return nodes;
   }
 
-  if (focus.kind === 'component' || focus.kind === 'package') {
+  if (['component', 'package', 'directory'].includes(focus.kind)) {
+    const physicalParent = focus.kind === 'component' ? idx.physicalForPath(focus.record.path) : focus;
     const ids = new Set(focus.record.fileIds);
     if (mode === 'semantic') {
       const relevant = [...groups.values()].filter((group) => group.fileIds.some((id) => ids.has(id)));
@@ -97,11 +95,12 @@ function visibleLevel(snapshot, analysis, idx, focus, mode) {
           })
         );
       }
-      nodes.push(
-        ...[...ids].filter((id) => !claimed.has(id)).map((id) => containerNode(idx.get('file', id)))
-      );
+      const remaining = new Set([...ids].filter((id) => !claimed.has(id)));
+      if (physicalParent) nodes.push(...physicalNodes(physicalParent, remaining));
+      else nodes.push(...[...remaining].map((id) => containerNode(idx.get('file', id))).filter(Boolean));
     } else {
-      nodes.push(...[...ids].map((id) => containerNode(idx.get('file', id))));
+      if (physicalParent) nodes.push(...physicalNodes(physicalParent, ids));
+      else nodes.push(...[...ids].map((id) => containerNode(idx.get('file', id))).filter(Boolean));
     }
     return nodes;
   }
@@ -148,8 +147,12 @@ function makeOverlay(evaluation) {
 function applyOverlay(node, overlay) {
   if (!overlay) return;
   const totals = {};
-  for (const fileId of node.fileIds ?? [])
-    for (const state of overlay.get(fileId) ?? []) totals[state] = (totals[state] ?? 0) + 1;
+  const scopeFileIds = [];
+  for (const fileId of node.fileIds ?? []) {
+    const states = overlay.get(fileId) ?? [];
+    for (const state of states) totals[state] = (totals[state] ?? 0) + 1;
+    if ([...states].some((state) => state !== 'context')) scopeFileIds.push(fileId);
+  }
   const priority = [
     'violation',
     'unresolved',
@@ -164,13 +167,14 @@ function applyOverlay(node, overlay) {
     counts: totals,
     state: priority.find((state) => totals[state]),
     coverage: totals.included ? `${totals.included}/${node.fileIds.length}` : '',
+    scopeFileIds,
   };
 }
 
 function endpointFile(endpoint, idx) {
   const item = idx.getAny(endpoint);
   if (!item) return null;
-  return item.kind === 'file' ? item.id : item.file?.id ?? null;
+  return item.kind === 'file' ? item.id : (item.file?.id ?? null);
 }
 
 function externalNode(edge, idx) {
@@ -205,17 +209,68 @@ function aggregateEdges(records) {
     if (!record.source || !record.target || record.source === record.target) continue;
     const key = [record.source, record.target, record.type, record.origin].join('|');
     const value = groups.get(key) ?? {
-      ...record,
+      source: record.source,
+      target: record.target,
+      type: record.type,
+      origin: record.origin,
       id: `connection:${encodeURIComponent(key)}`,
       members: [],
       count: 0,
+      operationVariants: new Set(),
+      basisVariants: new Set(),
+      staleCount: 0,
+      currentCount: 0,
+      unlabelledOperationCount: 0,
     };
+    const count = record.count ?? 1;
     value.members.push(...(record.members ?? []));
-    value.count += record.count ?? 1;
-    if (!value.operation && record.operation) value.operation = record.operation;
+    value.count += count;
+    value.operationVariants.add(record.operation || null);
+    value.basisVariants.add(record.basis || null);
+    value.staleCount += record.stale ? count : 0;
+    value.currentCount += record.stale ? 0 : count;
+    value.unlabelledOperationCount += record.operation ? 0 : count;
     groups.set(key, value);
   }
-  return [...groups.values()];
+  return [...groups.values()].map((value) => {
+    const operations = [...value.operationVariants].filter(Boolean);
+    const bases = [...value.basisVariants].filter(Boolean);
+    const mixedOperation = value.operationVariants.size > 1;
+    const mixedBasis = value.basisVariants.size > 1;
+    const mixedStale = value.staleCount > 0 && value.currentCount > 0;
+    return {
+      source: value.source,
+      target: value.target,
+      type: value.type,
+      origin: value.origin,
+      id: value.id,
+      members: value.members,
+      count: value.count,
+      operations,
+      bases,
+      staleCount: value.staleCount,
+      currentCount: value.currentCount,
+      unlabelledOperationCount: value.unlabelledOperationCount,
+      mixedOperation,
+      mixedBasis,
+      mixedStale,
+      operation: !mixedOperation && operations.length === 1 ? operations[0] : undefined,
+      basis: !mixedBasis && bases.length === 1 ? bases[0] : undefined,
+      stale: value.staleCount > 0,
+    };
+  });
+}
+
+function omittedNode(node, degree = 0) {
+  return {
+    id: node.id,
+    kind: node.kind,
+    title: node.title,
+    fileIds: [...(node.fileIds ?? [])],
+    scopeFileIds: [...(node.overlay?.scopeFileIds ?? [])],
+    overlay: node.overlay ?? null,
+    degree,
+  };
 }
 
 export function projectGraph({
@@ -227,6 +282,7 @@ export function projectGraph({
   includeExternal = false,
   neighborhoodId = '',
   overlay: evaluation = null,
+  scopeOnly = false,
   maxNodes = 34,
 }) {
   const base = visibleLevel(snapshot, analysis, idx, focus, mode).filter(Boolean);
@@ -292,6 +348,10 @@ export function projectGraph({
   }
   function endpointContext(id) {
     const item = idx.getAny(id);
+    if (focus.kind === 'symbol' && ['file', 'symbol'].includes(item?.kind)) {
+      if (!nodes.has(id)) nodes.set(id, containerNode(item, { contextOnly: true }));
+      return id;
+    }
     if (item?.record.fileIds) {
       if (!nodes.has(id)) nodes.set(id, containerNode(item, { contextOnly: true }));
       return id;
@@ -322,45 +382,117 @@ export function projectGraph({
   const hiddenInternal = records
     .filter((record) => record.source && record.source === record.target)
     .reduce((sum, record) => sum + (record.count ?? 1), 0);
-  if (neighborhoodId) {
-    const keep = new Set([neighborhoodId]);
-    for (const edge of edges)
-      if (edge.source === neighborhoodId || edge.target === neighborhoodId) {
-        keep.add(edge.source);
-        keep.add(edge.target);
-      }
+  const overlay = makeOverlay(evaluation);
+  for (const node of nodes.values()) applyOverlay(node, overlay);
+
+  let scopeFilteredNodes = [];
+  let scopeFilteredEdges = [];
+  if (scopeOnly) {
+    const keep = new Set(
+      [...nodes.values()]
+        .filter((node) => Object.keys(node.overlay?.counts ?? {}).length)
+        .map((node) => node.id)
+    );
+    scopeFilteredNodes = [...nodes.values()]
+      .filter((node) => !keep.has(node.id))
+      .map((node) => omittedNode(node));
     for (const id of [...nodes.keys()]) if (!keep.has(id)) nodes.delete(id);
-    edges = edges.filter((edge) => nodes.has(edge.source) && nodes.has(edge.target));
+    scopeFilteredEdges = edges.filter((edge) => !keep.has(edge.source) || !keep.has(edge.target));
+    edges = edges.filter((edge) => keep.has(edge.source) && keep.has(edge.target));
   }
+
+  let neighborhood = null;
+  let filteredNodes = [];
+  let filteredEdges = [];
+  if (neighborhoodId) {
+    const selectedEdges = edges.filter(
+      (edge) => edge.id === neighborhoodId || edge.members.includes(neighborhoodId)
+    );
+    let kind = 'edge';
+    let seedIds = [...new Set(selectedEdges.flatMap((edge) => [edge.source, edge.target]))];
+    if (!seedIds.length) {
+      kind = 'node';
+      let resolvedId = nodes.has(neighborhoodId) ? neighborhoodId : null;
+      const item = idx.getAny(neighborhoodId);
+      if (!resolvedId && item && !['edge', 'relationship'].includes(item.kind)) {
+        const memberFiles = item.record?.fileIds ?? [endpointFile(item.id, idx)].filter(Boolean);
+        const owners = new Set(memberFiles.map((fileId) => fileToNode.get(fileId)).filter(Boolean));
+        if (owners.size === 1 && nodes.has([...owners][0])) resolvedId = [...owners][0];
+      }
+      seedIds = resolvedId ? [resolvedId] : [];
+    }
+    neighborhood = {
+      requestedId: neighborhoodId,
+      kind,
+      seedIds,
+      visibleNodeIds: [],
+      unresolved: seedIds.length === 0,
+    };
+    if (seedIds.length) {
+      const keep = new Set(seedIds);
+      for (const edge of edges)
+        if (seedIds.includes(edge.source) || seedIds.includes(edge.target)) {
+          keep.add(edge.source);
+          keep.add(edge.target);
+        }
+      neighborhood.visibleNodeIds = [...keep];
+      filteredNodes = [...nodes.values()]
+        .filter((node) => !keep.has(node.id))
+        .map((node) => omittedNode(node));
+      for (const id of [...nodes.keys()]) if (!keep.has(id)) nodes.delete(id);
+      filteredEdges = edges.filter((edge) => !nodes.has(edge.source) || !nodes.has(edge.target));
+      edges = edges.filter((edge) => nodes.has(edge.source) && nodes.has(edge.target));
+    }
+  }
+  const filteredScopeNodes = filteredNodes.filter((node) => node.scopeFileIds.length);
+  const filteredScopeFileIds = [...new Set(filteredScopeNodes.flatMap((node) => node.scopeFileIds))];
 
   const degree = new Map();
   for (const edge of edges) {
     degree.set(edge.source, (degree.get(edge.source) ?? 0) + edge.count);
     degree.set(edge.target, (degree.get(edge.target) ?? 0) + edge.count);
   }
-  let hiddenNodes = 0;
+  let omittedNodes = [];
+  let omittedEdges = [];
   if (nodes.size > maxNodes) {
-    const required = new Set([focus.id, neighborhoodId].filter(Boolean));
+    const required = new Set([focus.id, ...(neighborhood?.seedIds ?? [])].filter(Boolean));
+    const statePriority = [
+      'violation',
+      'unresolved',
+      'new',
+      'removed',
+      'included',
+      'excluded',
+      'unevaluated',
+      'context',
+    ];
+    const overlayRank = (node) => {
+      if (!node.overlay?.scopeFileIds.length) return statePriority.length;
+      const rank = statePriority.indexOf(node.overlay?.state);
+      return rank === -1 ? statePriority.length : rank;
+    };
     const ordered = [...nodes.values()].sort(
       (a, b) =>
         Number(required.has(b.id)) - Number(required.has(a.id)) ||
+        Number(Boolean(b.overlay?.scopeFileIds.length)) - Number(Boolean(a.overlay?.scopeFileIds.length)) ||
+        overlayRank(a) - overlayRank(b) ||
+        Number(Boolean(a.contextOnly)) - Number(Boolean(b.contextOnly)) ||
+        (b.displayPriority ?? 0) - (a.displayPriority ?? 0) ||
         (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) ||
         a.title.localeCompare(b.title)
     );
     const kept = new Set(ordered.slice(0, maxNodes).map((node) => node.id));
-    hiddenNodes = nodes.size - kept.size;
+    omittedNodes = ordered.slice(maxNodes).map((node) => omittedNode(node, degree.get(node.id) ?? 0));
     for (const id of [...nodes.keys()]) if (!kept.has(id)) nodes.delete(id);
+    omittedEdges = edges.filter((edge) => !kept.has(edge.source) || !kept.has(edge.target));
     edges = edges.filter((edge) => kept.has(edge.source) && kept.has(edge.target));
   }
-
-  const overlay = makeOverlay(evaluation);
-  for (const node of nodes.values()) applyOverlay(node, overlay);
+  const omittedScopeNodes = omittedNodes.filter((node) => node.scopeFileIds.length);
+  const omittedScopeFileIds = [...new Set(omittedScopeNodes.flatMap((node) => node.scopeFileIds))];
   const itemMap = new Map([...nodes.values()].map((node) => [node.id, node.item]));
   for (const edge of edges) {
     const relationship =
-      edge.origin === 'agent' && edge.members.length === 1
-        ? idx.get('relationship', edge.members[0])
-        : null;
+      edge.origin === 'agent' && edge.members.length === 1 ? idx.get('relationship', edge.members[0]) : null;
     itemMap.set(
       edge.id,
       relationship ?? {
@@ -378,9 +510,23 @@ export function projectGraph({
     nodes: [...nodes.values()],
     edges,
     items: itemMap,
-    hiddenNodes,
+    hiddenNodes: omittedNodes.length,
+    hiddenEdges: omittedEdges.length,
     hiddenExternal,
     hiddenInternal,
+    omittedNodes,
+    omittedEdges,
+    omittedScopeNodes,
+    omittedScopeFileIds,
+    filteredNodes,
+    filteredEdges,
+    filteredScopeNodes,
+    filteredScopeFileIds,
+    scopeFilteredNodes,
+    scopeFilteredEdges,
+    neighborhood,
+    scopeOnly,
+    maxNodes,
   };
 }
 
@@ -462,29 +608,225 @@ export function layoutDirectedGraph(model) {
   const cardWidth = 180;
   const cardHeight = 86;
   const colGap = 80;
+  const laneGap = 26;
   const rowGap = 30;
   const margin = 38;
-  const maxRows = Math.max(1, ...[...layers.values()].map((list) => list.length));
-  const positions = new Map();
-  for (const [layer, list] of [...layers].sort((a, b) => a[0] - b[0])) {
+  const maxRowsPerLane = 8;
+  const orderedLayers = [...layers].sort((a, b) => a[0] - b[0]);
+  const metrics = new Map();
+  let maxRows = 1;
+  for (const [layer, list] of orderedLayers) {
     list.sort((a, b) => a.title.localeCompare(b.title));
-    const offset = ((maxRows - list.length) * (cardHeight + rowGap)) / 2;
-    list.forEach((node, i) =>
+    const laneCount = Math.max(1, Math.ceil(list.length / maxRowsPerLane));
+    const rows = Math.max(1, Math.min(maxRowsPerLane, list.length));
+    maxRows = Math.max(maxRows, rows);
+    metrics.set(layer, {
+      laneCount,
+      width: laneCount * cardWidth + (laneCount - 1) * laneGap,
+    });
+  }
+  const positions = new Map();
+  let cursorX = margin;
+  for (const [layer, list] of orderedLayers) {
+    const metric = metrics.get(layer);
+    list.forEach((node, i) => {
+      const lane = Math.floor(i / maxRowsPerLane);
+      const row = i % maxRowsPerLane;
+      const laneLength = Math.min(maxRowsPerLane, list.length - lane * maxRowsPerLane);
+      const offset = ((maxRows - laneLength) * (cardHeight + rowGap)) / 2;
       positions.set(node.id, {
-        x: margin + layer * (cardWidth + colGap),
-        y: margin + offset + i * (cardHeight + rowGap),
+        x: cursorX + lane * (cardWidth + laneGap),
+        y: margin + offset + row * (cardHeight + rowGap),
         width: cardWidth,
         height: cardHeight,
-      })
-    );
+      });
+    });
+    cursorX += metric.width + colGap;
   }
-  const maxRank = Math.max(0, ...rank);
   return {
     positions,
-    width: Math.max(620, margin * 2 + (maxRank + 1) * cardWidth + maxRank * colGap + 70),
+    width: Math.max(620, cursorX - colGap + margin),
     height: Math.max(360, margin * 2 + maxRows * cardHeight + (maxRows - 1) * rowGap),
     cardWidth,
     cardHeight,
+  };
+}
+
+export function fitGraphTransform(layout, viewport, { padding = 32, maxScale = 1.15 } = {}) {
+  const width = Math.max(1, Number(viewport?.width) || 1);
+  const height = Math.max(1, Number(viewport?.height) || 1);
+  const availableWidth = Math.max(1, width - padding);
+  const availableHeight = Math.max(1, height - padding);
+  const bounds = layout.bounds ?? {
+    minX: 0,
+    minY: 0,
+    maxX: layout.width,
+    maxY: layout.height,
+    width: layout.width,
+    height: layout.height,
+  };
+  const scale = Math.max(
+    0.001,
+    Math.min(maxScale, availableWidth / bounds.width, availableHeight / bounds.height)
+  );
+  return {
+    x: (width - bounds.width * scale) / 2 - bounds.minX * scale,
+    y: (height - bounds.height * scale) / 2 - bounds.minY * scale,
+    scale,
+    fitted: true,
+  };
+}
+
+function parallelLanes(edges) {
+  const groups = new Map();
+  for (const edge of edges) {
+    const key = `${edge.source}\u0000${edge.target}`;
+    const list = groups.get(key) ?? [];
+    list.push(edge);
+    groups.set(key, list);
+  }
+  const lanes = new Map();
+  for (const list of groups.values()) {
+    list.sort(
+      (a, b) =>
+        String(a.origin).localeCompare(String(b.origin)) ||
+        String(a.operation ?? a.type).localeCompare(String(b.operation ?? b.type)) ||
+        String(a.id).localeCompare(String(b.id))
+    );
+    list.forEach((edge, index) =>
+      lanes.set(edge.id, {
+        count: list.length,
+        index,
+        slot: index - (list.length - 1) / 2,
+      })
+    );
+  }
+  return lanes;
+}
+
+function edgeDisplayLabel(edge) {
+  const type = words(edge.type);
+  const qualifiers = [edge.mixedBasis ? 'mixed basis' : '', edge.mixedStale ? 'mixed freshness' : ''].filter(
+    Boolean
+  );
+  let label;
+  if (edge.origin === 'agent') {
+    if (edge.mixedOperation) label = `${edge.operations?.length ?? edge.count} operations · ${type}`;
+    else if (edge.operation) label = `${edge.operation} · ${type}`;
+    else label = edge.count > 1 ? `${edge.count} ${type} relationships` : type;
+  } else {
+    label = edge.count > 1 ? `${edge.count} ${type.toLocaleLowerCase()} references` : type;
+  }
+  return qualifiers.length ? `${label} · ${qualifiers.join(' · ')}` : label;
+}
+
+function edgeAccessibleLabel(edge, model, displayLabel) {
+  const source = model.items.get(edge.source)?.title ?? edge.source;
+  const target = model.items.get(edge.target)?.title ?? edge.target;
+  const origin = edge.origin === 'agent' ? 'Agent relationship' : 'Extracted dependency';
+  const details = [
+    `${origin}: ${source} to ${target}`,
+    displayLabel,
+    edge.mixedBasis ? `Mixed basis: ${(edge.bases ?? []).join(', ')}` : '',
+    edge.mixedStale
+      ? `${edge.staleCount ?? 0} stale and ${edge.currentCount ?? 0} current records`
+      : edge.stale
+        ? 'Needs refresh'
+        : '',
+  ].filter(Boolean);
+  return details.join('. ');
+}
+
+/** Build deterministic SVG routes separately from DOM mounting so renderer behavior is testable. */
+export function edgeRenderRecords(model, layout) {
+  const lanes = parallelLanes(model.edges);
+  return model.edges.flatMap((edge) => {
+    const source = layout.positions.get(edge.source);
+    const target = layout.positions.get(edge.target);
+    if (!source || !target) return [];
+    const lane = lanes.get(edge.id) ?? { count: 1, index: 0, slot: 0 };
+    const parallelOffset = lane.slot * 24;
+    let start = { x: source.x + source.width, y: source.y + source.height / 2 };
+    let end = { x: target.x, y: target.y + target.height / 2 };
+    let labelPoint;
+    let textAnchor = 'middle';
+    let path;
+    let routePoints;
+    if (source.x === target.x) {
+      const gutter = source.x + source.width + 34 + lane.index * 14;
+      path = `M${start.x},${start.y} C${gutter},${start.y} ${gutter},${end.y} ${start.x},${end.y}`;
+      labelPoint = { x: gutter + 4, y: (start.y + end.y) / 2 - 4 };
+      textAnchor = 'start';
+      routePoints = [start, end, { x: gutter, y: start.y }, { x: gutter, y: end.y }];
+    } else if (target.x < source.x) {
+      start = { x: source.x + source.width / 2, y: source.y };
+      end = { x: target.x + target.width / 2, y: target.y };
+      const gutter = Math.min(source.y, target.y) - 24 - lane.index * 14;
+      path = `M${start.x},${start.y} C${start.x},${gutter} ${end.x},${gutter} ${end.x},${end.y}`;
+      labelPoint = { x: (start.x + end.x) / 2, y: gutter - 5 };
+      routePoints = [start, end, { x: start.x, y: gutter }, { x: end.x, y: gutter }];
+    } else {
+      path = edgePath(start, end, { offset: parallelOffset });
+      labelPoint = edgeLabelPoint(start, end, parallelOffset);
+      const middle = (start.x + end.x) / 2;
+      routePoints = [
+        start,
+        end,
+        { x: middle, y: start.y + parallelOffset },
+        { x: middle, y: end.y + parallelOffset },
+      ];
+    }
+    const label = edgeDisplayLabel(edge);
+    const labelWidth = Math.max(24, label.length * 5.4);
+    const labelMinX = textAnchor === 'start' ? labelPoint.x : labelPoint.x - labelWidth / 2;
+    const labelMaxX = textAnchor === 'start' ? labelPoint.x + labelWidth : labelPoint.x + labelWidth / 2;
+    const xs = routePoints.map((point) => point.x);
+    const ys = routePoints.map((point) => point.y);
+    const bounds = {
+      minX: Math.min(...xs, labelMinX),
+      minY: Math.min(...ys, labelPoint.y - 18),
+      maxX: Math.max(...xs, labelMaxX),
+      maxY: Math.max(...ys, labelPoint.y + 6),
+    };
+    return [
+      {
+        edge,
+        path,
+        label,
+        ariaLabel: edgeAccessibleLabel(edge, model, label),
+        labelX: labelPoint.x,
+        labelY: labelPoint.y - 7,
+        textAnchor,
+        parallelCount: lane.count,
+        parallelSlot: lane.slot,
+        bounds,
+      },
+    ];
+  });
+}
+
+export function graphRenderBounds(layout, edgeRecords, padding = 10) {
+  const minX = Math.min(0, ...edgeRecords.map((record) => record.bounds.minX)) - padding;
+  const minY = Math.min(0, ...edgeRecords.map((record) => record.bounds.minY)) - padding;
+  const maxX = Math.max(layout.width, ...edgeRecords.map((record) => record.bounds.maxX)) + padding;
+  const maxY = Math.max(layout.height, ...edgeRecords.map((record) => record.bounds.maxY)) + padding;
+  return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+}
+
+export function graphTextSummary(model) {
+  return {
+    nodes: model.nodes.map((node) => ({
+      id: node.id,
+      title: node.item?.role?.title || node.title,
+      subtitle: node.contextOnly ? `${node.subtitle} · dependency context` : node.subtitle,
+    })),
+    connections: model.edges.map((edge) => ({
+      id: edge.id,
+      source: model.items.get(edge.source)?.title ?? edge.source,
+      target: model.items.get(edge.target)?.title ?? edge.target,
+      label: edgeDisplayLabel(edge),
+      origin: edge.origin,
+    })),
   };
 }
 
@@ -502,56 +844,42 @@ function nodeClass(node, selectedId) {
     .join(' ');
 }
 
-export function mountArchitectureGraph(
-  host,
-  model,
-  { selectedId = '', transform = null, onTransform = () => {}, interactive = true } = {}
-) {
+export function mountArchitectureGraph(host, model, options = {}) {
+  const {
+    selectedId = '',
+    transform = null,
+    onTransform = () => {},
+    interactive = true,
+    navigable = interactive,
+    showTextSummary = !interactive,
+  } = options;
   const layout = layoutDirectedGraph(model);
-  const edges = model.edges
-    .map((edge, edgeIndex) => {
-      const source = layout.positions.get(edge.source);
-      const target = layout.positions.get(edge.target);
-      if (!source || !target) return '';
-      let start = { x: source.x + source.width, y: source.y + source.height / 2 };
-      let end = { x: target.x, y: target.y + target.height / 2 };
+  const edgeRecords = edgeRenderRecords(model, layout);
+  const renderLayout = {
+    ...layout,
+    bounds: graphRenderBounds(layout, edgeRecords),
+  };
+  const edges = edgeRecords
+    .map(({ edge, path, label, ariaLabel, labelX, labelY, textAnchor, parallelCount }) => {
       const classes = [
         'arch-edge',
         `edge-${edge.origin}`,
         edge.id === selectedId || edge.members?.includes(selectedId) ? 'selected' : '',
         edge.stale ? 'stale' : '',
+        edge.mixedSemantics || edge.mixedOperation || edge.mixedBasis || edge.mixedStale ? 'mixed' : '',
+        parallelCount > 1 ? 'parallel' : '',
         edge.type.replaceAll(' ', '-'),
       ]
         .filter(Boolean)
         .join(' ');
-      const label = edge.operation || (edge.count > 1 ? `${edge.count} ${edge.type}s` : edge.type);
-      let mx = (start.x + end.x) / 2;
-      let my = (start.y + end.y) / 2;
-      let textAnchor = 'middle';
-      let path;
-      if (source.x === target.x) {
-        const gutter = source.x + source.width + 34 + (edgeIndex % 3) * 11;
-        path = `M${start.x},${start.y} C${gutter},${start.y} ${gutter},${end.y} ${start.x},${end.y}`;
-        mx = gutter + 4;
-        my = (start.y + end.y) / 2 - 4;
-        textAnchor = 'start';
-      } else if (target.x < source.x) {
-        start = { x: source.x + source.width / 2, y: source.y };
-        end = { x: target.x + target.width / 2, y: target.y };
-        const gutter = Math.max(15, Math.min(source.y, target.y) - 24 - (edgeIndex % 3) * 10);
-        path = `M${start.x},${start.y} C${start.x},${gutter} ${end.x},${gutter} ${end.x},${end.y}`;
-        mx = (start.x + end.x) / 2;
-        my = gutter - 5;
-      } else {
-        path = edgePath(start, end);
-      }
-      return `<g class="${classes}"><path class="edge-line" d="${path}" marker-end="url(#arrow-${edge.origin})"></path>${interactive ? `<path class="edge-hit" d="${path}" ${action('select-graph', edge.id, 'connection')}><title>${esc(label)}</title></path>` : ''}<text x="${mx}" y="${my - 7}" style="text-anchor:${textAnchor}">${esc(label)}</text></g>`;
+      return `<g class="${classes}" role="img" aria-label="${esc(ariaLabel)}"><title>${esc(ariaLabel)}</title><path class="edge-line" d="${path}" marker-end="url(#arrow-${edge.origin})"></path>${interactive ? `<path class="edge-hit" d="${path}" ${action('select-graph', edge.id, 'connection')}></path>` : ''}<text x="${labelX}" y="${labelY}" style="text-anchor:${textAnchor}">${esc(label)}</text></g>`;
     })
     .join('');
   const nodes = model.nodes
     .map((node) => {
       const pos = layout.positions.get(node.id);
-      const expand = interactive && ['group', 'component', 'package', 'file'].includes(node.kind);
+      const expand =
+        interactive && ['group', 'component', 'package', 'directory', 'file', 'symbol'].includes(node.kind);
       const role = node.item?.role;
       const coverage = node.overlay?.coverage
         ? `<span class="coverage">${esc(node.overlay.coverage)} governed</span>`
@@ -581,42 +909,87 @@ export function mountArchitectureGraph(
       return `<article class="${nodeClass(node, selectedId)}" style="left:${pos.x}px;top:${pos.y}px;width:${pos.width}px;height:${pos.height}px" data-node-id="${esc(node.id)}"${breakdown ? ` title="${esc(breakdown)}"` : ''}><button class="node-select" aria-label="${esc(aria)}" title="${esc(role?.title || node.title)}" ${interactive ? action('select-graph', node.id, node.kind) : 'disabled'}><span class="tile ${node.color}">${icon(node.icon, 18)}</span><span class="node-copy"><strong>${esc(role?.title || node.title)}</strong><small>${esc(node.contextOnly ? `${node.subtitle} · dependency context` : node.subtitle)}</small></span></button>${markers ? `<span class="rule-markers" aria-hidden="true">${markers}</span>` : ''}${coverage}${expand ? `<button class="node-expand" aria-label="Expand ${esc(node.title)}" title="Expand" ${action('drill-graph', node.id, node.kind)}>${icon('maximize-2', 13)}</button>` : ''}</article>`;
     })
     .join('');
-  host.innerHTML = `<div class="graph-viewport ${interactive ? '' : 'preview'}"><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div></div>`;
+  const summary = graphTextSummary(model);
+  const omittedScopeCount = Array.isArray(model.omittedScopeNodes)
+    ? model.omittedScopeNodes.length
+    : Number(model.omittedScopeNodes) || 0;
+  const omittedNodeCount = Array.isArray(model.omittedNodes)
+    ? model.omittedNodes.length
+    : Number(model.omittedNodes) || 0;
+  const omitted = [
+    omittedScopeCount ? `${omittedScopeCount} scoped areas omitted` : '',
+    omittedNodeCount ? `${omittedNodeCount} total areas omitted` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const localTools =
+    navigable && !interactive
+      ? `<div class="graph-local-tools"><span>${esc(omitted || 'Drag to pan · scroll to zoom')}</span><button type="button" data-graph-control="zoom-out" aria-label="Zoom out">${icon('minus', 14)}</button><button type="button" data-graph-control="fit">Fit</button><button type="button" data-graph-control="zoom-in" aria-label="Zoom in">${icon('plus', 14)}</button><button type="button" data-graph-control="expand" aria-label="Expand graph preview">${icon('maximize-2', 14)}<span>Expand</span></button></div>`
+      : '';
+  const textSummary = showTextSummary
+    ? `<details class="graph-text-summary"><summary>Text view · ${summary.nodes.length} nodes · ${summary.connections.length} connections</summary><div>${omitted ? `<p>${esc(omitted)}</p>` : ''}<h5>Nodes</h5><ul>${summary.nodes.map((node) => `<li>${esc(node.title)}${node.subtitle ? ` · ${esc(node.subtitle)}` : ''}</li>`).join('') || '<li>None</li>'}</ul><h5>Directed connections</h5><ul>${summary.connections.map((connection) => `<li>${esc(connection.source)} → ${esc(connection.target)} · ${esc(connection.label)}</li>`).join('') || '<li>None</li>'}</ul></div></details>`
+    : '';
+  host.innerHTML = `${localTools}<div class="graph-viewport ${interactive ? '' : 'preview'} ${navigable ? 'navigable' : ''}" ${navigable ? 'tabindex="0"' : ''} aria-label="Directed architecture graph. ${summary.nodes.length} nodes and ${summary.connections.length} connections."><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" role="img" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div>${textSummary}</div>`;
   const viewport = host.querySelector('.graph-viewport');
   const stage = host.querySelector('.graph-stage');
-  const state = transform ?? { x: 0, y: 0, scale: 1 };
+  const state = {
+    x: Number(transform?.x) || 0,
+    y: Number(transform?.y) || 0,
+    scale: Number(transform?.scale) || 1,
+    fitted: transform?.fitted === true,
+  };
   const apply = () => {
     stage.style.transform = `translate(${state.x}px,${state.y}px) scale(${state.scale})`;
     onTransform({ ...state });
   };
-  const fit = () => {
+  const viewportBox = () => {
     const box = viewport.getBoundingClientRect();
-    state.scale = Math.min(
-      1.15,
-      Math.max(0.38, Math.min((box.width - 32) / layout.width, (box.height - 32) / layout.height))
-    );
-    state.x = (box.width - layout.width * state.scale) / 2;
-    state.y = (box.height - layout.height * state.scale) / 2;
+    return {
+      width: box.width || viewport.clientWidth || renderLayout.width,
+      height: box.height || viewport.clientHeight || renderLayout.height,
+      left: box.left || 0,
+      top: box.top || 0,
+    };
+  };
+  const fit = () => {
+    Object.assign(state, fitGraphTransform(renderLayout, viewportBox()));
     apply();
   };
-  const zoom = (delta) => {
-    state.scale = Math.max(0.32, Math.min(2.2, state.scale * delta));
+  const zoom = (delta, origin = null) => {
+    const box = viewportBox();
+    const point = origin ?? { x: box.width / 2, y: box.height / 2 };
+    const nextScale = Math.max(0.001, Math.min(2.5, state.scale * delta));
+    const ratio = nextScale / state.scale;
+    state.x = point.x - (point.x - state.x) * ratio;
+    state.y = point.y - (point.y - state.y) * ratio;
+    state.scale = nextScale;
+    state.fitted = false;
     apply();
   };
-  if (!transform) fit();
+  const pan = (dx, dy) => {
+    state.x += dx;
+    state.y += dy;
+    state.fitted = false;
+    apply();
+  };
+  if (!transform || transform.fitted) fit();
   else apply();
-  if (interactive) {
+  if (navigable) {
     viewport.addEventListener(
       'wheel',
       (event) => {
         event.preventDefault();
-        zoom(event.deltaY < 0 ? 1.1 : 0.9);
+        const box = viewportBox();
+        zoom(event.deltaY < 0 ? 1.1 : 0.9, {
+          x: event.clientX - box.left,
+          y: event.clientY - box.top,
+        });
       },
       { passive: false }
     );
     let drag = null;
     viewport.addEventListener('pointerdown', (event) => {
-      if (event.target.closest('button,path.edge-hit')) return;
+      if (event.target.closest('button,path.edge-hit,details')) return;
       drag = { x: event.clientX - state.x, y: event.clientY - state.y };
       viewport.setPointerCapture(event.pointerId);
       viewport.classList.add('dragging');
@@ -625,14 +998,46 @@ export function mountArchitectureGraph(
       if (!drag) return;
       state.x = event.clientX - drag.x;
       state.y = event.clientY - drag.y;
+      state.fitted = false;
       apply();
     });
-    viewport.addEventListener('pointerup', () => {
+    const endDrag = () => {
       drag = null;
       viewport.classList.remove('dragging');
+    };
+    viewport.addEventListener('pointerup', endDrag);
+    viewport.addEventListener('pointercancel', endDrag);
+    viewport.addEventListener('keydown', (event) => {
+      const actions = {
+        ArrowLeft: () => pan(36, 0),
+        ArrowRight: () => pan(-36, 0),
+        ArrowUp: () => pan(0, 36),
+        ArrowDown: () => pan(0, -36),
+        '+': () => zoom(1.15),
+        '=': () => zoom(1.15),
+        '-': () => zoom(0.87),
+        0: fit,
+        Home: fit,
+      };
+      if (!actions[event.key]) return;
+      event.preventDefault();
+      actions[event.key]();
     });
   }
-  return { fit, zoom, state, model, layout };
+  for (const control of host.querySelectorAll('[data-graph-control]')) {
+    control.addEventListener('click', () => {
+      if (control.dataset.graphControl === 'fit') fit();
+      if (control.dataset.graphControl === 'zoom-in') zoom(1.15);
+      if (control.dataset.graphControl === 'zoom-out') zoom(0.87);
+      if (control.dataset.graphControl === 'expand') {
+        const expanded = host.classList.toggle('graph-expanded');
+        control.querySelector('span').textContent = expanded ? 'Collapse' : 'Expand';
+        control.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} graph preview`);
+        setTimeout(fit, 0);
+      }
+    });
+  }
+  return { fit, zoom, pan, state, model, layout: renderLayout };
 }
 
 export function renderRulePreviewGraph(host, snapshot, evaluation, idx) {
@@ -644,18 +1049,14 @@ export function renderRulePreviewGraph(host, snapshot, evaluation, idx) {
     focus: idx.get('repository', 'repository'),
     mode: 'structural',
     overlay: evaluation,
+    scopeOnly: true,
     maxNodes: 20,
   });
-  const affected = new Set([
-    ...(evaluation.included ?? []),
-    ...(evaluation.excluded ?? []),
-    ...(evaluation.removed ?? []),
-    ...(evaluation.dependencyContext ?? []).map((item) => item.targetFileId).filter(Boolean),
-  ]);
-  model.nodes = model.nodes.filter((node) => node.fileIds.some((id) => affected.has(id)));
-  const ids = new Set(model.nodes.map((node) => node.id));
-  model.edges = model.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
-  return mountArchitectureGraph(host, model, { interactive: false });
+  return mountArchitectureGraph(host, model, {
+    interactive: false,
+    navigable: true,
+    showTextSummary: true,
+  });
 }
 
 export { fileIdsFor };

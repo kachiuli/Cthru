@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -287,4 +287,329 @@ test('server workspace lock is exclusive and does not create storage inside an e
   await release();
   const releaseSecond = await second.acquireServerLock(repository);
   await releaseSecond();
+});
+
+test('semantic membership invalidation remains stale across refresh and restart until replacement', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-semantic-stale-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'client.js'), 'export function load() { return 1; }\n');
+  await writeFile(path.join(repository, 'server.js'), 'export function serve() { return 2; }\n');
+  await writeFile(path.join(repository, 'unrelated.js'), 'export function keep() { return 3; }\n');
+
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const client = state.snapshot.files.find((file) => file.path === 'client.js');
+  const server = state.snapshot.files.find((file) => file.path === 'server.js');
+  const unrelated = state.snapshot.files.find((file) => file.path === 'unrelated.js');
+  const keep = unrelated.symbols.find((symbol) => symbol.name === 'keep');
+  const analysisUpdate = (value) => ({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    ...value,
+  });
+  const group = (fileIds, title = 'Delivery', evidenceFile = client) => ({
+    id: 'group:delivery',
+    title,
+    parentId: 'repository',
+    fileIds,
+    evidence: [{ fileId: evidenceFile.id, startLine: 1, endLine: 1 }],
+  });
+  const groupRole = {
+    nodeId: 'group:delivery',
+    title: 'Delivery feature',
+    responsibility: 'Coordinates the delivery flow.',
+    basis: 'inferred',
+    inputs: [],
+    outputs: [],
+    effects: [],
+    dependencies: [],
+    consumers: [],
+    evidence: [{ fileId: client.id, startLine: 1, endLine: 1 }],
+  };
+  const groupRelationship = {
+    id: 'relationship:delivery-server',
+    sourceId: 'group:delivery',
+    targetId: server.id,
+    type: 'api',
+    operation: 'GET /delivery',
+    description: 'The delivery feature asks the server for data.',
+    basis: 'inferred',
+    inputs: [],
+    outputs: [],
+    effects: [],
+    errors: [],
+    evidence: [{ fileId: client.id, startLine: 1, endLine: 1 }],
+  };
+  const unrelatedRole = {
+    nodeId: keep.id,
+    title: 'Keep unrelated data',
+    responsibility: 'Remains independent from delivery membership.',
+    basis: 'inferred',
+    inputs: [],
+    outputs: [],
+    effects: [],
+    dependencies: [],
+    consumers: [],
+    evidence: [{ fileId: unrelated.id, startLine: 1, endLine: 1 }],
+  };
+
+  state = await workspace.submitAnalysis(
+    analysisUpdate({
+      groups: [group([client.id])],
+      roles: [groupRole, unrelatedRole],
+      relationships: [groupRelationship],
+    })
+  );
+  state = await workspace.submitAnalysis(analysisUpdate({ groups: [group([client.id, server.id])] }));
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === groupRole.nodeId).stale, true);
+  assert.equal(
+    state.agentAnalysis.relationships.find((record) => record.id === groupRelationship.id).stale,
+    true
+  );
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === keep.id).stale, false);
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === groupRole.nodeId).stale, true);
+  assert.equal(
+    state.agentAnalysis.relationships.find((record) => record.id === groupRelationship.id).stale,
+    true
+  );
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === groupRole.nodeId).stale, true);
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === keep.id).stale, false);
+
+  state = await workspace.submitAnalysis(
+    analysisUpdate({ roles: [groupRole], relationships: [groupRelationship] })
+  );
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === groupRole.nodeId).stale, false);
+  state = await workspace.submitAnalysis(
+    analysisUpdate({ groups: [group([client.id, server.id], 'Delivery flow', server)] })
+  );
+  state = await workspace.submitAnalysis(analysisUpdate({ groups: [group([client.id, server.id])] }));
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === groupRole.nodeId).stale, true);
+  assert.equal(
+    state.agentAnalysis.relationships.find((record) => record.id === groupRelationship.id).stale,
+    true
+  );
+  state = await workspace.submitAnalysis(
+    analysisUpdate({ roles: [groupRole], relationships: [groupRelationship] })
+  );
+  assert.equal(state.agentAnalysis.roles.find((role) => role.nodeId === groupRole.nodeId).stale, false);
+  assert.equal(
+    state.agentAnalysis.relationships.find((record) => record.id === groupRelationship.id).stale,
+    false
+  );
+});
+
+test('explicit removals are atomic, reject dangling stale records, and survive restart', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-agent-remove-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'a.js'), 'export function a() { return 1; }\n');
+  await writeFile(path.join(repository, 'b.js'), 'export function b() { return 2; }\n');
+
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const a = state.snapshot.files.find((file) => file.path === 'a.js');
+  const b = state.snapshot.files.find((file) => file.path === 'b.js');
+  const ruleRaw = `id: group-removal
+title: Group removal
+requirement: The grouped files must remain traceable.
+categories: [Codebase]
+include: [a.js]
+rationale: Removal must not leave an assessment behind.
+`;
+  state = await workspace.saveRule(ruleRaw, null, null, state.stateRevision);
+  const update = (value) => ({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    ...value,
+  });
+  const group = (fileIds) => ({
+    id: 'group:removable',
+    title: 'Removable group',
+    parentId: 'repository',
+    fileIds,
+    evidence: [{ fileId: a.id, startLine: 1, endLine: 1 }],
+  });
+  const role = {
+    nodeId: 'group:removable',
+    title: 'Removable responsibility',
+    responsibility: 'Provides a removable semantic grouping.',
+    basis: 'inferred',
+    inputs: [],
+    outputs: [],
+    effects: [],
+    dependencies: [],
+    consumers: [],
+    evidence: [{ fileId: a.id, startLine: 1, endLine: 1 }],
+  };
+  const relationship = {
+    id: 'relationship:removable-edge',
+    sourceId: 'group:removable',
+    targetId: b.id,
+    type: 'call',
+    operation: 'delegate',
+    description: 'The removable group delegates work.',
+    basis: 'inferred',
+    inputs: [],
+    outputs: [],
+    effects: [],
+    errors: [],
+    evidence: [{ fileId: a.id, startLine: 1, endLine: 1 }],
+  };
+  const assessment = {
+    ruleId: 'group-removal',
+    fileIds: [a.id],
+    assessment: 'no-violation-found',
+    reasoning: 'The grouped file remains traceable in this fixture.',
+    uncertainty: '',
+    evidence: [{ fileId: a.id, startLine: 1, endLine: 1 }],
+  };
+  state = await workspace.submitAnalysis(
+    update({
+      groups: [group([a.id])],
+      roles: [role],
+      relationships: [relationship],
+      assessments: [assessment],
+    })
+  );
+  state = await workspace.submitAnalysis(update({ groups: [group([a.id, b.id])] }));
+  assert.equal(state.agentAnalysis.roles[0].stale, true);
+  const beforeRejectedRemoval = state.stateRevision;
+  await assert.rejects(
+    workspace.submitAnalysis(update({ remove: { groups: ['group:removable'] } })),
+    /still referenced/
+  );
+  assert.equal(workspace.state().stateRevision, beforeRejectedRemoval);
+  assert.equal(workspace.state().agentAnalysis.groups.length, 1);
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  assert.equal(state.agentAnalysis.groups.length, 1);
+  assert.equal(state.agentAnalysis.roles[0].stale, true);
+
+  state = await workspace.submitAnalysis(
+    update({
+      remove: { groups: ['group:removable'] },
+      groups: [group([a.id])],
+      roles: [role],
+      relationships: [relationship],
+    })
+  );
+  assert.equal(state.agentAnalysis.groups.length, 1);
+  assert.equal(state.agentAnalysis.roles[0].stale, false);
+  assert.equal(state.agentAnalysis.relationships[0].stale, false);
+
+  const beforeNoop = state.stateRevision;
+  state = await workspace.submitAnalysis(
+    update({
+      remove: { groups: [], roles: [], relationships: [], assessments: [] },
+    })
+  );
+  assert.equal(state.stateRevision, beforeNoop);
+
+  state = await workspace.submitAnalysis(
+    update({
+      remove: {
+        groups: ['group:removable'],
+        roles: ['group:removable'],
+        relationships: ['relationship:removable-edge'],
+        assessments: ['group-removal'],
+      },
+    })
+  );
+  assert.deepEqual(state.agentAnalysis, {
+    groups: [],
+    roles: [],
+    relationships: [],
+    assessments: [],
+  });
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  assert.deepEqual(workspace.state().agentAnalysis, {
+    groups: [],
+    roles: [],
+    relationships: [],
+    assessments: [],
+  });
+});
+
+test('legacy records retain verified structural roles and stale uncertain semantic dependencies', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-agent-legacy-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'legacy.js'), 'export function legacy() { return true; }\n');
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const file = state.snapshot.files[0];
+  const symbol = file.symbols[0];
+  const role = (nodeId, title) => ({
+    nodeId,
+    title,
+    responsibility: 'Represents an older persisted record.',
+    basis: 'inferred',
+    inputs: [],
+    outputs: [],
+    effects: [],
+    dependencies: [],
+    consumers: [],
+    evidence: [{ fileId: file.id, startLine: 1, endLine: 1 }],
+  });
+  state = await workspace.submitAnalysis({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    groups: [
+      {
+        id: 'group:legacy',
+        title: 'Legacy group',
+        parentId: 'repository',
+        fileIds: [file.id],
+        evidence: [{ fileId: file.id, startLine: 1, endLine: 1 }],
+      },
+    ],
+    roles: [
+      role(symbol.id, 'Verified structural role'),
+      role(file.id, 'Missing source provenance'),
+      role('group:legacy', 'Unproven semantic role'),
+    ],
+  });
+  const filename = path.join(state.workspace, 'analysis.json');
+  const persisted = JSON.parse(await readFile(filename, 'utf8'));
+  persisted.version = 1;
+  delete persisted.agentAnalysis.groups[0].semanticFingerprint;
+  for (const record of persisted.agentAnalysis.roles) {
+    delete record.semanticDependencies;
+    delete record.stale;
+  }
+  delete persisted.agentAnalysis.roles.find((record) => record.nodeId === file.id).sourceHashes;
+  await writeFile(filename, JSON.stringify(persisted));
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  assert.equal(state.agentAnalysis.groups[0].stale, false);
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === symbol.id).stale, false);
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === file.id).stale, true);
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === 'group:legacy').stale, true);
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === symbol.id).stale, false);
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === 'group:legacy').stale, true);
 });

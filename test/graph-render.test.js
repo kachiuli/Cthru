@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  edgeRenderRecords,
+  fitGraphTransform,
+  graphRenderBounds,
+  graphTextSummary,
+  layoutDirectedGraph,
+} from "../src/web/graph.js";
+
+function graph(nodes, edges) {
+  return {
+    nodes: nodes.map((node) => ({
+      kind: "component",
+      subtitle: "Fixture component",
+      ...node,
+    })),
+    edges,
+    items: new Map(nodes.map((node) => [node.id, { title: node.title }])),
+  };
+}
+
+function assertFitContains(bounds, transform, viewport, tolerance = 0.001) {
+  const left = transform.x + bounds.minX * transform.scale;
+  const top = transform.y + bounds.minY * transform.scale;
+  const right = transform.x + bounds.maxX * transform.scale;
+  const bottom = transform.y + bounds.maxY * transform.scale;
+  assert.ok(left >= -tolerance, `left ${left} should be visible`);
+  assert.ok(top >= -tolerance, `top ${top} should be visible`);
+  assert.ok(
+    right <= viewport.width + tolerance,
+    `right ${right} should be visible`,
+  );
+  assert.ok(
+    bottom <= viewport.height + tolerance,
+    `bottom ${bottom} should be visible`,
+  );
+}
+
+test("wraps wide layers and fits an entire 46-node chain in a compact viewport", () => {
+  const independent = graph(
+    Array.from({ length: 34 }, (_, index) => ({
+      id: `free:${index}`,
+      title: `Free ${index}`,
+    })),
+    [],
+  );
+  const independentLayout = layoutDirectedGraph(independent);
+  assert.ok(
+    independentLayout.height < 1200,
+    `wrapped height was ${independentLayout.height}`,
+  );
+  assert.ok(independentLayout.width > 620);
+
+  const chainNodes = Array.from({ length: 46 }, (_, index) => ({
+    id: `chain:${index}`,
+    title: `Chain ${index}`,
+  }));
+  const chain = graph(
+    chainNodes,
+    chainNodes.slice(0, -1).map((node, index) => ({
+      id: `edge:${index}`,
+      source: node.id,
+      target: chainNodes[index + 1].id,
+      type: "import",
+      origin: "extracted",
+      members: [],
+      count: 1,
+    })),
+  );
+  const layout = layoutDirectedGraph(chain);
+  const records = edgeRenderRecords(chain, layout);
+  const bounds = graphRenderBounds(layout, records);
+  const viewport = { width: 300, height: 440 };
+  const transform = fitGraphTransform({ ...layout, bounds }, viewport);
+  assert.ok(
+    transform.scale < 0.04,
+    `long chain needed scale ${transform.scale}`,
+  );
+  assertFitContains(bounds, transform, viewport);
+});
+
+test("routes three same-column parallels independently and bounds every label", () => {
+  const model = graph(
+    [
+      { id: "node:a", title: "A" },
+      { id: "node:b", title: "B" },
+    ],
+    [
+      ["agent:one", "POST /orders/with/a/very/long/contract/name"],
+      ["agent:two", "PATCH /orders/:id"],
+      ["agent:three", "DELETE /orders/:id"],
+    ]
+      .map(([id, operation]) => ({
+        id,
+        source: "node:a",
+        target: "node:b",
+        type: "api request",
+        origin: "agent",
+        members: [],
+        count: 1,
+        operation,
+      }))
+      .concat({
+        id: "cycle",
+        source: "node:b",
+        target: "node:a",
+        type: "call",
+        origin: "agent",
+        members: [],
+        count: 1,
+      }),
+  );
+  const layout = layoutDirectedGraph(model);
+  assert.equal(
+    layout.positions.get("node:a").x,
+    layout.positions.get("node:b").x,
+  );
+  const records = edgeRenderRecords(model, layout);
+  const parallel = records.filter((record) => record.edge.source === "node:a");
+  assert.equal(new Set(parallel.map((record) => record.path)).size, 3);
+  assert.deepEqual(
+    parallel.map((record) => record.parallelSlot).sort((a, b) => a - b),
+    [-1, 0, 1],
+  );
+  const bounds = graphRenderBounds(layout, records);
+  for (const record of records) {
+    assert.ok(record.bounds.minX >= bounds.minX);
+    assert.ok(record.bounds.minY >= bounds.minY);
+    assert.ok(record.bounds.maxX <= bounds.maxX);
+    assert.ok(record.bounds.maxY <= bounds.maxY);
+  }
+  const viewport = { width: 420, height: 300 };
+  assertFitContains(
+    bounds,
+    fitGraphTransform({ ...layout, bounds }, viewport),
+    viewport,
+  );
+});
+
+test("separates mixed extracted and agent paths and explains aggregate semantics", () => {
+  const model = graph(
+    [
+      { id: "frontend", title: "Frontend" },
+      { id: "backend", title: "Backend" },
+    ],
+    [
+      {
+        id: "imports",
+        source: "frontend",
+        target: "backend",
+        type: "import",
+        origin: "extracted",
+        members: ["edge:import"],
+        count: 2,
+      },
+      {
+        id: "requests",
+        source: "frontend",
+        target: "backend",
+        type: "api request",
+        origin: "agent",
+        members: ["relationship:create", "relationship:update"],
+        count: 2,
+        operations: ["POST /orders", "PATCH /orders/:id"],
+        bases: ["documented", "inferred"],
+        staleCount: 1,
+        currentCount: 1,
+        mixedOperation: true,
+        mixedBasis: true,
+        mixedStale: true,
+      },
+    ],
+  );
+  const records = edgeRenderRecords(model, layoutDirectedGraph(model));
+  assert.equal(new Set(records.map((record) => record.path)).size, 2);
+  const relationship = records.find((record) => record.edge.origin === "agent");
+  assert.match(relationship.label, /2 operations/i);
+  assert.match(relationship.label, /mixed basis/i);
+  assert.match(relationship.label, /mixed freshness/i);
+  assert.match(relationship.ariaLabel, /1 stale and 1 current/i);
+  const summary = graphTextSummary(model);
+  assert.deepEqual(
+    summary.nodes.map((node) => node.title),
+    ["Frontend", "Backend"],
+  );
+  assert.match(
+    summary.connections.find((edge) => edge.origin === "agent").label,
+    /mixed basis/i,
+  );
+});
+
+test("includes negative forward-curve extrema in fit bounds", () => {
+  const model = graph(
+    [
+      { id: "left", title: "Left" },
+      { id: "right", title: "Right" },
+    ],
+    Array.from({ length: 9 }, (_, index) => ({
+      id: `parallel:${index}`,
+      source: "left",
+      target: "right",
+      type: `event ${index}`,
+      origin: "agent",
+      members: [],
+      count: 1,
+    })),
+  );
+  const layout = layoutDirectedGraph(model);
+  const records = edgeRenderRecords(model, layout);
+  const bounds = graphRenderBounds(layout, records);
+  assert.ok(Math.min(...records.map((record) => record.bounds.minY)) < 0);
+  assert.ok(bounds.minY < 0);
+  const viewport = { width: 360, height: 240 };
+  assertFitContains(
+    bounds,
+    fitGraphTransform({ ...layout, bounds }, viewport),
+    viewport,
+  );
+});

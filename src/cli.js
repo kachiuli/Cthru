@@ -10,14 +10,16 @@ import { parseRule } from './server/rules.js';
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
   viewer: 'viewer [repository-path]     Start or locate the viewer on this machine',
-  scan: 'scan <repository-path>        Open and scan an explicit repository',
+  scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
+  query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--query TEXT] [--offset N] [--limit N]',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
   source: 'source <file-id-or-path> [--start LINE] [--end LINE]',
   search: 'search <literal> --file <id-or-path> [--start LINE] [--end LINE]',
   template: 'template                     Get an empty update pinned to the current state',
-  submit: 'submit <json-file|->          Validate and merge an analysis update',
+  submit:
+    'submit <json-file|->          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments}',
   analysis: 'analysis [--kind group|role|relationship|assessment] [--query TEXT] [--offset N] [--limit N]',
   errors: 'errors                       Inspect recent submission validation errors',
   rules: 'rules                        List saved requirements and their workspace filenames',
@@ -61,7 +63,7 @@ async function health(url) {
   return true;
 }
 
-async function ensureViewer(url, mayStart, subject) {
+async function ensureViewer(url, mayStart, subject, scanSettings) {
   if (await health(url)) return false;
   if (!mayStart) fail('Start the local Cthru service with the viewer or scan command.', 'VIEWER_OFFLINE');
   try {
@@ -78,6 +80,7 @@ async function ensureViewer(url, mayStart, subject) {
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
       ...process.env,
+      ...(scanSettings && { CTHRU_INITIAL_SCAN_SETTINGS: JSON.stringify(scanSettings) }),
       ...(process.env.CTHRU_WORKSPACE && { CTHRU_WORKSPACE: path.resolve(process.env.CTHRU_WORKSPACE) }),
     },
   });
@@ -121,93 +124,41 @@ async function api(url, endpoint, data) {
 }
 
 async function input(filename) {
-  if (filename !== '-') return (await readFile(filename, 'utf8')).replace(/^\uFEFF/, '');
+  if (filename !== '-') {
+    const raw = await readFile(filename, 'utf8');
+    if (Buffer.byteLength(raw) > 8 * 1024 * 1024) fail('Input exceeds 8 MiB.');
+    return raw.replace(/^\uFEFF/, '');
+  }
   let raw = '';
   for await (const chunk of process.stdin.setEncoding('utf8')) {
     raw += chunk;
-    if (Buffer.byteLength(raw) > 131072) fail('Input exceeds 128 KiB.');
+    if (Buffer.byteLength(raw) > 8 * 1024 * 1024) fail('Input exceeds 8 MiB.');
   }
   return raw.replace(/^\uFEFF/, '');
 }
 
-function summary(state, url) {
-  const s = state.snapshot;
-  if (!s) fail(state.initialError || 'Open a repository with the scan command.', 'NO_SNAPSHOT');
+function summary(metadata, url) {
+  if (!metadata?.root)
+    fail(metadata?.initialError || 'Open a repository with the scan command.', 'NO_SNAPSHOT');
   return {
-    repositoryId: state.repositoryId,
-    root: s.root,
-    snapshotRevision: s.revision,
-    stateRevision: state.stateRevision,
+    repositoryId: metadata.repositoryId,
+    root: metadata.root,
+    repositoryName: metadata.repositoryName,
+    snapshotRevision: metadata.snapshotRevision,
+    stateRevision: metadata.stateRevision,
     viewerUrl: url,
-    files: s.files.length,
-    components: s.components.length,
-    declarations: s.files.reduce((n, file) => n + file.symbols.length, 0),
-    importReferences: s.edges.length,
-    analysis: Object.fromEntries(
-      Object.entries(state.agentAnalysis)
-        .filter(([, records]) => Array.isArray(records))
-        .map(([key, records]) => [key, records.length])
-    ),
-    rules: state.rules.length,
-    warnings: s.warnings.length,
-    ...(state.initialError && { scanError: state.initialError }),
+    files: metadata.files,
+    components: metadata.components,
+    declarations: metadata.declarations,
+    importReferences: metadata.importReferences,
+    coverage: metadata.coverage,
+    scanSettings: metadata.scanSettings,
+    scanElapsedMs: metadata.scanElapsedMs,
+    analysis: metadata.analysis,
+    rules: metadata.rules,
+    warnings: metadata.warnings,
+    ...(metadata.initialError && { scanError: metadata.initialError }),
   };
-}
-
-function* nodeIndex(state) {
-  const s = state.snapshot;
-  yield { kind: 'repository', id: 'repository', name: s.name };
-  for (const [kind, records] of [
-    ['group', state.agentAnalysis.groups],
-    ['package', s.packages],
-    ['component', s.components],
-  ]) {
-    for (const r of records)
-      yield { kind, id: r.id, name: r.title ?? r.name, path: r.path, fileCount: r.fileIds.length };
-  }
-  for (const file of s.files) {
-    yield { kind: 'file', id: file.id, name: path.posix.basename(file.path), path: file.path };
-    for (const symbol of file.symbols)
-      yield {
-        kind: 'symbol',
-        id: symbol.id,
-        name: symbol.qualifiedName ?? symbol.name,
-        path: file.path,
-        startLine: symbol.startLine,
-        endLine: symbol.endLine,
-      };
-  }
-  for (const edge of s.edges)
-    yield {
-      kind: 'edge',
-      id: edge.id,
-      name: edge.specifier,
-      sourceId: edge.sourceId,
-      targetId: edge.targetId,
-    };
-  for (const rel of state.agentAnalysis.relationships)
-    yield {
-      kind: 'relationship',
-      id: rel.id,
-      name: rel.operation,
-      sourceId: rel.sourceId,
-      targetId: rel.targetId,
-    };
-}
-
-function page(records, options) {
-  const limit = integer(options.limit, 40, 1, 150);
-  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const query = (options.query || '').toLowerCase();
-  let matched = 0;
-  const items = [];
-  for (const item of records) {
-    if (options.kind && item.kind !== options.kind) continue;
-    if (query && !JSON.stringify(item).toLowerCase().includes(query)) continue;
-    if (matched >= offset && items.length < limit) items.push(item);
-    matched++;
-  }
-  return { items, matched, nextOffset: matched > offset + limit ? offset + limit : null };
 }
 
 async function main() {
@@ -224,6 +175,10 @@ async function main() {
       start: { type: 'string' },
       end: { type: 'string' },
       file: { type: 'string' },
+      selection: { type: 'string' },
+      rule: { type: 'string' },
+      'budget-mib': { type: 'string' },
+      scope: { type: 'string', multiple: true },
     },
   });
   const [command, argument, extra] = positionals;
@@ -233,6 +188,7 @@ async function main() {
   const required = [
     'scan',
     'context',
+    'query',
     'source',
     'search',
     'submit',
@@ -249,44 +205,63 @@ async function main() {
   const url = 'http://127.0.0.1:' + integer(process.env.CTHRU_PORT, 4317, 1, 65535);
   const handlesPath = ['viewer', 'scan', 'refresh'].includes(command);
   const subject = handlesPath && argument ? await realpath(path.resolve(argument)) : undefined;
-  const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject);
-  const state = await api(url, 'state');
+  const hasSettings = values['budget-mib'] !== undefined || values.scope !== undefined;
+  if (hasSettings && command !== 'scan') fail('Use scan to change the parsing budget or scope.');
+  const scanSettings = hasSettings
+    ? {
+        ...(values['budget-mib'] !== undefined && { budgetMiB: integer(values['budget-mib'], 30, 1, 512) }),
+        ...(values.scope && { scope: values.scope }),
+      }
+    : undefined;
+  const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject, scanSettings);
+  let metadata = await api(url, 'meta');
   if (command === 'viewer' || command === 'scan') {
-    const same = state.snapshot && subject && path.relative(state.snapshot.root, subject) === '';
+    const same = metadata.root && subject && path.relative(metadata.root, subject) === '';
     if (subject && (!same || (!started && command === 'scan')))
-      return summary(await api(url, 'open', { path: subject }), url);
-    return summary(state, url);
+      metadata = await api(url, 'open', { path: subject, scanSettings, compactResponse: true });
+    return summary(metadata, url);
   }
-  const info = summary(state, url);
+  const info = summary(metadata, url);
   const call = (endpoint, data = {}) =>
     api(url, endpoint, { root: info.root, revision: info.snapshotRevision, ...data });
+  const query = (collection, data = {}) => call('query', { collection, ...data });
+  const pageOptions = () => ({
+    ...(values.kind && { kind: values.kind }),
+    ...(values.query && { query: values.query }),
+    offset: integer(values.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+    limit: integer(values.limit, 40, 1, 200),
+  });
   switch (command) {
     case 'refresh':
       if (subject && path.relative(info.root, subject))
         fail('This repository is not active. Scan its path first.', 'REPOSITORY_MISMATCH');
-      return summary(await call('refresh'), url);
+      return summary(await call('refresh', { compactResponse: true }), url);
     case 'snapshot':
-      return values.full
-        ? { ...info, snapshot: state.snapshot }
-        : { ...info, ...page(nodeIndex(state), values) };
-    case 'context': {
-      const item = Array.from(nodeIndex(state)).find((node) => node.id === argument);
-      if (!item) fail('Unknown node ID. Query snapshot first.', 'UNKNOWN_NODE');
-      return call('context', { selection: { kind: item.kind, id: item.id } });
-    }
+      if (values.full) return { ...info, snapshot: (await api(url, 'state')).snapshot };
+      return { ...info, ...(await query('nodes', pageOptions())) };
+    case 'query':
+      return {
+        ...info,
+        ...(await query(argument, {
+          ...pageOptions(),
+          ...(values.selection && { selection: { kind: 'auto', id: values.selection } }),
+          ...(values.rule && { ruleId: values.rule }),
+        })),
+      };
+    case 'context':
+      return call('context', { selection: { kind: 'auto', id: argument } });
     case 'source':
     case 'search': {
       const key = command === 'source' ? argument : values.file;
-      const file = state.snapshot.files.find((f) => f.id === key || f.path === key);
-      if (!file) fail('Choose an inventoried file ID or repository-relative path.');
+      if (!key) fail('Pass --file with an inventoried file ID or repository-relative path.');
       const start = integer(values.start, 1, 1, Number.MAX_SAFE_INTEGER);
       const end = integer(values.end, start + (command === 'source' ? 39 : 199), start, start + 399);
-      const source = await call('source', { fileId: file.id, startLine: start, endLine: end });
+      const source = await call('source', { fileId: key, startLine: start, endLine: end });
       if (source.startLine < start)
         fail('Requested start exceeds the file length (' + source.totalLines + ' lines).');
       const coverage = {
-        fileId: file.id,
-        path: file.path,
+        fileId: source.fileId,
+        path: source.path,
         snapshotRevision: info.snapshotRevision,
         startLine: source.startLine,
         endLine: source.endLine,
@@ -317,52 +292,67 @@ async function main() {
         roles: [],
         relationships: [],
         assessments: [],
+        remove: { groups: [], roles: [], relationships: [], assessments: [] },
       };
-    case 'submit':
-      return summary(await call('analysis', { update: JSON.parse(await input(argument)) }), url);
-    case 'analysis': {
-      const records = Object.entries({
-        group: 'groups',
-        role: 'roles',
-        relationship: 'relationships',
-        assessment: 'assessments',
-      }).flatMap(([kind, key]) => state.agentAnalysis[key].map((record) => ({ kind, ...record })));
-      return { ...info, ...page(records, values) };
+    case 'submit': {
+      const update = JSON.parse(await input(argument));
+      if (update?.remove !== undefined && !metadata.analysisCapabilities?.remove)
+        fail(
+          'Restart the local Cthru service with this version to use analysis retraction.',
+          'VIEWER_MISMATCH'
+        );
+      return summary(await call('analysis', { update, compactResponse: true }), url);
     }
+    case 'analysis':
+      return { ...info, ...(await query('analysis', pageOptions())) };
     case 'errors':
-      return { ...info, validationErrors: state.validationErrors };
+      return { ...info, ...(await query('errors', pageOptions())) };
     case 'rule': {
-      const entry = state.rules.find((item) => item.rule.id === argument);
-      if (!entry) fail('Unknown rule ID. Use rules to list saved requirements.', 'UNKNOWN_RULE');
-      const assessment = state.agentAnalysis.assessments.find((item) => item.ruleId === argument) ?? null;
+      const offset = integer(values.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+      const limit = integer(values.limit, 40, 1, 200);
+      const detail = await query('rules', { ruleId: argument, limit: 1 });
+      if (!detail.items.length)
+        fail('Unknown rule ID. Use rules to list saved requirements.', 'UNKNOWN_RULE');
+      const [included, excluded, findings] = await Promise.all([
+        query('files', { ruleId: argument, scope: 'included', offset, limit }),
+        query('files', { ruleId: argument, scope: 'excluded', offset, limit }),
+        query('findings', { ruleId: argument, offset, limit }),
+      ]);
       return {
-        snapshotRevision: info.snapshotRevision,
-        stateRevision: info.stateRevision,
-        ...entry,
-        assessment,
+        ...info,
+        ...detail.items[0],
+        scope: { included, excluded },
+        findings,
       };
     }
     case 'rules':
-      return {
-        ...info,
-        items: state.rules.map((entry) => ({
-          name: entry.name,
-          rule: entry.rule,
-          stale: entry.stale,
-          status: entry.evaluation.status,
-        })),
-      };
+      return { ...info, ...(await query('rules', pageOptions())) };
     case 'rule-preview':
     case 'rule-save': {
       const raw = await input(argument);
       const rule = parseRule(raw);
-      const previous = state.rules.find((entry) => entry.rule.id === rule.id);
-      const data = { raw, name: previous?.name };
+      const saved = await query('rules', { ruleId: rule.id, limit: 1 });
+      const previous = saved.items[0];
+      const data = { raw, name: previous?.filename };
       if (command === 'rule-preview')
-        return { ...info, ruleId: rule.id, preview: await call('preview', data) };
+        return {
+          ...info,
+          ruleId: rule.id,
+          preview: await call('preview', {
+            ...data,
+            compactResponse: true,
+            offset: integer(values.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+            limit: integer(values.limit, 40, 1, 200),
+          }),
+        };
       if (!values.state) fail('Pass the stateRevision returned by rule-preview with --state.');
       return summary(
-        await call('rules', { ...data, stateRevision: values.state, previousRaw: previous?.raw ?? null }),
+        await call('rules', {
+          ...data,
+          stateRevision: values.state,
+          previousRaw: previous?.raw ?? null,
+          compactResponse: true,
+        }),
         url
       );
     }

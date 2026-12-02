@@ -350,6 +350,13 @@
   background-image: radial-gradient(#d5d7e4 0.8px, transparent 0.9px);
   background-size: 16px 16px;
 }
+.rule-preview-graph .graph-viewport.preview {
+  height: 320px;
+  border-radius: 0 0 8px 8px;
+}
+.rule-preview-graph.graph-expanded .graph-viewport.preview {
+  height: min(66vh, 680px);
+}
 .badge.red {
   color: #a33e3c;
   background: #fbe8e7;

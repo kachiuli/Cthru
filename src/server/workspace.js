@@ -2,9 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, realpath, readdir, rename, writeFile, unlink, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { scanRepository, readSource } from '../analysis/scanner.js';
+import { scanRepository, readSource, workingTreeRevision } from '../analysis/scanner.js';
+import { scanSettings, scannerOptions } from './scan-settings.js';
 import { parseRule, evaluateRule, analyzeRuleRelationships } from './rules.js';
 import { interpret, modelSettings } from './model.js';
+import { queryWorkspace, workspaceMetadata } from './query.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -155,7 +157,7 @@ export function createWorkspace(
     };
   }
 
-  async function scan(root) {
+  async function scan(root, requestedSettings) {
     if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
     const canonical = await realpath(path.resolve(root));
     // Check before creating storage, including when an ancestor of the workspace is selected.
@@ -172,7 +174,6 @@ export function createWorkspace(
     }
     if (inside(canonical, actualBase) || inside(actualBase, canonical))
       throw new Error('Choose a repository separate from the Cthru analysis workspace.');
-    const snapshot = await scanRepository(canonical);
     const folder = path.join(actualBase, digest(canonical).slice(0, 20));
     await mkdir(folder, { recursive: true });
     if (path.relative(folder, await realpath(folder)) !== '') throw new Error('Invalid workspace directory.');
@@ -180,6 +181,11 @@ export function createWorkspace(
     await mkdir(ruleDir, { recursive: true });
     if (path.relative(ruleDir, await realpath(ruleDir)) !== '') throw new Error('Invalid rules directory.');
     const previous = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
+    const settings = scanSettings(requestedSettings, previous?.snapshot?.scanSettings);
+    const startedAt = performance.now();
+    const snapshot = await scanRepository(canonical, scannerOptions(settings));
+    snapshot.scanSettings = settings;
+    snapshot.scanElapsedMs = Math.round(performance.now() - startedAt);
     const readFailure = snapshot.warnings.find((warning) =>
       ['directory-read-error', 'read-error', 'stat-error'].includes(warning.code)
     );
@@ -228,7 +234,7 @@ export function createWorkspace(
     };
   }
 
-  async function initialize(defaultRoot) {
+  async function initialize(defaultRoot, requestedSettings) {
     let root = defaultRoot;
     if (!root) {
       const last = JSON.parse((await optionalText(lastFile)) ?? 'null');
@@ -236,7 +242,7 @@ export function createWorkspace(
     }
     root ||= process.cwd();
     try {
-      await scan(root);
+      await scan(root, requestedSettings);
     } catch (error) {
       const folder = path.join(basePath, digest(root).slice(0, 20));
       const saved = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
@@ -245,7 +251,7 @@ export function createWorkspace(
         saved.stateRevision ??= nextStateRevision();
         saved.agentAnalysis ??= emptyAgentAnalysis();
         saved.validationErrors ??= [];
-        current = withCacheState(saved);
+        current = withCacheState({ ...saved, rules: materializeRules(saved.rules, saved.snapshot) });
         dir = folder;
       }
       throw error;
@@ -357,6 +363,22 @@ export function createWorkspace(
     });
   }
 
+  function metadata() {
+    return workspaceMetadata(current);
+  }
+
+  function query(request) {
+    return queryWorkspace(current, request);
+  }
+
+  async function source(fileId, start, end) {
+    const file = current.snapshot.files.find(
+      (candidate) => candidate.id === fileId || candidate.path === fileId
+    );
+    const excerpt = await readSource(current.snapshot, fileId, start, end);
+    return { ...excerpt, fileId: file.id, hash: file.hash };
+  }
+
   async function recordValidationError(error) {
     const validationErrors = [
       ...(current.validationErrors ?? []),
@@ -374,8 +396,11 @@ export function createWorkspace(
 
   async function submitAnalysis(update) {
     try {
-      const liveSnapshot = await scanRepository(current.snapshot.root);
-      if (liveSnapshot.revision !== current.snapshot.revision) {
+      const liveRevision = await workingTreeRevision(
+        current.snapshot.root,
+        scannerOptions(scanSettings(current.snapshot.scanSettings))
+      );
+      if (liveRevision !== current.snapshot.revision) {
         throw new AgentAnalysisError(
           'Repository files changed after this snapshot. Refresh Cthru and request new context.',
           'WORKTREE_STALE'
@@ -517,11 +542,13 @@ export function createWorkspace(
     saveRule,
     explain,
     context,
+    metadata,
+    query,
     submitAnalysis,
     acquireServerLock,
     workspaceBase: basePath,
     refresh: () => scan(current.snapshot.root),
-    source: (fileId, start, end) => readSource(current.snapshot, fileId, start, end),
+    source,
     preview: (raw, name) =>
       evaluateRule(
         current.snapshot,

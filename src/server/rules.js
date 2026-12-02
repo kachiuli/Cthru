@@ -108,9 +108,10 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
   const scope = resolveScope(index, rule);
   const included = scope.filter((entry) => entry.status === 'applies').map((entry) => entry.fileId);
   const excluded = scope.filter((entry) => entry.status === 'excluded').map((entry) => entry.fileId);
-  const savedIds = resolveSavedIds(index, savedRule);
-  const added = included.filter((fileId) => !savedIds.has(fileId));
-  const removed = [...savedIds].filter((fileId) => !included.includes(fileId));
+  const savedIds = savedRule ? resolveSavedIds(index, savedRule) : null;
+  const added = savedIds ? included.filter((fileId) => !savedIds.has(fileId)) : [];
+  const includedIds = new Set(included);
+  const removed = savedIds ? [...savedIds].filter((fileId) => !includedIds.has(fileId)) : [];
   const evaluations = [];
   const findings = [];
   const dependencyContext = [];
@@ -133,7 +134,10 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
       continue;
     }
     if (!file.supported) {
-      evaluations.push(fileEvaluation(file, 'not-evaluated', 'Structural analysis is unsupported for this file.'));
+      const reason = { excluded: 'This file is outside the selected parsing scope.',
+        'skipped-limit': 'The scan budget or file-size limit excluded this file.',
+        'skipped-error': 'The scanner could not parse this file.' }[file.analysisStatus];
+      evaluations.push(fileEvaluation(file, 'not-evaluated', reason ?? 'Structural analysis is unsupported for this file.'));
       continue;
     }
     if (!Array.isArray(snapshot.edges)) {
@@ -166,6 +170,7 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
     statusLabel: statusLabel(status),
     included,
     excluded,
+    comparedWithSaved: savedIds !== null,
     added,
     removed,
     components: componentIds,
@@ -383,7 +388,7 @@ function analysisCompletenessFindings(file, snapshot) {
       diagnostics,
     });
   }
-  if (snapshot.dependencyResolutionComplete === false) {
+  if ((file.dependenciesConfigComplete ?? snapshot.dependencyResolutionComplete) === false) {
     findings.push({
       fileId: file.id,
       line: null,

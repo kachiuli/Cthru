@@ -1,4 +1,5 @@
 import path from "node:path";
+export { MAX_TOTAL_ANALYZED_BYTES, workingTreeRevision } from "../scanner.js";
 import {
   isReadableSourcePath,
   readSource as readSnapshotSource,
@@ -127,6 +128,12 @@ export async function scanRepository(repositoryRoot, options = {}) {
     ].join(":");
     return normalizedEdge(edge, id);
   });
+  const edgesByFile = new Map();
+  for (const edge of edges) {
+    const ids = edgesByFile.get(edge.from) ?? [];
+    ids.push(edge.id);
+    edgesByFile.set(edge.from, ids);
+  }
   const files = legacySnapshot.files.map((file) => {
     const component = componentPath(file.path);
     return {
@@ -139,9 +146,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
       symbols: normalizeSymbols(file.symbols, file.path),
       legacyExports: file.exports,
       exports: file.exportRecords,
-      edgeIds: edges
-        .filter((edge) => edge.from === file.path)
-        .map((edge) => edge.id),
+      edgeIds: edgesByFile.get(file.path) ?? [],
     };
   });
 
@@ -168,13 +173,20 @@ export async function scanRepository(repositoryRoot, options = {}) {
     packageMembers.set(file.package, members);
   }
   const packages = [...packageMembers]
-    .map(([packagePath, fileIds]) => ({
-      id: stableId("package", packagePath),
-      name: legacySnapshot.packages?.find((item) => item.path === packagePath)?.name
-        ?? (packagePath === "." ? legacySnapshot.name : path.posix.basename(packagePath)),
-      path: packagePath,
-      fileIds: fileIds.sort(),
-    }))
+    .map(([packagePath, fileIds]) => {
+      const legacyPackage = legacySnapshot.packages?.find((item) => item.path === packagePath);
+      return {
+        id: stableId("package", packagePath),
+        name: legacyPackage?.name
+          ?? (packagePath === "." ? legacySnapshot.name : path.posix.basename(packagePath)),
+        path: packagePath,
+        manifestPath: legacyPackage?.manifestPath ?? null,
+        workspaceDeclared: legacyPackage?.workspaceDeclared !== false,
+        publicExports: legacyPackage?.publicExports ?? null,
+        dependencyDeclarations: legacyPackage?.dependencyDeclarations ?? [],
+        fileIds: fileIds.sort(),
+      };
+    })
     .sort((left, right) => left.path.localeCompare(right.path));
 
   return {
@@ -192,6 +204,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
       .filter((edge) => edge.resolution === "unresolved")
       .map((edge) => edge.id),
     warnings: legacySnapshot.warnings,
+    coverage: legacySnapshot.coverage,
     analysisComplete: legacySnapshot.analysisComplete,
     dependencyResolutionComplete: legacySnapshot.dependencyResolutionComplete,
   };

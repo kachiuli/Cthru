@@ -86,3 +86,12 @@
 .related-contracts .badge + span {
   min-width: 0;
 }
+.contract-member {
+  border-top: 1px solid #dedbe8;
+  padding: 8px 0;
+}
+.contract-member summary {
+  cursor: pointer;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}

@@ -17,6 +17,7 @@ import { inspector } from './inspector.js';
 import { renderRules, openRuleEditor } from './rule-view.js';
 import { renderLens } from './lenses.js';
 import {
+  fileIdsFor,
   mountArchitectureGraph,
   projectGraph,
   renderRulePreviewGraph,
@@ -38,6 +39,7 @@ let connectionLimit = 8,
 let graphMode = 'structural',
   includeExternal = false,
   neighborhoodId = '',
+  graphNodeLimit = 34,
   graphTransform = null,
   graphController = null,
   currentGraph = null,
@@ -90,6 +92,7 @@ function accept(next, reset = false) {
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
     includeExternal = false;
     neighborhoodId = '';
+    graphNodeLimit = 34;
     graphTransform = null;
     lensRepositoryWide = false;
   }
@@ -160,6 +163,59 @@ function showAgentRequest(item = selected) {
     `<div class="dialog-pad"><p>Cthru does not invoke your chat agent from this browser. Copy this request into the coding-agent conversation that can access the repository.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The agent uses Cthru's local command interface. No separate model API key is required.</p></div>`
   );
 }
+
+function showOmittedNodes() {
+  const omitted = currentGraph?.omittedNodes ?? [];
+  showDialog(
+    'Areas omitted by the display limit',
+    `<div class="dialog-pad"><p>The map keeps a bounded number of nodes visible. Filter every omitted area by its full path or stable ID, then open it directly.</p><label class="searchbox">${icon('search')}<input id="omitted-filter" autofocus placeholder="Filter omitted paths and IDs…"></label><div id="omitted-results"></div><div id="omitted-pagination" class="dialog-actions"></div><div class="dialog-actions">${button('Search full snapshot', 'search', 'search')}${omitted.length ? button(`Reveal next ${Math.min(50, omitted.length)}`, 'show-omitted', 'eye', 'button primary') : ''}</div></div>`,
+    true
+  );
+  const input = document.querySelector('#omitted-filter');
+  const results = document.querySelector('#omitted-results');
+  const pagination = document.querySelector('#omitted-pagination');
+  const pageSize = 50;
+  let page = 0;
+  const details = omitted.map((node) => {
+    const item = idx.get(node.kind, node.id) ?? idx.getAny(node.id);
+    return {
+      node,
+      item,
+      location: item?.record?.path || item?.file?.path || node.id,
+    };
+  });
+  const update = () => {
+    const term = input.value.trim().toLowerCase();
+    const filtered = details.filter(({ node, location }) =>
+      `${node.title} ${location} ${node.id} ${node.kind}`.toLowerCase().includes(term)
+    );
+    const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+    page = Math.min(page, pageCount - 1);
+    const visible = filtered.slice(page * pageSize, (page + 1) * pageSize);
+    results.innerHTML =
+      visible
+        .map(({ node, item, location }) => {
+          const content = `${icon(item?.icon || 'circle-dot', 15)}<span><strong>${esc(node.title)}</strong><small>${esc(location)} · ${esc(node.kind)} · ${node.fileIds.length} files${node.scopeFileIds.length ? ` · ${node.scopeFileIds.length} in rule scope` : ''}</small></span>`;
+          return item
+            ? `<button class="record" ${action('drill-graph', item.id, item.kind)}>${content}</button>`
+            : `<div class="record">${content}</div>`;
+        })
+        .join('') || '<p>No omitted areas match this filter.</p>';
+    pagination.innerHTML = `<span class="quiet">${filtered.length ? `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, filtered.length)} of ${filtered.length}` : '0 results'}</span><button type="button" class="button" data-omitted-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button" data-omitted-page="1" ${page >= pageCount - 1 ? 'disabled' : ''}>Next</button>`;
+  };
+  input.addEventListener('input', () => {
+    page = 0;
+    update();
+  });
+  pagination.addEventListener('click', (event) => {
+    const control = event.target.closest('[data-omitted-page]');
+    if (!control || control.disabled) return;
+    page += Number(control.dataset.omittedPage);
+    update();
+  });
+  update();
+  input.focus();
+}
 function openPath() {
   showDialog(
     'Open repository',
@@ -189,15 +245,21 @@ function locate(item, drill) {
   if (dialog.open) dialog.close();
   const parents = ancestry(item, idx);
   focus =
-    drill && ['file', 'component', 'package', 'group', 'repository', 'symbol'].includes(item.kind)
+    drill &&
+      ['file', 'component', 'package', 'directory', 'group', 'repository', 'symbol'].includes(
+        item.kind
+      )
       ? item
       : parents.at(-2) || idx.root;
   selected = item;
   page = mapPage;
   connectionLimit = 8;
   neighborhoodId = '';
+  graphNodeLimit = 34;
   graphTransform = null;
   render();
+  const map = document.querySelector('#map-window');
+  if (map && map.getBoundingClientRect().bottom <= 0) map.scrollIntoView({ block: 'center' });
 }
 
 async function act(el) {
@@ -248,6 +310,7 @@ async function act(el) {
       break;
     case 'graph-mode':
       graphMode = id;
+      graphNodeLimit = 34;
       graphTransform = null;
       render();
       break;
@@ -271,8 +334,18 @@ async function act(el) {
       break;
     case 'toggle-external':
       includeExternal = !includeExternal;
+      graphNodeLimit = 34;
       graphTransform = null;
       render();
+      break;
+    case 'show-omitted':
+      graphNodeLimit = Math.min(200, graphNodeLimit + 50);
+      if (dialog.open) dialog.close();
+      graphTransform = null;
+      render();
+      break;
+    case 'inspect-omitted':
+      showOmittedNodes();
       break;
     case 'focus-neighborhood':
       neighborhoodId = neighborhoodId ? '' : selected?.id;
@@ -319,6 +392,7 @@ async function act(el) {
       break;
     case 'clear-scope':
       activeRule = '';
+      graphNodeLimit = 34;
       render();
       break;
     case 'edit-rule':
@@ -439,7 +513,7 @@ function render() {
     <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s ? button('Refresh', 'refresh', 'refresh-cw') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
-    ${(view.validationErrors || []).slice(-3).map((e) => `<div class="alert">Agent update rejected · ${esc(e.message ?? e)}</div>`).join('')}
+    ${view.validationErrors?.length ? `<details class="warning-details"><summary>Recent rejected agent updates (${view.validationErrors.length})</summary>${view.validationErrors.slice(-3).map((e) => `<p>${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}</details>` : ''}
     ${staleExplanations()}
     ${s?.warnings?.length ? `<details class="warning-details"><summary>${s.warnings.length} scanner notice(s)</summary>${s.warnings.map((x) => `<p>${esc(x.path || '')} ${esc(x.message ?? x)}</p>`).join('')}</details>` : ''}
     ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, repositoryWide: lensRepositoryWide })}
@@ -501,10 +575,35 @@ function mapContent(s) {
     includeExternal,
     neighborhoodId,
     overlay: currentRuleEvaluation(),
+    maxNodes: graphNodeLimit,
   });
   const hasSemantic = Boolean(view.agentAnalysis?.groups?.length || view.agentAnalysis?.relationships?.length);
+  const selectedFileIds = new Set(fileIdsFor(selected, s));
+  const selectedOwners = currentGraph.nodes.filter((node) =>
+    node.fileIds.some((fileId) => selectedFileIds.has(fileId))
+  );
+  const neighborhoodAvailable = Boolean(
+    neighborhoodId ||
+      currentGraph.nodes.some((node) => node.id === selected?.id) ||
+      currentGraph.edges.some(
+        (edge) => edge.id === selected?.id || edge.members.includes(selected?.id)
+      ) ||
+      (!['repository', 'edge', 'relationship', 'connection'].includes(selected?.kind) &&
+        selectedOwners.length === 1)
+  );
+  const neighborhoodControl = `<button type="button" class="subtle-button ${neighborhoodId ? 'chosen' : ''}" ${action('focus-neighborhood')}${neighborhoodAvailable ? '' : ' disabled title="Select a visible node or connection first"'}>${icon('focus')}${neighborhoodId ? 'Show all' : 'Neighbors'}</button>`;
   const summary = [
-    currentGraph.hiddenNodes ? `${currentGraph.hiddenNodes} lower-degree nodes hidden` : '',
+    currentGraph.omittedScopeFileIds.length
+      ? `${currentGraph.omittedScopeFileIds.length} scoped files omitted by the ${graphNodeLimit}-node display limit`
+      : '',
+    currentGraph.filteredScopeFileIds.length
+      ? `${currentGraph.filteredScopeFileIds.length} scoped files outside this neighborhood`
+      : '',
+    currentGraph.hiddenNodes ? `${currentGraph.hiddenNodes} nodes omitted by the display limit` : '',
+    currentGraph.hiddenEdges ? `${currentGraph.hiddenEdges} relationships omitted with those nodes` : '',
+    currentGraph.neighborhood?.unresolved
+      ? 'The selected item is not visible at this level; neighborhood filtering was not applied'
+      : '',
     currentGraph.hiddenInternal ? `${currentGraph.hiddenInternal} internal references summarized by their node` : '',
     currentGraph.hiddenExternal ? `${currentGraph.hiddenExternal} external references hidden` : '',
   ]
@@ -513,10 +612,10 @@ function mapContent(s) {
   return `<div class="metrics">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.files.reduce((sum, file) => sum + file.symbols.length, 0), 'braces', 'teal')}${metric('Directed relationships', s.edges.length + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench"><div class="map-column"><section class="panel map-panel"><header class="panel-head"><span>${icon('workflow', 17)} Directed architecture</span><div class="switcher"><button ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structural</button><button ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Semantic</button></div></header>
-    <div class="map-toolbar"><div class="crumbs">${icon('layers', 14)}${crumbs}</div><div class="graph-tools">${button(includeExternal ? 'Hide external' : 'External', 'toggle-external', 'package-open', includeExternal ? 'subtle-button chosen' : 'subtle-button')}${button(neighborhoodId ? 'Show all' : 'Neighbors', 'focus-neighborhood', 'focus', neighborhoodId ? 'subtle-button chosen' : 'subtle-button')}${button('', 'graph-fit', 'scan', 'icon-button')}${button('', 'search', 'search', 'icon-button')}</div></div>
+    <div class="map-toolbar"><div class="crumbs">${icon('layers', 14)}${crumbs}</div><div class="graph-tools">${button(includeExternal ? 'Hide external' : 'External', 'toggle-external', 'package-open', includeExternal ? 'subtle-button chosen' : 'subtle-button')}${neighborhoodControl}${button('', 'graph-fit', 'scan', 'icon-button')}${button('', 'search', 'search', 'icon-button')}</div></div>
     <div id="map-window" aria-label="Directed architecture graph"></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}</div></div></section>
-    ${summary ? `<div class="graph-summary">${icon('info', 14)} ${esc(summary)}</div>` : ''}${connections(s)}</div>${inspector(view, selected, idx)}</div>`;
+    ${summary ? `<div class="graph-summary"><span>${icon('info', 14)} ${esc(summary)}</span>${currentGraph.hiddenNodes ? button('Inspect omissions', 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Reveal ${Math.min(50, currentGraph.hiddenNodes)} more`, 'show-omitted', 'eye', 'subtle-button') : ''}</div>` : ''}${connections(s)}</div>${inspector(view, selected, idx)}</div>`;
 }
 
 function connections() {
@@ -537,7 +636,10 @@ function connections() {
           .map((edge) => {
             const source = currentGraph.items.get(edge.source);
             const target = currentGraph.items.get(edge.target);
-            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span>${esc(source?.title ?? edge.source)}</span>${icon('arrow-right', 14)}<span>${esc(target?.title ?? edge.target)}</span><small>${esc(edge.operation || `${edge.count} ${edge.type}`)}</small></button>`;
+            const label = edge.mixedOperation
+              ? `${edge.count} ${edge.type} · mixed operations`
+              : edge.operation || `${edge.count} ${edge.type}`;
+            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span>${esc(source?.title ?? edge.source)}</span>${icon('arrow-right', 14)}<span>${esc(target?.title ?? edge.target)}</span><small>${esc(label)}</small></button>`;
           })
           .join('')}</div>`
       : '<p class="empty">No directed relationships at this level.</p>'
