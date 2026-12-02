@@ -5,6 +5,62 @@ import path from "node:path";
 import test from "node:test";
 import { readSource, scanRepository } from "../src/analysis/scanner.js";
 import { scan as scanLegacy } from "../src/scanner.js";
+import { evaluateRule, parseRule } from "../src/server/rules.js";
+
+test("indexes inline type imports with source locations and type-only resolution", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-inline-imports-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, "package.json"), JSON.stringify({
+    name: "@fixture/models",
+    exports: { "./public": { types: "./model.ts", default: "./factory.js" } },
+  }));
+  await writeFile(path.join(root, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { module: "ESNext", moduleResolution: "Bundler" },
+  }));
+  await writeFile(path.join(root, "model.ts"), "export interface Model { id: string }\n");
+  await writeFile(path.join(root, "factory.ts"), "export function createModel() { return { id: 'one' }; }\n");
+  await writeFile(path.join(root, "types.ts"), [
+    'export type Model = import("./model.js").Model;',
+    'export type Factory = typeof import("./factory.js").createModel;',
+    'export type Missing = import("./missing.js").Missing;',
+    'export type Public = import("@fixture/models/public").Model;',
+  ].join("\n"));
+  await writeFile(path.join(root, "runtime.ts"), 'export const load = () => import("./factory.js");\n');
+
+  const snapshot = await scanRepository(root);
+  const types = snapshot.edges.filter(edge => edge.from === "types.ts").sort((a, b) => a.line - b.line);
+  const describe = edge => [edge.line, edge.specifier, edge.to, edge.kind, edge.typeOnly, edge.resolution];
+  assert.deepEqual(types.map(describe), [
+    [1, "./model.js", "model.ts", "import", true, "internal"],
+    [2, "./factory.js", "factory.ts", "import", true, "internal"],
+    [3, "./missing.js", null, "import", true, "unresolved"],
+    [4, "@fixture/models/public", "model.ts", "import", true, "internal"],
+  ]);
+  assert.deepEqual(types[3].association.exportConditions, ["types"]);
+  assert.equal(types[2].reason, "relative-target-missing");
+  assert.equal(snapshot.coverage.unresolvedInternal, 1);
+  assert.equal(snapshot.literalResolutionComplete, false);
+  assert.equal(snapshot.dependencyResolutionComplete, false);
+  const runtime = snapshot.edges.find(edge => edge.from === "runtime.ts");
+  assert.deepEqual(describe(runtime), [1, "./factory.js", "factory.ts", "dynamic-import", false, "internal"]);
+
+  const rule = parseRule(`
+id: executable-factory-boundary
+title: Block executable factory imports
+requirement: Consumers must avoid executable imports of the factory.
+categories: [Static analysis]
+scope:
+  include: [types.ts, runtime.ts]
+rationale: Consumers may depend on the factory's types without loading it.
+check:
+  kind: forbid-import
+  targets: [factory.ts]
+`);
+  const evaluation = evaluateRule(snapshot, rule);
+  assert.deepEqual(evaluation.findings.map(finding => [finding.edgeId, finding.status]), [
+    [runtime.id, "violation-found"],
+  ]);
+});
 
 test("normalized scanner schema supports map drill-down and source ranges", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-contract-"));

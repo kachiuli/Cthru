@@ -90,3 +90,39 @@ The host agent read the supporting source and submitted ten responsibilities and
 
 On Windows, `npm test` passed 87 tests and skipped the symlink test because symlink creation was unavailable. `npm run typecheck` and `npm run build` passed.
 
+## TypeScript scanner corrections against `543132b`
+
+Local and remote `main` started at `543132b2fbcdef3722eadd454986d773e78a3470` with a clean tree. The baseline regressions ran against that scanner with the new fixture tests present. The corrected checks used the same HEAD with uncommitted scanner and test changes, Node 24.18.1, and TypeScript 5.9.3.
+
+The Bundler alias fixture declares the broad wildcard first. It compares every reference to the installed TypeScript resolver.
+
+| Reference | Cthru before | TypeScript and corrected Cthru |
+| --- | --- | --- |
+| `#/feature/exact` | `src/broad/feature/exact.ts` | `src/exact.ts` |
+| `#/feature/tool` | `src/broad/feature/tool.ts` | `src/feature/tool.ts` |
+| `#/feature/missing` | `src/broad/feature/missing.ts` | Unresolved |
+| `#/fallback/tool` | `src/feature/tool.ts` | `src/feature/tool.ts` via the second replacement |
+
+The alias fixture also checks that patterns with equal prefix lengths retain declaration order and that a wildcard cannot match overlapping prefix and suffix text. The scanner now picks one pattern first and checks only its replacement paths.
+
+The baseline produced zero edges from the inline type fixture's `types.ts`. The corrected scanner records `import("./model.js").Model` at line 1 to `model.ts`, `typeof import("./factory.js").createModel` at line 2 to `factory.ts`, an unresolved `./missing.js` at line 3, and a package reference at line 4 that selects its `types` export to `model.ts`. All four are type-only. The unresolved edge clears the snapshot's completeness flags. A separate executable `import("./factory.js")` still resolves as a dynamic import. It is the only confirmed violation of the fixture's runtime import rule.
+
+The dependency snapshot version advanced so a refresh replaces older results for the same source tree.
+
+| Command | Result |
+| --- | --- |
+| `node --test --test-name-pattern 'indexes inline type imports' test/scanner-contract.test.js` against baseline scanner | Failed as expected with zero inline edges |
+| `node --test test/scanner-path-aliases.test.js` against baseline scanner | Failed as expected on the exact alias target |
+| `node --test test/scanner-path-aliases.test.js test/scanner-contract.test.js test/scanner-workspace-resolution.test.js test/scanner-conditional-exports.test.js test/scanner-condition-environment.test.js test/graph.test.js test/graph-render.test.js test/rules.test.js` | 45 passed |
+| `npm test` | 89 passed, one skipped because Windows symlink creation was unavailable |
+| `npm run typecheck` | Passed |
+| `npm run build` | Passed |
+
+### Shello acceptance for this pass
+
+The full authorized `kachiuli/shello-rewrite` checkout was at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2` with a clean working tree before and after. The corrected Cthru working tree ran `node .\src\cli.js scan "<local Shello checkout>" --budget-mib 96 --scope "**"` using an isolated `CTHRU_WORKSPACE` outside both repositories and `CTHRU_PORT=4337`.
+
+The scan took 28.7 seconds. It inventoried 4,139 files, parsed 2,292 without partial parses, excluded zero, and classified 1,846 as unsupported. One binary source file was skipped. No file hit a size limit. Of 18,036 references, 13,048 resolved internally, 4,480 were classified as external, 37 literal references remained unresolved, and 471 computed references remained unknown. The unresolved literals comprise 24 missing relative targets, two unexported workspace subpaths, and 11 references with missing or incomplete importer configuration. The missing Expo base configuration still limits mobile project coverage.
+
+In a live Chrome smoke check, I found a file from Shello with the repository search, filtered its Static analysis lens by specifier, selected an inline type dependency, and opened the source citation at the inline import. The inspector showed the resolved TypeScript target and the type-only classification. Cthru reported model enrichment unconfigured. The graph and rule checks in the command table are automated tests. Shello's dependencies, applications, tests, and CI were outside this acceptance run.
+

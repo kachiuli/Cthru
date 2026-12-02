@@ -411,7 +411,7 @@ async function inventory(requestedRoot, options) {
 
 function snapshotRevision(files, options) {
   const identity = [
-    "workspace-scan-v4",
+    "workspace-scan-v5",
     positiveLimit(options.maxFiles, MAX_FILES),
     positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES),
     positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES),
@@ -1108,6 +1108,8 @@ function extractReferences(sourceFile) {
         if (valueBindings.length) add(node, literalText(node.moduleSpecifier), "reexport", false, valueBindings);
         if (typeBindings.length) add(node, literalText(node.moduleSpecifier), "reexport", true, typeBindings);
       }
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      add(node, literalText(node.argument.literal), "import", true);
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
@@ -1911,20 +1913,32 @@ function resolveKnownBase(base, knownFiles) {
 }
 
 function aliasCandidates(specifier, config, root) {
-  const candidates = [];
-  let matched = false;
-  for (const [pattern, replacements] of Object.entries(config.options.paths ?? {})) {
-    if (!Array.isArray(replacements)) continue;
-    const wildcard = aliasWildcard(pattern, specifier);
-    if (wildcard === null) continue;
-    matched = true;
-    for (const replacement of replacements) {
-      const mapped = replacement.replace("*", wildcard);
-      const absolute = path.resolve(config.pathsBasePath ?? root, mapped);
-      if (isWithin(root, absolute)) candidates.push(toRelative(root, absolute));
+  const entries = Object.entries(config.options.paths ?? {});
+  let selected = entries.find(([pattern]) => !pattern.includes("*") && pattern === specifier) ?? null;
+  let wildcard = "";
+  if (!selected) {
+    let longestPrefix = -1;
+    for (const entry of entries) {
+      const [pattern, replacements] = entry;
+      const [prefix, suffix, extra] = pattern.split("*");
+      if (!Array.isArray(replacements) || suffix === undefined || extra !== undefined) continue;
+      if (prefix.length <= longestPrefix || specifier.length < prefix.length + suffix.length) continue;
+      if (!specifier.startsWith(prefix) || !specifier.endsWith(suffix)) continue;
+      selected = entry;
+      wildcard = specifier.slice(prefix.length, specifier.length - suffix.length);
+      longestPrefix = prefix.length;
     }
   }
-  return { matched, candidates };
+  if (!selected) return { matched: false, candidates: [] };
+  const replacements = selected[1];
+  if (!Array.isArray(replacements)) return { matched: true, candidates: [] };
+  const candidates = [];
+  for (const replacement of replacements) {
+    const mapped = replacement.replace("*", wildcard);
+    const absolute = path.resolve(config.pathsBasePath ?? root, mapped);
+    if (isWithin(root, absolute)) candidates.push(toRelative(root, absolute));
+  }
+  return { matched: true, candidates };
 }
 
 function aliasWildcard(pattern, specifier) {
