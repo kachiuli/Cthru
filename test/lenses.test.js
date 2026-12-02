@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildIndex } from '../src/web/items.js';
+import { renderLens } from '../src/web/lenses.js';
+import { inspector } from '../src/web/inspector.js';
+import { workspaceMetadata } from '../src/server/query.js';
+
+function fixture() {
+  const file = path => ({
+    id: 'file:' + encodeURIComponent(path), path, supported: true, language: 'typescript',
+    symbols: [], exports: [], analysisStatus: 'parsed'
+  });
+  const callers = Array.from({ length: 112 }, (_, n) => file(`src/client/${String(n).padStart(3, '0')}.ts`));
+  const handler = file('src/api/handler.ts');
+  const guide = file('docs/guide.md');
+  const snapshot = { name: 'fixture', files: [...callers, handler, guide], components: [], packages: [],
+    edges: callers.map((f, i) => ({
+      id: `edge:${i}`, sourceId: f.id, targetId: handler.id, kind: 'import', specifier: '../api/handler.js',
+      line: 1, resolution: 'internal'
+    })) };
+  const client = 'directory:src%2Fclient', api = 'directory:src%2Fapi';
+  const evidence = [{ fileId: guide.id, startLine: 1, endLine: 2 }];
+  const role = { nodeId: client, title: 'Request the handler result', responsibility: 'The client calls the handler.', basis: 'inferred', evidence };
+  const rel = { id: 'relationship:route', sourceId: client, targetId: api, operation: 'route()', type: 'call',
+    description: 'Invoke the handler', basis: 'inferred', inputs: [], outputs: ['Result'], effects: [], errors: [], evidence };
+  const agentAnalysis = { groups: [], roles: [role], relationships: [rel], assessments: [] };
+  const scopedRule = (id, fileId) => ({ rule: { id, title: id, categories: ['Codebase', 'Static analysis'], requirement: 'Use the interface' },
+    evaluation: { scope: [{ fileId, status: 'applies', reason: 'Included' }], evaluations: [] } });
+  const view = { snapshot, agentAnalysis, rules: [scopedRule('handler-rule', handler.id), scopedRule('documentation-only-rule', guide.id)] };
+  return { view, idx: buildIndex(snapshot, agentAnalysis), client, rel };
+}
+
+test('lens pages and searches cover every selected file and import', () => {
+  const { view, idx, client } = fixture();
+  const target = idx.getAny(client);
+  for (const [lens, list] of [['Codebase', 'files'], ['Static analysis', 'edges']]) {
+    const render = opts => renderLens(view, lens, target, idx, opts);
+    assert.match(render({}), /1–40 of 112 matched · 72 remaining/);
+    assert.match(render({ pages: { [list]: 2 } }), /81–112 of 112 matched · 0 remaining/);
+    assert.match(render({ pages: { [list]: 2 } }), /src\/client\/111.ts/);
+    assert.match(render({ filter: '111.ts' }), /1–1 of 1 matched/);
+  }
+  assert.match(renderLens(view, 'Codebase', target, idx), /Request the handler result/);
+  assert.match(renderLens(view, 'Static analysis', target, idx), /route\(\)/);
+  assert.match(inspector(view, target, idx), /The client calls the handler/);
+});
+
+test('directory relationship shows both endpoints and its citation while rules follow subjects', () => {
+  const { view, idx, rel } = fixture();
+  const item = idx.getAny(rel.id);
+  for (const lens of ['Codebase', 'Static analysis', 'Prose']) {
+    const html = renderLens(view, lens, item, idx);
+    assert.match(html, /114 inventoried context files/);
+    if (lens === 'Prose') assert.match(html, /docs\/guide.md:1/);
+    else assert.match(html, /handler-rule/);
+    assert.doesNotMatch(html, /documentation-only-rule/);
+  }
+  const html = inspector(view, item, idx);
+  assert.match(html, /Invoke the handler/);
+  assert.match(html, /docs\/guide.md:1/);
+  assert.match(html, /handler-rule/);
+  assert.doesNotMatch(html, /documentation-only-rule/);
+});
+
+test('agent and browser describe a computed reference even when all literal references resolve', () => {
+  const { view, idx } = fixture();
+  Object.assign(view.snapshot, {
+    coverage: { unresolvedInternal: 0, unresolvedConfig: 0, computedReferences: 1 },
+    literalResolutionComplete: true, dependencyResolutionComplete: false, warnings: [],
+  });
+  const metadata = workspaceMetadata(view);
+  assert.equal(metadata.literalResolutionComplete, true);
+  assert.equal(metadata.dependencyResolutionComplete, false);
+  assert.match(metadata.resolutionSummary, /1 computed reference remains unknown/);
+  assert.ok(inspector(view, idx.root, idx).includes(metadata.resolutionSummary));
+});
+
+test('inspector and lenses surface roles and connections for every supported architectural level', () => {
+  const { view, client } = fixture();
+  const file = view.snapshot.files[0];
+  const handler = view.snapshot.files.at(-2);
+  const symbol = { id: 'symbol:read', kind: 'function', name: 'read', startLine: 1, endLine: 2, parameters: [] };
+  file.symbols = [symbol];
+  const area = { path: 'src/client', name: 'client', fileIds: [file.id] };
+  view.snapshot.components = [{ ...area, id: 'component:client' }];
+  view.snapshot.packages = [{ ...area, id: 'package:client' }];
+  const evidence = [{ fileId: file.id, startLine: 1, endLine: 2 }];
+  view.agentAnalysis.groups = [{ ...area, id: 'group:client', title: 'Client feature', parentId: 'repository', evidence }];
+  const nodes = ['package:client', 'component:client', client, file.id, symbol.id, 'group:client'];
+  view.agentAnalysis.roles = nodes.map(nodeId => ({
+    nodeId, title: 'Role of ' + nodeId, responsibility: 'Read the result.', basis: 'inferred', evidence,
+  }));
+  view.agentAnalysis.relationships = nodes.map((sourceId, i) => ({
+    id: 'relationship:read-' + i, type: 'call', sourceId, targetId: handler.id,
+    operation: 'operation-' + i, description: 'Read the result.', basis: 'inferred', evidence,
+  }));
+  const idx = buildIndex(view.snapshot, view.agentAnalysis);
+  for (const [i, id] of nodes.entries()) {
+    const item = idx.getAny(id);
+    assert.ok(inspector(view, item, idx).includes('Role of ' + id), id);
+    assert.ok(renderLens(view, 'Codebase', item, idx).includes('Role of ' + id), id);
+    assert.ok(renderLens(view, 'Static analysis', item, idx).includes('operation-' + i), id);
+  }
+});

@@ -60,7 +60,11 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
     '--offset',
     '40',
     '--limit',
-    '2'
+    '2',
+    '--snapshot',
+    located.snapshotRevision,
+    '--state',
+    located.stateRevision
   );
   assert.equal(selectedPage.total, 56);
   assert.equal(selectedPage.returned, 2);
@@ -83,6 +87,13 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.deepEqual(draft.preview.included, [workspace.state().snapshot.files[0].id]);
   await cmd('rule-save', ruleFile, '--state', String(draft.stateRevision));
   assert.equal(workspace.state().rules[0].rule.id, 'room-contract');
+  for (const [option, revision, code] of [
+    ['--state', located.stateRevision, 'STATE_STALE'],
+    ['--snapshot', 'sha256:obsolete', 'SNAPSHOT_STALE'],
+  ]) {
+    await assert.rejects(cmd('query', 'files', '--offset', '42', option, revision), error =>
+      error.code === 3 && JSON.parse(error.stderr).code === code);
+  }
   await assert.rejects(cmd('rule-save', ruleFile, '--state', String(draft.stateRevision)), (error) => {
     assert.equal(error.code, 3);
     assert.ok(JSON.parse(error.stderr).error);

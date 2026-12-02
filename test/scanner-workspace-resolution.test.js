@@ -100,8 +100,13 @@ test("resolves pnpm public exports through per-package TypeScript output mapping
     packagePath: "packages/core",
     packageName: "@acme/core",
     publicSubpath: "./feature",
+    activeConditions: ["default", "node", "node-addons", "module-sync", "import"],
     exportTarget: "./dist/feature.js",
     exportConditions: ["default"],
+    exportTargets: [
+      { target: "./dist/feature.d.ts", conditions: ["types"] },
+      { target: "./dist/feature.js", conditions: ["default"] },
+    ],
     configPath: "packages/core/tsconfig.json",
     rootDir: "packages/core/src",
     outDir: "packages/core/dist",

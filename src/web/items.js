@@ -1,3 +1,5 @@
+import { createFilesForNode } from '../selection.js';
+
 export const esc = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
@@ -138,6 +140,7 @@ function physicalTree(snapshot) {
   }
   return {
     directories,
+    descendantFiles,
     packages,
     fileParents,
     rootChildIds: [...rootPackageIds, ...rootDirectoryIds, ...rootFileIds],
@@ -204,6 +207,14 @@ export function buildIndex(s, analysis = {}) {
       { displayPriority: directory.displayPriority }
     );
   }
+  // A package path is also a valid directory endpoint for agent records and search.
+  for (const pkg of physical.packages.values()) {
+    if (pkg.path === '.') continue;
+    const id = directoryId(pkg.path);
+    const fileIds = physical.descendantFiles.get(pkg.path) ?? [];
+    add('directory', id, basename(pkg.path), `${fileIds.length} files`, 'folder-tree', 'blue',
+      { ...pkg, id, fileIds, parentId: pkg.id, parentKind: 'package' });
+  }
   for (const f of s.files) {
     const parent = physical.fileParents.get(f.id);
     add(
@@ -265,6 +276,7 @@ export function buildIndex(s, analysis = {}) {
     roles,
     get,
     getAny,
+    filesForNode: createFilesForNode(s, analysis),
     physicalChildren,
     physicalForPath,
     root: get('repository', 'repository'),

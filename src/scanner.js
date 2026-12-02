@@ -79,6 +79,7 @@ const BUILT_INS = new Set([
 export async function scan(requestedRoot, options = {}) {
   const maxAnalyzedFileBytes = positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES);
   const maxTotalAnalyzedBytes = positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES);
+  const configuredConditions = normalizeCustomConditions(options.conditions);
   const inScope = picomatch(options.scope ?? ["**"], { dot: true });
   const { root, warnings, discovered, collection } = await inventory(requestedRoot, options);
 
@@ -203,6 +204,7 @@ export async function scan(requestedRoot, options = {}) {
           packageDirectories,
           reference.typeOnly,
           reference.kind,
+          configuredConditions,
         );
       const edgeKey = [
         filePath,
@@ -276,6 +278,7 @@ export async function scan(requestedRoot, options = {}) {
     unresolvedInternal: edges.filter(edge => knownInternalUnresolvedKinds.has(edge.resolutionKind)).length,
     unresolvedConfig: edges.filter(edge => ["config-incomplete", "missing-config"].includes(edge.resolutionKind)).length,
     unresolvedWorkspace: edges.filter(edge => edge.resolutionKind === "workspace-unresolved").length,
+    missingWorkspaceDeclarations: edges.filter(edge => edge.reason === "workspace-declaration-target-missing").length,
     computedReferences: edges.filter(edge => edge.computed).length,
     externalReferences: edges.filter(edge => edge.status === "external").length,
   };
@@ -290,6 +293,22 @@ export async function scan(requestedRoot, options = {}) {
     }))
     .sort((left, right) => left.path.localeCompare(right.path));
 
+  const analysisComplete = files.every((file) => !file.supported || file.analysisComplete)
+    && !warnings.some((warning) => [
+      "analysis-size-limit",
+      "binary-source",
+      "directory-read-error",
+      "file-limit-reached",
+      "package-json-error",
+      "read-error",
+      "stat-error",
+      "symlink-skipped",
+    ].includes(warning.code));
+  const literalResolutionComplete = analysisComplete
+    && coverage.unresolvedInternal === 0
+    && coverage.unresolvedConfig === 0
+    && !warnings.some((warning) => ["config-error", "config-extends-skipped", "workspace-config-error"].includes(warning.code));
+
   return {
     root,
     name: packageDirectories.get(".")?.name ?? path.basename(root),
@@ -300,20 +319,9 @@ export async function scan(requestedRoot, options = {}) {
     packages,
     edges,
     warnings,
-    analysisComplete: files.every((file) => !file.supported || file.analysisComplete)
-      && !warnings.some((warning) => [
-        "analysis-size-limit",
-        "binary-source",
-        "directory-read-error",
-        "file-limit-reached",
-        "package-json-error",
-        "read-error",
-        "stat-error",
-        "symlink-skipped",
-      ].includes(warning.code)),
-    dependencyResolutionComplete: coverage.unresolvedInternal === 0
-      && coverage.unresolvedConfig === 0
-      && !warnings.some((warning) => ["config-error", "config-extends-skipped", "workspace-config-error"].includes(warning.code)),
+    analysisComplete,
+    literalResolutionComplete,
+    dependencyResolutionComplete: literalResolutionComplete && coverage.computedReferences === 0,
   };
 }
 
@@ -395,11 +403,12 @@ async function inventory(requestedRoot, options) {
 
 function snapshotRevision(files, options) {
   const identity = [
-    "workspace-scan-v2",
+    "workspace-scan-v3",
     positiveLimit(options.maxFiles, MAX_FILES),
     positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES),
     positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES),
     [...new Set(options.scope ?? ["**"])].sort(),
+    normalizeCustomConditions(options.conditions).sort(),
   ];
   const hash = createHash("sha256").update(JSON.stringify(identity));
   for (const file of files) hash.update(`\n${file.path}\0${file.hash}`);
@@ -580,13 +589,18 @@ function normalizePackageExports(exportsValue) {
     && Object.keys(exportsValue).some((key) => key.startsWith("."))
     ? Object.entries(exportsValue)
     : [[".", exportsValue]];
-  return entries.map(([key, value]) => ({ key, targets: flattenExportTargets(value) }));
+  return entries.map(([key, value]) => ({
+    key,
+    targetTree: value,
+    targets: flattenExportTargets(value),
+  }));
 }
 
 function flattenExportTargets(value, conditions = []) {
+  if (value === null) return [{ target: null, conditions, blocked: true }];
   if (typeof value === "string") return [{ target: value, conditions }];
   if (Array.isArray(value)) return value.flatMap((candidate) => flattenExportTargets(candidate, conditions));
-  if (!value || typeof value !== "object") return [];
+  if (typeof value !== "object") return [{ target: value, conditions, invalid: true }];
   return Object.entries(value).flatMap(([condition, candidate]) => (
     flattenExportTargets(candidate, [...conditions, condition])
   ));
@@ -1092,7 +1106,17 @@ function extractReferences(sourceFile) {
   return references;
 }
 
-function resolveReference(specifier, fromFile, root, configIndex, knownFiles, packageDirectories, typeOnly = false, referenceKind = "import") {
+function resolveReference(
+  specifier,
+  fromFile,
+  root,
+  configIndex,
+  knownFiles,
+  packageDirectories,
+  typeOnly = false,
+  referenceKind = "import",
+  configuredConditions = [],
+) {
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
   if (BUILT_INS.has(specifier)) {
@@ -1135,6 +1159,7 @@ function resolveReference(specifier, fromFile, root, configIndex, knownFiles, pa
     knownFiles,
     typeOnly,
     referenceKind,
+    configuredConditions,
   );
   if (workspaceResolution) return { ...workspaceResolution, configContext };
 
@@ -1165,6 +1190,28 @@ function resolveReference(specifier, fromFile, root, configIndex, knownFiles, pa
   const importer = packageDetailsForFile(fromFile, packageDirectories);
   const packageName = packageNameFromSpecifier(specifier);
   const declaration = importer.details?.dependencyDeclarations?.get(packageName) ?? null;
+  if (declaration?.workspaceProtocol) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "workspace-unresolved",
+      configContext,
+      reason: "workspace-declaration-target-missing",
+      workspaceDeclaration: {
+        importerPackagePath: importer.path,
+        importerPackageName: importer.details?.name ?? null,
+        targetPackagePath: null,
+        targetPackageName: packageName,
+        targetWorkspaceDeclared: null,
+        targetPresent: false,
+        declared: true,
+        field: declaration.field,
+        specifier: declaration.specifier,
+        workspaceProtocol: true,
+      },
+      dependencyDeclaration: { packageName, ...declaration },
+    };
+  }
   if (declaration) {
     return {
       to: null,
@@ -1186,7 +1233,17 @@ function resolveReference(specifier, fromFile, root, configIndex, knownFiles, pa
   return { to: null, status: "external", resolutionKind: "external", configContext };
 }
 
-function resolveWorkspacePackage(specifier, fromFile, root, configIndex, packageDirectories, knownFiles, typeOnly, referenceKind) {
+function resolveWorkspacePackage(
+  specifier,
+  fromFile,
+  root,
+  configIndex,
+  packageDirectories,
+  knownFiles,
+  typeOnly,
+  referenceKind,
+  configuredConditions,
+) {
   const packages = [...packageDirectories]
     .filter(([, details]) => typeof details.name === "string" && details.name.length > 0)
     .sort((left, right) => right[1].name.length - left[1].name.length);
@@ -1237,57 +1294,103 @@ function resolveWorkspacePackage(specifier, fromFile, root, configIndex, package
           },
         };
       }
-      if (exportMatch.targets.length === 0) {
+      const importerConditions = compilerContextForFile(fromFile, configIndex).config.options.customConditions;
+      const activeConditions = activeExportConditions(
+        typeOnly,
+        referenceKind,
+        [...configuredConditions, ...normalizeCustomConditions(importerConditions)],
+      );
+      const exportTarget = selectPackageExport(exportMatch.targetTree, activeConditions);
+      if (exportTarget.status === "no-match") {
+        return {
+          to: null,
+          status: "unresolved",
+          resolutionKind: "workspace-unresolved",
+          reason: "export-conditions-not-active",
+          workspaceDeclaration,
+          association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions),
+        };
+      }
+      if (exportTarget.status === "blocked") {
         return {
           to: null,
           status: "unresolved",
           resolutionKind: "workspace-unresolved",
           reason: "subpath-blocked",
           workspaceDeclaration,
-          association: {
-            kind: "package-export",
-            packagePath,
-            packageName: details.name,
-            publicSubpath: exportMatch.key,
-            exportTargets: [],
-          },
+          association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget),
         };
       }
-      const targets = prioritizedExportTargets(exportMatch.targets, typeOnly, referenceKind);
-      for (const exportTarget of targets) {
-        const expandedTarget = exportTarget.target.replaceAll("*", exportMatch.wildcard ?? "");
-        if (!expandedTarget.startsWith("./")) continue;
-        const outputPath = path.posix.normalize(`${prefix}${expandedTarget.slice(2)}`);
-        const direct = resolveKnownBase(outputPath, knownFiles);
-        if (direct) {
-          return {
-            to: direct,
-            status: "resolved",
-            resolutionKind: "workspace-export",
-            workspaceDeclaration,
-            association: packageExportAssociation(packagePath, details.name, exportMatch, exportTarget, expandedTarget, direct),
-          };
-        }
-        const sourceAssociation = associateOutputWithSource(
-          root,
-          packagePath,
-          details.name,
-          outputPath,
-          exportMatch,
-          exportTarget,
-          expandedTarget,
-          configIndex,
-          knownFiles,
-        );
-        if (sourceAssociation) {
-          return {
-            to: sourceAssociation.sourcePath,
-            status: "resolved",
-            resolutionKind: "source-output",
-            workspaceDeclaration,
-            association: sourceAssociation,
-          };
-        }
+      if (exportTarget.status === "invalid") {
+        return {
+          to: null,
+          status: "unresolved",
+          resolutionKind: "workspace-unresolved",
+          reason: exportTarget.reason,
+          workspaceDeclaration,
+          association: packageExportDetails(
+            packagePath,
+            details.name,
+            exportMatch,
+            activeConditions,
+            exportTarget,
+            typeof exportTarget.target === "string" ? exportTarget.target : null,
+          ),
+        };
+      }
+      const expandedTarget = exportTarget.target.replaceAll("*", exportMatch.wildcard ?? "");
+      const expandedValidation = validatePackageExportTarget(expandedTarget);
+      if (!expandedValidation.valid) {
+        return {
+          to: null,
+          status: "unresolved",
+          resolutionKind: "workspace-unresolved",
+          reason: expandedValidation.reason,
+          workspaceDeclaration,
+          association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
+        };
+      }
+      const outputPath = path.posix.normalize(`${prefix}${expandedTarget.slice(2)}`);
+      if (!isWithinPackagePath(packagePath, outputPath)) {
+        return {
+          to: null,
+          status: "unresolved",
+          resolutionKind: "workspace-unresolved",
+          reason: "export-target-outside-package",
+          workspaceDeclaration,
+          association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
+        };
+      }
+      const direct = resolveKnownBase(outputPath, knownFiles);
+      if (direct) {
+        return {
+          to: direct,
+          status: "resolved",
+          resolutionKind: "workspace-export",
+          workspaceDeclaration,
+          association: packageExportAssociation(packagePath, details.name, exportMatch, exportTarget, expandedTarget, direct, activeConditions),
+        };
+      }
+      const sourceAssociation = associateOutputWithSource(
+        root,
+        packagePath,
+        details.name,
+        outputPath,
+        exportMatch,
+        exportTarget,
+        expandedTarget,
+        configIndex,
+        knownFiles,
+        activeConditions,
+      );
+      if (sourceAssociation) {
+        return {
+          to: sourceAssociation.sourcePath,
+          status: "resolved",
+          resolutionKind: "source-output",
+          workspaceDeclaration,
+          association: sourceAssociation,
+        };
       }
       return {
         to: null,
@@ -1295,13 +1398,7 @@ function resolveWorkspacePackage(specifier, fromFile, root, configIndex, package
         resolutionKind: "workspace-unresolved",
         reason: "export-target-not-in-inventory",
         workspaceDeclaration,
-        association: {
-          kind: "package-export",
-          packagePath,
-          packageName: details.name,
-          publicSubpath: exportMatch.key,
-          exportTargets: targets.map((target) => ({ ...target })),
-        },
+        association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
       };
     }
 
@@ -1353,35 +1450,108 @@ function matchPublicExport(publicExports, subpath) {
   return patterns.length > 0 ? { ...patterns[0].entry, wildcard: patterns[0].wildcard } : null;
 }
 
-function prioritizedExportTargets(targets, typeOnly, referenceKind) {
-  return [...targets].sort((left, right) => {
-    const score = (target) => {
-      const typeTarget = target.conditions.includes("types") || /\.d\.[cm]?ts$/.test(target.target);
-      if (typeOnly) return typeTarget ? 0 : 1;
-      if (typeTarget) return 2;
-      const preferred = referenceKind === "require"
-        ? ["require", "node", "default"]
-        : ["import", "node", "default"];
-      if (target.conditions.includes(preferred[0])) return 0;
-      return target.conditions.some((condition) => preferred.slice(1).includes(condition)) ? 1 : 2;
-    };
-    return score(left) - score(right);
-  });
+function activeExportConditions(typeOnly, referenceKind, customConditions = []) {
+  const conditions = new Set(["default", "node", "node-addons", "module-sync"]);
+  conditions.add(referenceKind === "require" ? "require" : "import");
+  if (typeOnly) conditions.add("types");
+  for (const condition of normalizeCustomConditions(customConditions)) conditions.add(condition);
+  return conditions;
 }
 
-function packageExportAssociation(packagePath, packageName, exportMatch, exportTarget, expandedTarget, sourcePath) {
+function selectPackageExport(target, activeConditions, conditions = []) {
+  if (typeof target === "string") {
+    const validation = validatePackageExportTarget(target);
+    return validation.valid
+      ? { status: "selected", target, conditions }
+      : { status: "invalid", target, conditions, reason: validation.reason };
+  }
+  if (target === null) return { status: "blocked", target: null, conditions, blocked: true };
+  if (Array.isArray(target)) {
+    if (target.length === 0) return { status: "blocked", target: null, conditions, blocked: true };
+    let lastFallback = null;
+    for (const candidate of target) {
+      const selected = selectPackageExport(candidate, activeConditions, conditions);
+      if (selected.status === "selected") return selected;
+      if (selected.status === "invalid" || selected.status === "blocked") lastFallback = selected;
+      // Node fallback arrays skip invalid targets, null targets, and condition
+      // objects with no active branch. A valid selected path is terminal even
+      // when the corresponding file is absent.
+    }
+    return lastFallback ?? { status: "blocked", target: null, conditions, blocked: true };
+  }
+  if (!target || typeof target !== "object") {
+    return { status: "invalid", target, conditions, reason: "invalid-export-target" };
+  }
+  if (Object.keys(target).some(isArrayIndexProperty)) {
+    return { status: "invalid", target: null, conditions, reason: "invalid-export-condition-key" };
+  }
+  for (const [condition, candidate] of Object.entries(target)) {
+    if (condition !== "default" && !activeConditions.has(condition)) continue;
+    const selected = selectPackageExport(candidate, activeConditions, [...conditions, condition]);
+    if (selected.status !== "no-match") return selected;
+  }
+  return { status: "no-match", target: null, conditions };
+}
+
+function validatePackageExportTarget(target) {
+  if (!target.startsWith("./")) return { valid: false, reason: "invalid-export-target" };
+  const pathPart = target.slice(2).split(/[?#]/, 1)[0];
+  const segments = pathPart.split(/[\\/]/);
+  for (const segment of segments) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return { valid: false, reason: "invalid-export-target" };
+    }
+    if (
+      decoded === ""
+      || decoded === "."
+      || decoded === ".."
+      || decoded.includes("/")
+      || decoded.includes("\\")
+      || decoded.toLowerCase() === "node_modules"
+    ) {
+      return { valid: false, reason: "export-target-outside-package" };
+    }
+  }
+  return { valid: true };
+}
+
+function isArrayIndexProperty(value) {
+  if (!/^(?:0|[1-9]\d*)$/.test(value)) return false;
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 && number < 0xffffffff;
+}
+
+function isWithinPackagePath(packagePath, candidate) {
+  if (path.posix.isAbsolute(candidate) || candidate === ".." || candidate.startsWith("../")) return false;
+  return packagePath === "."
+    ? true
+    : candidate.startsWith(`${packagePath}/`);
+}
+
+function packageExportDetails(packagePath, packageName, exportMatch, activeConditions, exportTarget = null, expandedTarget = null) {
   return {
     kind: "package-export",
     packagePath,
     packageName,
     publicSubpath: exportMatch.key,
+    activeConditions: [...activeConditions],
     exportTarget: expandedTarget,
-    exportConditions: exportTarget.conditions,
+    exportConditions: exportTarget?.conditions ?? [],
+    exportTargets: exportMatch.targets.map((target) => ({ ...target })),
+  };
+}
+
+function packageExportAssociation(packagePath, packageName, exportMatch, exportTarget, expandedTarget, sourcePath, activeConditions) {
+  return {
+    ...packageExportDetails(packagePath, packageName, exportMatch, activeConditions, exportTarget, expandedTarget),
     sourcePath,
   };
 }
 
-function associateOutputWithSource(root, packagePath, packageName, outputPath, exportMatch, exportTarget, expandedTarget, configIndex, knownFiles) {
+function associateOutputWithSource(root, packagePath, packageName, outputPath, exportMatch, exportTarget, expandedTarget, configIndex, knownFiles, activeConditions) {
   const targetContext = compilerContextForFile(`${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`, configIndex);
   const rootDir = targetContext.config.options.rootDir;
   const outDir = targetContext.config.options.outDir;
@@ -1395,12 +1565,8 @@ function associateOutputWithSource(root, packagePath, packageName, outputPath, e
   const sourcePath = resolveKnownBase(sourceBase, knownFiles);
   if (!sourcePath) return null;
   return {
+    ...packageExportDetails(packagePath, packageName, exportMatch, activeConditions, exportTarget, expandedTarget),
     kind: "rootDir-outDir",
-    packagePath,
-    packageName,
-    publicSubpath: exportMatch.key,
-    exportTarget: expandedTarget,
-    exportConditions: exportTarget.conditions,
     configPath: targetContext.path,
     rootDir: toRelative(root, rootDir),
     outDir: toRelative(root, outDir),
@@ -1680,6 +1846,16 @@ function isWithin(root, candidate) {
 function positiveLimit(value, fallback) {
   const number = Number(value);
   return Number.isSafeInteger(number) && number > 0 ? number : fallback;
+}
+
+function normalizeCustomConditions(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((condition) => (
+    typeof condition === "string"
+      && condition.length > 0
+      && !condition.startsWith(".")
+      && !condition.includes(",")
+  )))];
 }
 
 function toRelative(root, absolute) {

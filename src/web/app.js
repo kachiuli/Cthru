@@ -1,4 +1,6 @@
 import './style.css';
+import './lenses.css';
+import './inspector.css';
 import {
   esc,
   icon,
@@ -27,6 +29,7 @@ const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
 let view, idx, focus, selected;
+let lensPages = {};
 let page = mapPage,
   offset = 0,
   filter = '',
@@ -89,6 +92,7 @@ function accept(next, reset = false) {
     ruleId = '';
     offset = 0;
     filter = '';
+    lensPages = {};
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
     includeExternal = false;
     neighborhoodId = '';
@@ -136,18 +140,16 @@ function showSearch() {
   const input = document.querySelector('#search-query');
   const update = () => {
     const term = input.value.trim().toLowerCase();
-    const hits = [...idx.items.values()].filter(
-      (x) =>
-        x.kind !== 'edge' &&
-        x.kind !== 'repository' &&
-        (x.title + ' ' + (x.file?.path ?? '')).toLowerCase().includes(term)
-    );
+    const hits = [...idx.items.values()].filter(x => x.kind !== 'edge' && x.kind !== 'repository'
+      && [x.id, x.title, x.record.path, x.file?.path, x.role?.title].some(value => value?.toLowerCase().includes(term)));
+    const exact = x => [x.id, x.record.path, x.title].some(value => value?.toLowerCase() === term);
+    if (term) hits.sort((a, b) => Number(exact(b)) - Number(exact(a)));
     document.querySelector('#search-results').innerHTML =
       hits
         .slice(0, 35)
         .map(
           (x) =>
-            `<button class="record" ${action('locate', x.id, x.kind)}>${icon(x.icon)}<span><strong>${esc(x.title)}</strong><small>${esc(x.file?.path || x.kind)}</small></span></button>`
+            `<button class="record" ${action('locate', x.id, x.kind)}>${icon(x.icon)}<span><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.record.path || x.file?.path || x.id)}</small></span></button>`
         )
         .join('') || '<p>No matches.</p>';
   };
@@ -278,6 +280,7 @@ async function act(el) {
   if (!view.snapshot) return openPath();
   switch (a) {
     case 'page':
+      lensPages = {};
       if (!(cats.includes(page) && cats.includes(id))) filter = '';
       page = id;
       offset = 0;
@@ -353,8 +356,14 @@ async function act(el) {
       render();
       break;
     case 'lens-context':
+      lensPages = {};
       lensRepositoryWide = id === 'repository';
       render();
+      break;
+    case 'lens-page':
+      lensPages[kind] = Number(id);
+      render();
+      document.querySelector(`[data-lens-list="${kind}"]`)?.scrollIntoView({ block: 'start' });
       break;
     case 'source':
       await displaySource(id, Number(el.dataset.line) || 1, Number(el.dataset.end) || 80);
@@ -456,6 +465,7 @@ document.addEventListener('dblclick', (event) => {
 app.addEventListener('input', (event) => {
   if (event.target.id === 'lens-search') {
     filter = event.target.value;
+    lensPages = {};
     offset = 0;
     render();
     const input = document.querySelector('#lens-search');
@@ -516,7 +526,7 @@ function render() {
     ${view.validationErrors?.length ? `<details class="warning-details"><summary>Recent rejected agent updates (${view.validationErrors.length})</summary>${view.validationErrors.slice(-3).map((e) => `<p>${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}</details>` : ''}
     ${staleExplanations()}
     ${s?.warnings?.length ? `<details class="warning-details"><summary>${s.warnings.length} scanner notice(s)</summary>${s.warnings.map((x) => `<p>${esc(x.path || '')} ${esc(x.message ?? x)}</p>`).join('')}</details>` : ''}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, repositoryWide: lensRepositoryWide })}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');

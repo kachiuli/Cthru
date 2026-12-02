@@ -32,6 +32,8 @@ The scanner extracts imports and re-exports, including explicit type-only refere
 
 The four **Poteto** lenses follow the selection. **Codebase** shows structure, **Static analysis** shows references and check results, **Verification** shows relevant test candidates and evidence, and **Prose** shows guidance and requirements. The repository-wide option restores the full inventory. Agent assessments carry their reasoning and uncertainty. Discovered tests have unknown execution status.
 
+Use **Previous** and **Next** under each evidence list to browse every match. Filtering searches the whole list and preserves the map selection. Map search accepts a directory's full repository-relative path or its stable ID. For an investigated connection, the lenses include supporting citations and show rules for the endpoint files.
+
 ## Rules and storage
 
 Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates configured targets. Type-only imports are excluded from executable checks. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
@@ -45,5 +47,7 @@ The scanner covers JS, JSX, TS, TSX, and modern module extensions. It inventorie
 For a larger repository, use `node src/cli.js scan "C:\code\subject" --budget-mib 96`. The JSON result reports parsed, excluded, unsupported and skipped files, elapsed scan time and dependency resolution coverage. Optional repeated `--scope` globs select source to parse while retaining the file inventory. Scan settings persist with the checkout.
 
 Workspace manifests and per-project TypeScript settings supply package boundaries, inherited aliases and public exports. When a public export points at an unbuilt output, the inspector shows the declared target and any source association supported by `rootDir` and `outDir`. Review missing configuration, unresolved internal references and computed imports before drawing conclusions about dependencies.
+
+Cthru selects applicable conditional exports in declaration order. A blocked or unavailable target remains visible as an unresolved reference. Coverage reports missing workspace dependencies separately from external packages. Computed references remain unknown even when every literal import can be classified.
 
 The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent. Run `npm test`, `npm run typecheck`, and `npm run build` to verify the checkout. [Real-repository verification](VERIFICATION.md)

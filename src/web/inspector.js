@@ -8,9 +8,9 @@ import {
   revision,
   edgeLabel,
   itemLink,
-  memberIds,
 } from "./items.js";
-import "./inspector.css";
+import { recordRelevantToSelection, selectionFiles } from "../selection.js";
+import { resolutionSummary } from "../resolution-status.js";
 
 const section = (label, body, className = "") =>
   `<section class="detail-section ${className}"><h4>${esc(label)}</h4>${body}</section>`;
@@ -59,29 +59,6 @@ function linkedNodeList(values, idx) {
 
 function lookupItem(idx, id) {
   return idx.getAny(id) ?? null;
-}
-
-function selectionFiles(item, view, idx) {
-  const filesFor = (id) => {
-    const endpoint = idx.getAny(id);
-    return endpoint ? memberIds(endpoint, view.snapshot) : [];
-  };
-  if (item.kind === "relationship")
-    return [...new Set([item.record.sourceId, item.record.targetId].flatMap(filesFor))];
-  if (item.kind === "edge")
-    return [item.record.sourceId, item.record.targetId].filter(Boolean);
-  if (item.kind === "connection") {
-    const endpoints = new Set([item.record.source, item.record.target]);
-    for (const id of item.record.members ?? []) {
-      const record = idx.getAny(id)?.record;
-      if (record) {
-        endpoints.add(record.sourceId);
-        endpoints.add(record.targetId);
-      }
-    }
-    return [...new Set([...endpoints].flatMap(filesFor))];
-  }
-  return memberIds(item, view.snapshot);
 }
 
 function contractDetails(record, idx) {
@@ -151,11 +128,11 @@ function agentConnection(record, idx) {
   </section>`;
 }
 
-function structuralFacts(item, idx, view) {
+function structuralFacts(item, idx, view, subjects) {
   const snapshot = view.snapshot;
   const file = item.file;
   const record = item.record;
-  const ids = new Set(selectionFiles(item, view, idx));
+  const ids = new Set(subjects);
   const incoming = snapshot.edges.filter((edge) => ids.has(edge.targetId));
   const outgoing = snapshot.edges.filter((edge) => ids.has(edge.sourceId));
   let html = "";
@@ -170,10 +147,11 @@ function structuralFacts(item, idx, view) {
         row("Skipped by limits / errors", `${c.skippedByLimit} / ${c.skippedByError}`) +
         row("Resolved / unresolved internal references", `${c.resolvedInternal} / ${c.unresolvedInternal}`) +
         row("Unresolved workspace imports", c.unresolvedWorkspace) +
+        row("References to absent workspace packages", c.missingWorkspaceDeclarations ?? 0) +
         row("Unresolved without compiler context", c.unresolvedConfig ?? 0) +
         row("External references", c.externalReferences) +
         row("Computed references", c.computedReferences) +
-        row("Resolution coverage", snapshot.dependencyResolutionComplete ? "Complete for scanned references" : "Incomplete") +
+        row("Resolution coverage", resolutionSummary(snapshot)) +
         row("Parsing scope", (snapshot.scanSettings?.scope ?? ["**"]).join(", ")));
     }
     html += section(
@@ -237,7 +215,8 @@ function structuralFacts(item, idx, view) {
       row(
         "Parsed source files",
         snapshot.files.filter(
-          (candidate) => candidate.supported && ids.has(candidate.id),
+          (candidate) => ids.has(candidate.id) &&
+            (candidate.analysisStatus ? ["parsed", "partial"].includes(candidate.analysisStatus) : candidate.supported && candidate.analysisComplete),
         ).length,
       ) +
         row("Imports from here", outgoing.length) +
@@ -345,12 +324,15 @@ function structuralFacts(item, idx, view) {
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;
-    if (association?.exportTarget || association?.kind === "rootDir-outDir") {
+    if (association?.publicSubpath || association?.kind === "rootDir-outDir") {
       const inferred = association.kind === "rootDir-outDir";
       html += section(inferred ? "Source inferred from declared build settings" : "Package declaration",
         (association.publicSubpath ? row("Public export", association.publicSubpath) : "") +
-        row(association.exportTarget ? "Declared target" : "Referenced output", association.exportTarget ?? association.outputPath) +
-        (association.exportConditions?.length ? row("Conditions", association.exportConditions.join(" → ")) : "") +
+        (association.exportTarget ? row("Declared target", association.exportTarget) :
+          record.reason === "subpath-blocked" ? row("Declared target", "Blocked") :
+          association.outputPath ? row("Referenced output", association.outputPath) : "") +
+        (association.activeConditions?.length ? row("Active conditions", association.activeConditions.join(", ")) : "") +
+        (association.exportConditions?.length ? row("Selected branch", association.exportConditions.join(" → ")) : "") +
         (inferred ? row("Compiler project", association.configPath) +
           row("Source / output roots", `${association.rootDir} → ${association.outDir}`) +
           row("Associated source", association.sourcePath) : ""));
@@ -451,35 +433,9 @@ function relevantAgentRecords(view, item, fileIds, idx) {
   const role = (analysis.roles ?? []).find(
     (candidate) => candidate.nodeId === item.id,
   );
-  const groups = (analysis.groups ?? []).filter(
-    (group) =>
-      group.id === item.id || group.fileIds?.some((fileId) => ids.has(fileId)),
-  );
-  const relationships = (analysis.relationships ?? []).filter(
-    (relationship) => {
-      if (item.kind === "connection")
-        return item.record.members?.includes(relationship.id) ?? false;
-      if (item.kind === "edge")
-        return (
-          relationship.sourceId === item.record.sourceId &&
-          relationship.targetId === item.record.targetId
-        );
-      if (
-        relationship.id === item.id ||
-        relationship.sourceId === item.id ||
-        relationship.targetId === item.id
-      )
-        return true;
-      if (item.kind === "symbol") return false;
-      const endpoints = [relationship.sourceId, relationship.targetId].flatMap(
-        (id) => {
-          const endpoint = idx.getAny(id);
-          return endpoint ? memberIds(endpoint, view.snapshot) : [];
-        },
-      );
-      return endpoints.some((id) => ids.has(id));
-    },
-  );
+  const relevant = record => recordRelevantToSelection(record, item, ids, idx.filesForNode);
+  const groups = (analysis.groups ?? []).filter(relevant);
+  const relationships = (analysis.relationships ?? []).filter(relevant);
   return { role, groups, relationships };
 }
 
@@ -531,14 +487,14 @@ function ruleContent(view, fileIds, idx) {
 
 /** Render extracted facts and source-backed coding-agent interpretation without requiring a provider key. */
 export function inspector(view, item, idx) {
-  const fileIds = selectionFiles(item, view, idx);
+  const { subjectFileIds: fileIds } = selectionFiles(item, idx.filesForNode, view.snapshot, view.agentAnalysis);
   const { role, groups, relationships } = relevantAgentRecords(
     view,
     item,
     fileIds,
     idx,
   );
-  const facts = structuralFacts(item, idx, view);
+  const facts = structuralFacts(item, idx, view, fileIds);
   const primaryAnalysis = role
     ? agentRole(role, idx)
     : item.kind === "relationship"

@@ -206,6 +206,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
     warnings: legacySnapshot.warnings,
     coverage: legacySnapshot.coverage,
     analysisComplete: legacySnapshot.analysisComplete,
+    literalResolutionComplete: legacySnapshot.literalResolutionComplete,
     dependencyResolutionComplete: legacySnapshot.dependencyResolutionComplete,
   };
 }

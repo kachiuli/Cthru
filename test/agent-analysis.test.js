@@ -597,8 +597,12 @@ test('legacy records retain verified structural roles and stale uncertain semant
   delete persisted.agentAnalysis.groups[0].semanticFingerprint;
   for (const record of persisted.agentAnalysis.roles) {
     delete record.semanticDependencies;
+    delete record.structuralDependencies;
+    delete record.snapshotRevision;
     delete record.stale;
   }
+  persisted.agentAnalysis.roles.find((record) => record.nodeId === 'group:legacy').updatedAt =
+    '2000-01-01T00:00:00.000Z';
   delete persisted.agentAnalysis.roles.find((record) => record.nodeId === file.id).sourceHashes;
   await writeFile(filename, JSON.stringify(persisted));
 
@@ -607,6 +611,11 @@ test('legacy records retain verified structural roles and stale uncertain semant
   state = workspace.state();
   assert.equal(state.agentAnalysis.groups[0].stale, false);
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === symbol.id).stale, false);
+  assert.ok(state.agentAnalysis.roles.find((record) => record.nodeId === symbol.id).structuralDependencies);
+  assert.equal(
+    state.agentAnalysis.roles.find((record) => record.nodeId === symbol.id).snapshotRevision,
+    state.snapshot.revision
+  );
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === file.id).stale, true);
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === 'group:legacy').stale, true);
   state = await workspace.refresh();

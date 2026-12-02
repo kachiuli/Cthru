@@ -53,6 +53,8 @@
 .lens-section:last-child {
   border-bottom: 0;
 }
+.lens-section { scroll-margin-top: 58px; }
+.lens-pages { display: flex; gap: 8px; margin-top: 10px; }
 .lens-section h3 {
   display: flex;
   align-items: center;

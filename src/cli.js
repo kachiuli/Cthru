@@ -13,7 +13,7 @@ const usage = {
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
-  query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--query TEXT] [--offset N] [--limit N]',
+  query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
   source: 'source <file-id-or-path> [--start LINE] [--end LINE]',
   search: 'search <literal> --file <id-or-path> [--start LINE] [--end LINE]',
@@ -92,14 +92,16 @@ async function ensureViewer(url, mayStart, subject, scanSettings) {
     diagnostic = error.message;
   });
   try {
-    for (let attempt = 0; attempt < 300; attempt++) {
+    // The server acquires its workspace lock and completes the first scan before listening.
+    const startupDeadline = Date.now() + 180_000;
+    while (Date.now() < startupDeadline) {
       await delay(150);
       if (await health(url)) return true;
       if (child.exitCode !== null || child.pid === undefined) break;
     }
     fail(
       'Viewer did not start. ' +
-        (diagnostic.trim() || 'Run npm start in the Cthru checkout for diagnostics.'),
+        (diagnostic.trim() || 'Initial scanning may still be in progress. Run viewer again to check its status.'),
       'VIEWER_START_FAILED'
     );
   } finally {
@@ -151,6 +153,9 @@ function summary(metadata, url) {
     components: metadata.components,
     declarations: metadata.declarations,
     importReferences: metadata.importReferences,
+    literalResolutionComplete: metadata.literalResolutionComplete,
+    dependencyResolutionComplete: metadata.dependencyResolutionComplete,
+    resolutionSummary: metadata.resolutionSummary,
     coverage: metadata.coverage,
     scanSettings: metadata.scanSettings,
     scanElapsedMs: metadata.scanElapsedMs,
@@ -172,6 +177,7 @@ async function main() {
       limit: { type: 'string' },
       offset: { type: 'string' },
       state: { type: 'string' },
+      snapshot: { type: 'string' },
       start: { type: 'string' },
       end: { type: 'string' },
       file: { type: 'string' },
@@ -239,15 +245,19 @@ async function main() {
     case 'snapshot':
       if (values.full) return { ...info, snapshot: (await api(url, 'state')).snapshot };
       return { ...info, ...(await query('nodes', pageOptions())) };
-    case 'query':
+    case 'query': {
+      if (values.snapshot && values.snapshot !== info.snapshotRevision)
+        throw Object.assign(new Error('Source snapshot changed. Request a fresh first page.'), { code: 'SNAPSHOT_STALE', status: 409 });
       return {
         ...info,
         ...(await query(argument, {
           ...pageOptions(),
           ...(values.selection && { selection: { kind: 'auto', id: values.selection } }),
           ...(values.rule && { ruleId: values.rule }),
+          ...(values.state && { stateRevision: values.state }),
         })),
       };
+    }
     case 'context':
       return call('context', { selection: { kind: 'auto', id: argument } });
     case 'source':

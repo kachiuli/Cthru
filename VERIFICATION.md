@@ -48,3 +48,27 @@ Synthetic pnpm fixtures exercise inherited project configuration, conditional pu
 
 A separate read-only monorepo acceptance run exercised application → directory → file → function navigation and a source-backed browser-to-database read. The browser displayed the request and response contract, function inputs and effects, and selection-sensitive Poteto views. An edited import boundary appeared on the draft graph and the agent could read the saved scope. Its private map and evidence are stored in the local analysis workspace.
 
+## Correction pass against `744f996`
+
+On the reviewed revision, changing only an alias target left the old interpretation current. Adding a file changed directory membership but left the package role current. A two-file context sampled 30 declarations from each file, then advertised offset 60 into a differently ordered global query. In Chrome, a directory relationship opened with zero lens context files. Repository-wide lists stopped at 80 files and 100 dependencies.
+
+The regressions use public synthetic workspaces. They compare conditional exports with Node, redirect an unchanged import through configuration, change area membership, reopen persisted state, and follow declaration continuations. Renderer checks exercise paging beyond both former limits and ensure a relationship citation outside its endpoints does not confer rule scope.
+
+To repeat the private acceptance workflow, run the following in Cthru. Use the actual selection IDs from your scan and keep submissions and rule drafts in the analysis workspace or a temporary directory.
+
+```powershell
+node src/cli.js scan "<local-checkout>" --budget-mib 96 --scope "**"
+node src/cli.js snapshot --kind directory --query "<module-path>"
+node src/cli.js context "<directory-id>"
+node src/cli.js query symbols --selection "<directory-id>" --offset <nextOffset> --limit 5
+node src/cli.js source "<file-id>" --start <first-line> --end <last-line>
+node src/cli.js template
+node src/cli.js submit "<temporary-update.json>"
+node src/cli.js query roles --selection "<directory-id>"
+node src/cli.js query relationships --selection "<directory-id>"
+```
+
+Open the returned viewer URL on the same host. Drill from an application to the investigated declaration, inspect the connection and its citations, and open each Poteto lens. In the rule editor, preview a widened include against the saved YAML. After saving, use `rule <id>` to compare included, excluded and finding counts. Reopen the service on the same checkout and check the IDs and freshness again.
+
+In the read-only acceptance checkout, Chrome and the CLI both showed five relevant roles and four investigated relationships for the selected module. The selected request had 89 endpoint files, three additional cited files and seven source ranges. A later file page and declaration page were readable. Expanding one saved check produced 42 governed files, 46 exclusions and 41 additions. Previewing the saved rule after reopening produced zero additions and removals. No subject tests or applications ran. The private analysis and authored rules stayed outside the checkout.
+

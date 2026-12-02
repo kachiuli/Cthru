@@ -1,4 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  createFilesForNode,
+  orderedSymbols,
+  recordRelevantToSelection,
+  selectionFiles,
+} from '../selection.js';
 
 export const AGENT_ANALYSIS_SCHEMA_VERSION = 1;
 
@@ -168,6 +174,33 @@ function groupSemanticFingerprint(group) {
   ]);
 }
 
+function membershipDependencyState(analysis, snapshot) {
+  const state = directoryDependencyState(snapshot);
+  state.set('repository', {
+    semanticFingerprint: hash(sort(snapshot.files.map((file) => file.id))),
+    stale: false,
+  });
+  for (const component of snapshot.components) {
+    state.set(component.id, {
+      semanticFingerprint: hash(sort(component.fileIds ?? [])),
+      stale: false,
+    });
+  }
+  for (const pkg of snapshot.packages ?? []) {
+    state.set(pkg.id, {
+      semanticFingerprint: hash(sort(pkg.fileIds ?? [])),
+      stale: false,
+    });
+  }
+  for (const group of analysis.groups ?? []) {
+    state.set(group.id, {
+      semanticFingerprint: groupSemanticFingerprint(group),
+      stale: Boolean(group.stale),
+    });
+  }
+  return state;
+}
+
 function normalizeGroup(value, index, snapshot) {
   if (!isRecord(value)) throw new AgentAnalysisError(`groups[${index}] must be an object.`);
   const id = requiredString(value.id, `groups[${index}].id`, 120);
@@ -189,6 +222,7 @@ function normalizeGroup(value, index, snapshot) {
       ...Object.fromEntries(fileIds.map((fileId) => [fileId, filesById.get(fileId).hash])),
       ...evidenceHashes(evidence, snapshot),
     },
+    snapshotRevision: snapshot.revision,
     stale: false,
     updatedAt: new Date().toISOString(),
   };
@@ -217,6 +251,7 @@ function normalizeRole(value, index, snapshot) {
     consumers: stringList(value.consumers ?? [], `roles[${index}].consumers`),
     evidence,
     sourceHashes: evidenceHashes(evidence, snapshot),
+    snapshotRevision: snapshot.revision,
     stale: false,
     updatedAt: new Date().toISOString(),
   };
@@ -253,6 +288,7 @@ function normalizeRelationship(value, index, snapshot) {
     errors: stringList(value.errors ?? [], `relationships[${index}].errors`),
     evidence,
     sourceHashes: evidenceHashes(evidence, snapshot),
+    snapshotRevision: snapshot.revision,
     stale: false,
     updatedAt: new Date().toISOString(),
   };
@@ -421,6 +457,7 @@ function validateEndpoints(analysis, snapshot) {
 }
 
 function supportingFiles(analysis, snapshot, nodeId) {
+  if (nodeId === 'repository') return snapshot.files;
   const direct = fileForNode(snapshot, nodeId);
   if (direct) return [direct];
   const directoryMembers = directoryFiles(snapshot, nodeId);
@@ -434,14 +471,74 @@ function supportingFiles(analysis, snapshot, nodeId) {
   return snapshot.files.filter((file) => members.has(file.id));
 }
 
-function attachEndpointHashes(analysis, snapshot, updatedRoleIds, updatedRelationshipIds) {
-  const semanticNodes = directoryDependencyState(snapshot);
-  for (const group of analysis.groups) {
-    semanticNodes.set(group.id, {
-      semanticFingerprint: groupSemanticFingerprint(group),
-      stale: group.stale,
-    });
+function createStructuralDependencyState(analysis, snapshot) {
+  const edges = new Map(snapshot.edges.map((edge) => [edge.id, edge]));
+  const packageFacts = new Map(
+    (snapshot.packages ?? []).map((pkg) => {
+      const { fileIds, ...applicableFacts } = pkg;
+      return [pkg.id, applicableFacts];
+    })
+  );
+  const incident = new Map();
+  for (const edge of snapshot.edges) {
+    for (const fileId of unique([edge.sourceId, edge.targetId].filter(Boolean))) {
+      const records = incident.get(fileId) ?? [];
+      records.push(edge);
+      incident.set(fileId, records);
+    }
   }
+  const fileFingerprints = new Map();
+  const fileFingerprint = (file) => {
+    if (fileFingerprints.has(file.id)) return fileFingerprints.get(file.id);
+    const fingerprint = hash([
+      file.id,
+      file.supported,
+      file.analysisStatus,
+      file.analysisComplete,
+      file.dependenciesConfigComplete,
+      file.configContext,
+      file.exports,
+      file.parseDiagnostics,
+      [...(incident.get(file.id) ?? [])].sort((left, right) => left.id.localeCompare(right.id)),
+    ]);
+    fileFingerprints.set(file.id, fingerprint);
+    return fingerprint;
+  };
+  const nodeFingerprints = new Map();
+  const nodeFingerprint = (nodeId) => {
+    if (nodeFingerprints.has(nodeId)) return nodeFingerprints.get(nodeId);
+    const edge = edges.get(nodeId);
+    const applicablePackageFacts =
+      nodeId === 'repository'
+        ? [...packageFacts].sort(([left], [right]) => left.localeCompare(right))
+        : (packageFacts.get(nodeId) ?? null);
+    const fingerprint = edge
+      ? hash(['edge', edge])
+      : hash([
+          'node',
+          nodeId,
+          applicablePackageFacts,
+          supportingFiles(analysis, snapshot, nodeId)
+            .map((file) => [file.id, fileFingerprint(file)])
+            .sort((left, right) => left[0].localeCompare(right[0])),
+        ]);
+    nodeFingerprints.set(nodeId, fingerprint);
+    return fingerprint;
+  };
+  return {
+    stamp: (endpointIds) =>
+      Object.fromEntries(
+        unique(endpointIds)
+          .sort()
+          .map((nodeId) => [nodeId, nodeFingerprint(nodeId)])
+      ),
+  };
+}
+
+function attachEndpointProvenance(analysis, snapshot, updatedRoleIds, updatedRelationshipIds) {
+  if (updatedRoleIds.size === 0 && updatedRelationshipIds.size === 0) return analysis;
+  const semanticNodes = membershipDependencyState(analysis, snapshot);
+  const structuralNodes = createStructuralDependencyState(analysis, snapshot);
   const addFiles = (record, files, endpointIds) => ({
     ...record,
     sourceHashes: {
@@ -453,6 +550,7 @@ function attachEndpointHashes(analysis, snapshot, updatedRoleIds, updatedRelatio
         .filter((id) => semanticNodes.has(id))
         .map((id) => [id, semanticNodes.get(id).semanticFingerprint])
     ),
+    structuralDependencies: structuralNodes.stamp(endpointIds),
   });
   return {
     ...analysis,
@@ -547,7 +645,7 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
   validateRemovedGroupReferences(analysis, removals.groups);
   validateGroupHierarchy(analysis.groups.filter((record) => !record.stale));
   validateEndpoints(analysis, snapshot);
-  analysis = attachEndpointHashes(analysis, snapshot, updatedRoleIds, updatedRelationshipIds);
+  analysis = attachEndpointProvenance(analysis, snapshot, updatedRoleIds, updatedRelationshipIds);
   return analysis;
 }
 
@@ -593,18 +691,63 @@ function hashesCurrent(record, snapshot) {
   return Object.entries(record.sourceHashes).every(([fileId, value]) => files.get(fileId)?.hash === value);
 }
 
-function semanticDependenciesCurrent(record, groupState, endpointIds) {
-  const groupIds = unique(endpointIds.filter((id) => groupState.has(id))).sort();
-  if (groupIds.length === 0) return true;
-  if (!isRecord(record.semanticDependencies)) return false;
-  const storedIds = Object.keys(record.semanticDependencies).sort();
-  return (
-    JSON.stringify(storedIds) === JSON.stringify(groupIds) &&
-    groupIds.every((id) => record.semanticDependencies[id] === groupState.get(id).semanticFingerprint)
+function membershipStamp(state, endpointIds) {
+  return Object.fromEntries(
+    unique(endpointIds)
+      .filter((id) => state.has(id))
+      .sort()
+      .map((id) => [id, state.get(id).semanticFingerprint])
   );
 }
 
-export function markAgentAnalysisStale(analysis = emptyAgentAnalysis(), snapshot, rules) {
+function stampsEqual(left, right) {
+  const canonical = (value) =>
+    Array.isArray(value)
+      ? value
+      : Object.fromEntries(
+          Object.entries(value ?? {}).sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey))
+        );
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+}
+
+function originalSnapshotIsProven(record, previousSnapshot) {
+  if (!previousSnapshot || !hashesCurrent(record, previousSnapshot)) return false;
+  if (record.snapshotRevision) return record.snapshotRevision === previousSnapshot.revision;
+  const updatedAt = Date.parse(record.updatedAt);
+  const scannedAt = Date.parse(previousSnapshot.scannedAt);
+  return (
+    Number.isFinite(updatedAt) &&
+    Number.isFinite(scannedAt) &&
+    updatedAt >= scannedAt &&
+    updatedAt <= Date.now() + 5 * 60 * 1_000
+  );
+}
+
+function dependencyStatus(record, field, currentStamp, previousStamp, canMigrate) {
+  const stored = isRecord(record[field]) ? record[field] : null;
+  const expectedKeys = Object.keys(currentStamp).sort();
+  const storedKeys = stored ? Object.keys(stored).sort() : [];
+  if (stored && stampsEqual(storedKeys, expectedKeys)) {
+    return { current: stampsEqual(stored, currentStamp), stamp: stored, migrated: false };
+  }
+  if (expectedKeys.length === 0) return { current: true, stamp: {}, migrated: false };
+  if (previousStamp && canMigrate()) {
+    const prior = previousStamp();
+    return {
+      current: stampsEqual(prior, currentStamp),
+      stamp: prior,
+      migrated: true,
+    };
+  }
+  return { current: false, stamp: stored, migrated: false };
+}
+
+export function markAgentAnalysisStale(
+  analysis = emptyAgentAnalysis(),
+  snapshot,
+  rules,
+  previousSnapshot = null
+) {
   const structuralIds = knownStructuralIds(snapshot);
   const groups = (analysis.groups ?? []).map((group) => {
     const semanticFingerprint = groupSemanticFingerprint(group);
@@ -633,32 +776,77 @@ export function markAgentAnalysisStale(analysis = emptyAgentAnalysis(), snapshot
       }
     }
   }
-  const semanticState = directoryDependencyState(snapshot);
-  for (const [id, group] of groupState) semanticState.set(id, group);
+  const currentAnalysis = { ...analysis, groups };
+  const hasEndpointRecords = (analysis.roles?.length ?? 0) + (analysis.relationships?.length ?? 0) > 0;
+  const semanticState = hasEndpointRecords ? membershipDependencyState(currentAnalysis, snapshot) : null;
+  const structuralState = hasEndpointRecords
+    ? createStructuralDependencyState(currentAnalysis, snapshot)
+    : null;
+  let previousSemanticState;
+  let previousStructuralState;
+  const previousSemanticStamp = (endpointIds) => {
+    previousSemanticState ??= membershipDependencyState(analysis, previousSnapshot);
+    return membershipStamp(previousSemanticState, endpointIds);
+  };
+  const previousStructuralStamp = (endpointIds) => {
+    previousStructuralState ??= createStructuralDependencyState(analysis, previousSnapshot);
+    return previousStructuralState.stamp(endpointIds);
+  };
   const knownIds = new Set([...structuralIds, ...groups.map((group) => group.id)]);
-  const roles = (analysis.roles ?? []).map((role) => ({
-    ...role,
-    stale:
-      role.stale === true ||
-      !hashesCurrent(role, snapshot) ||
-      !knownIds.has(role.nodeId) ||
-      !semanticDependenciesCurrent(role, semanticState, [role.nodeId]) ||
-      Boolean(groupState.get(role.nodeId)?.stale),
-  }));
-  const relationships = (analysis.relationships ?? []).map((relationship) => ({
-    ...relationship,
-    stale:
-      relationship.stale === true ||
-      !hashesCurrent(relationship, snapshot) ||
-      !knownIds.has(relationship.sourceId) ||
-      !knownIds.has(relationship.targetId) ||
-      !semanticDependenciesCurrent(relationship, semanticState, [
-        relationship.sourceId,
-        relationship.targetId,
-      ]) ||
+  const refreshRecord = (record, endpointIds, endpointMissing, endpointStale) => {
+    let migrationProven;
+    const canMigrate = () => {
+      migrationProven ??= originalSnapshotIsProven(record, previousSnapshot);
+      return migrationProven;
+    };
+    const semantic = dependencyStatus(
+      record,
+      'semanticDependencies',
+      membershipStamp(semanticState, endpointIds),
+      previousSnapshot ? () => previousSemanticStamp(endpointIds) : null,
+      canMigrate
+    );
+    const structural = dependencyStatus(
+      record,
+      'structuralDependencies',
+      structuralState.stamp(endpointIds),
+      previousSnapshot ? () => previousStructuralStamp(endpointIds) : null,
+      canMigrate
+    );
+    const migrated = semantic.migrated || structural.migrated;
+    return {
+      ...record,
+      ...(semantic.migrated ? { semanticDependencies: semantic.stamp } : {}),
+      ...(structural.migrated ? { structuralDependencies: structural.stamp } : {}),
+      ...(!record.snapshotRevision && migrated && canMigrate()
+        ? { snapshotRevision: previousSnapshot.revision }
+        : {}),
+      stale:
+        record.stale === true ||
+        !hashesCurrent(record, snapshot) ||
+        endpointMissing ||
+        !semantic.current ||
+        !structural.current ||
+        endpointStale,
+    };
+  };
+  const roles = (analysis.roles ?? []).map((role) =>
+    refreshRecord(
+      role,
+      [role.nodeId],
+      !knownIds.has(role.nodeId),
+      Boolean(groupState.get(role.nodeId)?.stale)
+    )
+  );
+  const relationships = (analysis.relationships ?? []).map((relationship) =>
+    refreshRecord(
+      relationship,
+      [relationship.sourceId, relationship.targetId],
+      !knownIds.has(relationship.sourceId) || !knownIds.has(relationship.targetId),
       Boolean(groupState.get(relationship.sourceId)?.stale) ||
-      Boolean(groupState.get(relationship.targetId)?.stale),
-  }));
+        Boolean(groupState.get(relationship.targetId)?.stale)
+    )
+  );
   const ruleMap = new Map(rules.map((entry) => [entry.rule.id, entry]));
   const assessments = (analysis.assessments ?? []).map((assessment) => {
     const entry = ruleMap.get(assessment.ruleId);
@@ -764,10 +952,41 @@ export function resolveAgentSelection(snapshot, analysis, selection) {
   throw new AgentAnalysisError('Selection is missing from the current workspace.');
 }
 
-function compactFile(file, selectedSymbolId) {
-  const symbols = [...(file.symbols ?? [])].sort(
-    (left, right) => Number(right.id === selectedSymbolId) - Number(left.id === selectedSymbolId)
-  );
+function compactSymbol(symbol, selectedSymbolId) {
+  const parameters = (symbol.parameters ?? []).slice(0, 12);
+  return {
+    id: symbol.id,
+    name: symbol.name,
+    qualifiedName: symbol.qualifiedName,
+    kind: symbol.kind,
+    signature: String(symbol.signature ?? '').slice(0, 1_500),
+    parameters: parameters.map((parameter) => ({
+      name: String(parameter.name ?? '').slice(0, 200),
+      type: parameter.type === null ? null : String(parameter.type ?? '').slice(0, 500),
+      optional: Boolean(parameter.optional),
+      rest: Boolean(parameter.rest),
+      default: parameter.default === null ? null : String(parameter.default ?? '').slice(0, 500),
+    })),
+    parameterCount: symbol.parameters?.length ?? 0,
+    parametersReturned: parameters.length,
+    parametersTruncated: parameters.length < (symbol.parameters?.length ?? 0),
+    returnType: symbol.returnType === null ? null : String(symbol.returnType ?? '').slice(0, 1_000),
+    documentation: String(symbol.documentation ?? '').slice(0, 2_000),
+    startLine: symbol.startLine,
+    endLine: symbol.endLine,
+    selected: symbol.id === selectedSymbolId,
+  };
+}
+
+function compactFile(file, includedSymbols = [], selectedSymbolId = null) {
+  const compactExports = (file.exports ?? []).map((record) => ({
+    name: String(record.name ?? '').slice(0, 500),
+    localName: record.localName === null ? null : String(record.localName ?? '').slice(0, 500),
+    typeOnly: Boolean(record.typeOnly),
+    line: record.line,
+    source: record.source === null ? null : String(record.source ?? '').slice(0, 1_000),
+  }));
+  const exports = boundedRecords(compactExports, 100, 24_000);
   return {
     id: file.id,
     path: file.path,
@@ -778,43 +997,28 @@ function compactFile(file, selectedSymbolId) {
     analysisComplete: file.analysisComplete,
     dependenciesConfigComplete: file.dependenciesConfigComplete,
     configContext: file.configContext,
-    exports: (file.exports ?? []).slice(0, 100).map((record) => ({
-      name: String(record.name ?? '').slice(0, 500),
-      localName: record.localName === null ? null : String(record.localName ?? '').slice(0, 500),
-      typeOnly: Boolean(record.typeOnly),
-      line: record.line,
-      source: record.source === null ? null : String(record.source ?? '').slice(0, 1_000),
-    })),
-    symbols: symbols.slice(0, 30).map((symbol) => ({
-      id: symbol.id,
-      name: symbol.name,
-      qualifiedName: symbol.qualifiedName,
-      kind: symbol.kind,
-      signature: String(symbol.signature ?? '').slice(0, 1_500),
-      parameters: (symbol.parameters ?? []).slice(0, 12).map((parameter) => ({
-        name: String(parameter.name ?? '').slice(0, 200),
-        type: parameter.type === null ? null : String(parameter.type ?? '').slice(0, 500),
-        optional: Boolean(parameter.optional),
-        rest: Boolean(parameter.rest),
-        default: parameter.default === null ? null : String(parameter.default ?? '').slice(0, 500),
-      })),
-      parametersTruncated: (symbol.parameters ?? []).length > 12,
-      returnType: symbol.returnType === null ? null : String(symbol.returnType ?? '').slice(0, 1_000),
-      documentation: String(symbol.documentation ?? '').slice(0, 2_000),
-      startLine: symbol.startLine,
-      endLine: symbol.endLine,
-      selected: symbol.id === selectedSymbolId,
-    })),
+    exports: exports.items,
+    exportCount: file.exports?.length ?? 0,
+    exportsReturned: exports.items.length,
+    exportsTruncated: exports.truncated,
+    symbols: includedSymbols.map((symbol) => compactSymbol(symbol, selectedSymbolId)),
+    symbolCount: file.symbols?.length ?? 0,
+    symbolsReturned: includedSymbols.length,
+    symbolsTruncated: includedSymbols.length < (file.symbols?.length ?? 0),
   };
 }
 
 function boundedRecords(records, maximumItems, maximumCharacters) {
   const items = [];
   let characters = 2;
+  let byteTruncated = false;
   for (const record of records) {
     if (items.length >= maximumItems) break;
-    const size = JSON.stringify(record).length + 1;
-    if (characters + size > maximumCharacters) break;
+    const size = Buffer.byteLength(JSON.stringify(record)) + 1;
+    if (characters + size > maximumCharacters) {
+      byteTruncated = true;
+      break;
+    }
     items.push(record);
     characters += size;
   }
@@ -822,7 +1026,17 @@ function boundedRecords(records, maximumItems, maximumCharacters) {
     items,
     total: records.length,
     truncated: items.length < records.length,
+    byteTruncated,
   };
+}
+
+function utf8Slice(value, maximumBytes) {
+  const text = String(value ?? '');
+  const bytes = Buffer.from(text);
+  if (bytes.length <= maximumBytes) return text;
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, maximumBytes), {
+    stream: true,
+  });
 }
 
 function boundedStrings(values, maximumItems = 30, maximumCharacters = 20_000) {
@@ -831,7 +1045,7 @@ function boundedStrings(values, maximumItems = 30, maximumCharacters = 20_000) {
   for (const raw of values ?? []) {
     if (items.length >= maximumItems) break;
     const value = String(raw).slice(0, 1_000);
-    const size = JSON.stringify(value).length + 1;
+    const size = Buffer.byteLength(JSON.stringify(value)) + 1;
     if (characters + size > maximumCharacters) break;
     items.push(value);
     characters += size;
@@ -840,8 +1054,22 @@ function boundedStrings(values, maximumItems = 30, maximumCharacters = 20_000) {
 }
 
 function publicAnalysisRecord(record) {
-  const { sourceHashes, ruleFingerprint, semanticFingerprint, semanticDependencies, ...value } = record;
+  const {
+    sourceHashes,
+    ruleFingerprint,
+    semanticFingerprint,
+    semanticDependencies,
+    structuralDependencies,
+    ...value
+  } = record;
   const result = { ...value };
+  if (Array.isArray(value.evidence)) {
+    result.evidence = value.evidence.slice(0, 100);
+    if (result.evidence.length < value.evidence.length) {
+      result.evidenceCount = value.evidence.length;
+      result.evidenceTruncated = true;
+    }
+  }
   if (Array.isArray(value.fileIds)) {
     const bounded = boundedStrings(value.fileIds, 250, 40_000);
     result.fileIds = bounded.items;
@@ -862,15 +1090,22 @@ function publicAnalysisRecord(record) {
   return result;
 }
 
-function compactSelection(selected) {
-  const fileIds = boundedStrings(selected.fileIds, 250, 40_000);
+function compactSelection(selected, files) {
+  const subjectFileIds = boundedStrings(files.subjectFileIds, 250, 40_000);
+  const contextFileIds = boundedStrings(files.contextFileIds, 250, 40_000);
   const common = {
     kind: selected.kind,
     id: selected.id,
     title: String(selected.title ?? '').slice(0, 1_000),
-    fileIds: fileIds.items,
-    fileCount: selected.fileIds.length,
-    fileIdsTruncated: fileIds.truncated,
+    fileIds: subjectFileIds.items,
+    fileCount: files.subjectFileIds.length,
+    fileIdsTruncated: subjectFileIds.truncated,
+    subjectFileIds: subjectFileIds.items,
+    subjectFileCount: files.subjectFileIds.length,
+    subjectFileIdsTruncated: subjectFileIds.truncated,
+    contextFileIds: contextFileIds.items,
+    contextFileCount: files.contextFileIds.length,
+    contextFileIdsTruncated: contextFileIds.truncated,
   };
   if (selected.symbol) {
     return {
@@ -924,33 +1159,63 @@ export async function buildAgentContext({
   source,
 }) {
   const selected = resolveAgentSelection(snapshot, analysis, selection);
-  const fileSet = new Set(selected.fileIds);
+  const filesForNode = createFilesForNode(snapshot, analysis);
+  const selectedFiles = selectionFiles(selected, filesForNode, snapshot, analysis);
+  const fileSet = new Set(selectedFiles.subjectFileIds);
+  const contextFileSet = new Set(selectedFiles.contextFileIds);
+  const fileById = new Map(snapshot.files.map((file) => [file.id, file]));
   const incidentEdges = snapshot.edges.filter(
     (edge) => fileSet.has(edge.sourceId) || fileSet.has(edge.targetId)
   );
-  const neighbors = unique(incidentEdges.flatMap((edge) => [edge.sourceId, edge.targetId]).filter(Boolean));
-  const allContextIds = unique([...selected.fileIds, ...neighbors]);
+  const neighbors = unique(
+    incidentEdges.flatMap((edge) => [edge.sourceId, edge.targetId].flatMap((id) => filesForNode(id)))
+  );
+  const subjectIds = snapshot.files.filter((file) => fileSet.has(file.id)).map((file) => file.id);
+  const supportingIds = snapshot.files
+    .filter((file) => contextFileSet.has(file.id) && !fileSet.has(file.id))
+    .map((file) => file.id);
+  const allContextIds = unique([...subjectIds, ...supportingIds, ...neighbors]);
   const contextIds = allContextIds.slice(0, 30);
+  const orderedSymbolRecords = orderedSymbols(snapshot, fileSet, selected.symbol?.id);
+  const symbolRecords = orderedSymbolRecords.slice(0, 30).map(({ file, symbol }) => ({
+    fileId: file.id,
+    symbol,
+    compact: compactSymbol(symbol, selected.symbol?.id),
+  }));
+  const boundedSymbols = boundedRecords(
+    symbolRecords.map((record) => record.compact),
+    30,
+    40_000
+  );
+  const includedSymbols = new Map();
+  for (const record of symbolRecords.slice(0, boundedSymbols.items.length)) {
+    const records = includedSymbols.get(record.fileId) ?? [];
+    records.push(record.symbol);
+    includedSymbols.set(record.fileId, records);
+  }
   const files = contextIds
-    .map((fileId) => snapshot.files.find((file) => file.id === fileId))
+    .map((fileId) => fileById.get(fileId))
     .filter(Boolean)
-    .map((file) => compactFile(file, selected.symbol?.id));
+    .map((file) => compactFile(file, includedSymbols.get(file.id) ?? [], selected.symbol?.id));
   const excerpts = [];
-  for (const fileId of selected.fileIds.slice(0, 3)) {
-    const file = snapshot.files.find((candidate) => candidate.id === fileId);
+  for (const fileId of contextIds.slice(0, 3)) {
+    const file = fileById.get(fileId);
     if (!file?.readable) continue;
-    const startLine = selected.symbol ? Math.max(1, selected.symbol.startLine - 12) : 1;
-    const requestedEnd = selected.symbol ? selected.symbol.endLine + 12 : 120;
+    const isSelectedSymbolFile = selected.symbol && fileSet.has(fileId);
+    const startLine = isSelectedSymbolFile ? Math.max(1, selected.symbol.startLine - 12) : 1;
+    const requestedEnd = isSelectedSymbolFile ? selected.symbol.endLine + 12 : 120;
     const endLine = Math.min(requestedEnd, startLine + 119);
     try {
       const excerpt = await source(fileId, startLine, endLine);
-      const text = excerpt.text.slice(0, 16_000);
+      const text = utf8Slice(excerpt.text, 16_384);
       const deliveredLines = text.split(/\r?\n/).length;
       excerpts.push({
         ...excerpt,
         text,
         endLine: Math.min(excerpt.endLine, excerpt.startLine + deliveredLines - 1),
         textTruncated: text.length < excerpt.text.length,
+        textBytes: Buffer.byteLength(text),
+        textByteLimit: 16_384,
         fileId,
         hash: file.hash,
       });
@@ -960,64 +1225,65 @@ export async function buildAgentContext({
   }
   const applicableRules = rules
     .filter((entry) => entry.evaluation.included.some((fileId) => fileSet.has(fileId)))
-    .map((entry) => ({
-      id: entry.rule.id,
-      title: entry.rule.title,
-      requirement: entry.rule.requirement,
-      categories: entry.rule.categories,
-      included: entry.evaluation.included.slice(0, 250),
-      includedCount: entry.evaluation.included.length,
-      includedTruncated: entry.evaluation.included.length > 250,
-      excluded: entry.evaluation.excluded.slice(0, 250),
-      excludedCount: entry.evaluation.excluded.length,
-      excludedTruncated: entry.evaluation.excluded.length > 250,
-      deterministicStatus: entry.evaluation.status,
-      findings: entry.evaluation.findings.slice(0, 100),
-      findingsCount: entry.evaluation.findings.length,
-      findingsTruncated: entry.evaluation.findings.length > 100,
-    }));
-  const relevantGroups = analysis.groups.filter((group) =>
-    group.fileIds.some((fileId) => fileSet.has(fileId))
-  );
-  const relevantIds = new Set([selected.id, ...selected.fileIds, ...relevantGroups.map((group) => group.id)]);
-  const nodeIsRelevant = (nodeId) => {
-    if (relevantIds.has(nodeId)) return true;
-    const direct = fileForNode(snapshot, nodeId);
-    if (direct && fileSet.has(direct.id)) return true;
-    return supportingFiles(analysis, snapshot, nodeId).some((file) => fileSet.has(file.id));
-  };
+    .map((entry) => {
+      const findings = entry.evaluation.findings.filter((finding) => fileSet.has(finding.fileId));
+      return {
+        id: entry.rule.id,
+        title: entry.rule.title,
+        requirement: entry.rule.requirement,
+        categories: entry.rule.categories,
+        included: entry.evaluation.included.slice(0, 250),
+        includedCount: entry.evaluation.included.length,
+        includedTruncated: entry.evaluation.included.length > 250,
+        excluded: entry.evaluation.excluded.slice(0, 250),
+        excludedCount: entry.evaluation.excluded.length,
+        excludedTruncated: entry.evaluation.excluded.length > 250,
+        deterministicStatus: entry.evaluation.status,
+        findings: findings.slice(0, 100),
+        findingsCount: findings.length,
+        findingsTruncated: findings.length > 100,
+      };
+    });
+  const relevant = (record) => recordRelevantToSelection(record, selected, fileSet, filesForNode);
+  const relevantGroups = analysis.groups.filter(relevant);
+  const prioritize = (records, predicate) => [
+    ...records.filter(predicate),
+    ...records.filter((record) => !predicate(record)),
+  ];
   const savedGroups = boundedRecords(relevantGroups.map(publicAnalysisRecord), 100, 80_000);
   const savedRoles = boundedRecords(
-    analysis.roles.filter((role) => nodeIsRelevant(role.nodeId)).map(publicAnalysisRecord),
+    prioritize(analysis.roles.filter(relevant), (role) => role.nodeId === selected.id).map(
+      publicAnalysisRecord
+    ),
     100,
-    80_000
+    48_000
   );
   const savedRelationships = boundedRecords(
-    analysis.relationships
-      .filter(
-        (relationship) => nodeIsRelevant(relationship.sourceId) || nodeIsRelevant(relationship.targetId)
-      )
-      .map(publicAnalysisRecord),
+    prioritize(
+      analysis.relationships.filter(relevant),
+      (relationship) => relationship.id === selected.id
+    ).map(publicAnalysisRecord),
     100,
-    100_000
+    64_000
   );
   const savedAssessments = boundedRecords(
     analysis.assessments
+      .filter(relevant)
       .filter((assessment) => applicableRules.some((rule) => rule.id === assessment.ruleId))
       .map(publicAnalysisRecord),
     100,
-    100_000
+    48_000
   );
-  const boundedEdges = boundedRecords(incidentEdges, 300, 100_000);
-  const boundedRules = boundedRecords(applicableRules, 100, 100_000);
-  const boundedFiles = boundedRecords(files, 30, 160_000);
-  const publicSelection = compactSelection(selected);
-  const selectedSymbolCount = snapshot.files
-    .filter((file) => fileSet.has(file.id))
-    .reduce((total, file) => total + (file.symbols?.length ?? 0), 0);
+  const boundedEdges = boundedRecords(incidentEdges, 300, 48_000);
+  const boundedRules = boundedRecords(applicableRules, 100, 48_000);
+  const boundedFiles = boundedRecords(files, 30, 96_000);
+  const publicSelection = compactSelection(selected, selectedFiles);
+  const selectedSymbolCount = orderedSymbolRecords.length;
+  const returnedFileIds = new Set(boundedFiles.items.map((file) => file.id));
   const returnedSymbolCount = boundedFiles.items
     .filter((file) => fileSet.has(file.id))
     .reduce((total, file) => total + (file.symbols?.length ?? 0), 0);
+  const returnedSubjectFileCount = subjectIds.filter((fileId) => returnedFileIds.has(fileId)).length;
   const applicableFindingCount = applicableRules.reduce((total, rule) => total + rule.findingsCount, 0);
   const returnedFindingCount = boundedRules.items.reduce((total, rule) => total + rule.findings.length, 0);
   const page = (collection, total, returned) => ({
@@ -1028,7 +1294,7 @@ export async function buildAgentContext({
     nextOffset: returned < total ? returned : null,
     hasMore: returned < total,
   });
-  return {
+  const response = {
     schemaVersion: AGENT_ANALYSIS_SCHEMA_VERSION,
     repositoryId: id,
     repository: { name: snapshot.name, root: snapshot.root },
@@ -1059,24 +1325,54 @@ export async function buildAgentContext({
       assessments: savedAssessments.truncated,
     },
     pages: {
-      files: page('files', selected.fileIds.length, publicSelection.fileIds.length),
+      files: page('files', subjectIds.length, returnedSubjectFileCount),
       symbols: page('symbols', selectedSymbolCount, returnedSymbolCount),
       edges: page('edges', incidentEdges.length, boundedEdges.items.length),
       ruleFindings: {
-        ...page('findings', applicableFindingCount, returnedFindingCount),
+        collection: 'findings',
+        total: applicableFindingCount,
+        returned: returnedFindingCount,
         byRule: boundedRules.items.map((rule) => ({
           ruleId: rule.id,
+          offset: 0,
+          limit: 100,
           total: rule.findingsCount,
           returned: rule.findings.length,
           nextOffset: rule.findings.length < rule.findingsCount ? rule.findings.length : null,
+          hasMore: rule.findings.length < rule.findingsCount,
         })),
       },
     },
     limits: {
       contextFiles: 30,
+      symbols: 30,
+      symbolBytes: 40_000,
       sourceFiles: 3,
       sourceLinesPerFile: 120,
+      sourceBytesPerFile: 16_384,
       incidentEdges: 300,
+      responseBytes: 512 * 1024,
     },
+    responseBytes: 0,
+    responseByteLimit: 512 * 1024,
+    byteTruncated:
+      boundedSymbols.byteTruncated ||
+      boundedFiles.byteTruncated ||
+      boundedEdges.byteTruncated ||
+      boundedRules.byteTruncated ||
+      savedGroups.byteTruncated ||
+      savedRoles.byteTruncated ||
+      savedRelationships.byteTruncated ||
+      savedAssessments.byteTruncated ||
+      excerpts.some((excerpt) => excerpt.textTruncated),
   };
+  let measured = -1;
+  while (response.responseBytes !== measured) {
+    measured = response.responseBytes;
+    response.responseBytes = Buffer.byteLength(JSON.stringify(response));
+  }
+  if (response.responseBytes > response.responseByteLimit) {
+    throw new AgentAnalysisError('Context metadata could not be bounded under the response byte limit.');
+  }
+  return response;
 }

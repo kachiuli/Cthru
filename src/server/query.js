@@ -1,4 +1,11 @@
 import path from 'node:path';
+import { resolutionSummary } from '../resolution-status.js';
+import {
+  createFilesForNode,
+  orderedSymbols,
+  recordRelevantToSelection,
+  selectionFiles,
+} from '../selection.js';
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
 
 const COLLECTIONS = new Set([
@@ -60,26 +67,20 @@ function fileItem(file) {
   };
 }
 
-function symbolItems(snapshot, fileIds) {
-  const items = [];
-  for (const file of snapshot.files) {
-    if (fileIds && !fileIds.has(file.id)) continue;
-    for (const symbol of file.symbols ?? []) {
-      items.push({
-        kind: 'symbol',
-        id: symbol.id,
-        name: symbol.qualifiedName ?? symbol.name,
-        technicalName: symbol.name,
-        declarationKind: symbol.kind,
-        fileId: file.id,
-        path: file.path,
-        startLine: symbol.startLine,
-        endLine: symbol.endLine,
-        signature: clipped(symbol.signature, 1_500),
-      });
-    }
-  }
-  return items;
+function symbolItems(snapshot, fileIds, preferredSymbolId = null) {
+  const selectedIds = fileIds ?? new Set(snapshot.files.map((file) => file.id));
+  return orderedSymbols(snapshot, selectedIds, preferredSymbolId).map(({ file, symbol }) => ({
+    kind: 'symbol',
+    id: symbol.id,
+    name: symbol.qualifiedName ?? symbol.name,
+    technicalName: symbol.name,
+    declarationKind: symbol.kind,
+    fileId: file.id,
+    path: file.path,
+    startLine: symbol.startLine,
+    endLine: symbol.endLine,
+    signature: clipped(symbol.signature, 1_500),
+  }));
 }
 
 const edgeItem = (edge) => ({
@@ -213,7 +214,15 @@ function ruleItem(entry, analysis, detail = false) {
 function selectionScope(state, selection) {
   if (!selection) return null;
   const resolved = resolveAgentSelection(state.snapshot, state.agentAnalysis, selection);
-  return { resolved, fileIds: new Set(resolved.fileIds) };
+  const filesForNode = createFilesForNode(state.snapshot, state.agentAnalysis);
+  const files = selectionFiles(resolved, filesForNode, state.snapshot, state.agentAnalysis);
+  return {
+    resolved,
+    filesForNode,
+    subjectFileIds: new Set(files.subjectFileIds),
+    contextFileIds: new Set(files.contextFileIds),
+    preferredSymbolId: resolved.kind === 'symbol' ? resolved.id : null,
+  };
 }
 
 function directoryItems(snapshot, fileIds) {
@@ -239,7 +248,7 @@ function directoryItems(snapshot, fileIds) {
 
 function nodeItems(state, scope) {
   const { snapshot, agentAnalysis } = state;
-  const fileIds = scope?.fileIds;
+  const fileIds = scope?.subjectFileIds;
   const intersects = (ids) => !fileIds || ids.some((id) => fileIds.has(id));
   const files = snapshot.files.filter((file) => !fileIds || fileIds.has(file.id));
   const groups = agentAnalysis.groups.filter((group) => intersects(group.fileIds ?? [])).map(groupItem);
@@ -266,7 +275,9 @@ function nodeItems(state, scope) {
     .map(edgeItem);
   const relationships = agentAnalysis.relationships
     .filter(
-      (record) => !fileIds || (record.evidence ?? []).some((reference) => fileIds.has(reference.fileId))
+      (record) =>
+        !scope ||
+        recordRelevantToSelection(record, scope.resolved, fileIds, scope.filesForNode)
     )
     .map(relationshipItem);
   return [
@@ -276,32 +287,25 @@ function nodeItems(state, scope) {
     ...components,
     ...directoryItems(snapshot, fileIds),
     ...files.map(fileItem),
-    ...symbolItems(snapshot, fileIds),
+    ...symbolItems(snapshot, fileIds, scope?.preferredSymbolId),
     ...edges,
     ...relationships,
   ];
 }
 
 function analysisItems(state, collection, scope) {
-  const fileIds = scope?.fileIds;
-  const nodeRelevant = (nodeId) => {
-    if (!fileIds || fileIds.has(nodeId)) return true;
-    const file = state.snapshot.files.find(
-      (candidate) => candidate.id === nodeId || candidate.symbols?.some((symbol) => symbol.id === nodeId)
-    );
-    if (fileIds.has(file?.id)) return true;
-    const group = state.agentAnalysis.groups.find((candidate) => candidate.id === nodeId);
-    return Boolean(group?.fileIds.some((id) => fileIds.has(id)));
-  };
+  const fileIds = scope?.subjectFileIds;
+  const relevant = (record) =>
+    !scope || recordRelevantToSelection(record, scope.resolved, fileIds, scope.filesForNode);
   const groups = state.agentAnalysis.groups
-    .filter((group) => !fileIds || group.fileIds.some((id) => fileIds.has(id)))
+    .filter(relevant)
     .map(groupItem);
-  const roles = state.agentAnalysis.roles.filter((role) => nodeRelevant(role.nodeId)).map(roleItem);
+  const roles = state.agentAnalysis.roles.filter(relevant).map(roleItem);
   const relationships = state.agentAnalysis.relationships
-    .filter((record) => nodeRelevant(record.sourceId) || nodeRelevant(record.targetId))
+    .filter(relevant)
     .map(relationshipItem);
   const assessments = state.agentAnalysis.assessments
-    .filter((record) => !fileIds || record.fileIds.some((id) => fileIds.has(id)))
+    .filter(relevant)
     .map(assessmentItem);
   return collection === 'groups'
     ? groups
@@ -316,7 +320,7 @@ function analysisItems(state, collection, scope) {
 
 function recordsFor(state, request, scope) {
   const { snapshot } = state,
-    fileIds = scope?.fileIds;
+    fileIds = scope?.subjectFileIds;
   if (request.collection === 'nodes' && request.kind) {
     const intersects = (ids) => !fileIds || ids.some((id) => fileIds.has(id));
     if (request.kind === 'repository')
@@ -348,14 +352,19 @@ function recordsFor(state, request, scope) {
     if (request.kind === 'directory') return directoryItems(snapshot, fileIds);
     if (request.kind === 'file')
       return snapshot.files.filter((file) => !fileIds || fileIds.has(file.id)).map(fileItem);
-    if (request.kind === 'symbol') return symbolItems(snapshot, fileIds);
+    if (request.kind === 'symbol')
+      return symbolItems(snapshot, fileIds, scope?.preferredSymbolId);
     if (request.kind === 'edge')
       return snapshot.edges
         .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId))
         .map(edgeItem);
     if (request.kind === 'relationship')
       return state.agentAnalysis.relationships
-        .filter((record) => !fileIds || (record.evidence ?? []).some((ref) => fileIds.has(ref.fileId)))
+        .filter(
+          (record) =>
+            !scope ||
+            recordRelevantToSelection(record, scope.resolved, fileIds, scope.filesForNode)
+        )
         .map(relationshipItem);
     return [];
   }
@@ -373,7 +382,8 @@ function recordsFor(state, request, scope) {
     }
     return snapshot.files.filter((file) => !ids || ids.has(file.id)).map(fileItem);
   }
-  if (request.collection === 'symbols') return symbolItems(snapshot, fileIds);
+  if (request.collection === 'symbols')
+    return symbolItems(snapshot, fileIds, scope?.preferredSymbolId);
   if (request.collection === 'edges')
     return snapshot.edges
       .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId))
@@ -383,6 +393,10 @@ function recordsFor(state, request, scope) {
   if (request.collection === 'rules')
     return state.rules
       .filter((entry) => !request.ruleId || entry.rule.id === request.ruleId)
+      .filter(
+        (entry) =>
+          !fileIds || entry.evaluation.included.some((fileId) => fileIds.has(fileId))
+      )
       .map((entry) => ruleItem(entry, state.agentAnalysis, Boolean(request.ruleId)));
   if (request.collection === 'findings') {
     if (!request.ruleId) throw new AgentAnalysisError('findings queries require ruleId.');
@@ -418,6 +432,9 @@ export function workspaceMetadata(state) {
     packages: snapshot.packages?.length ?? 0,
     declarations: snapshot.files.reduce((total, file) => total + (file.symbols?.length ?? 0), 0),
     importReferences: snapshot.edges.length,
+    literalResolutionComplete: snapshot.literalResolutionComplete,
+    dependencyResolutionComplete: snapshot.dependencyResolutionComplete,
+    resolutionSummary: resolutionSummary(snapshot),
     coverage: snapshot.coverage,
     scanSettings: snapshot.scanSettings,
     scanElapsedMs: snapshot.scanElapsedMs,
@@ -447,43 +464,75 @@ export function queryWorkspace(state, request) {
   if (query) records = records.filter((record) => JSON.stringify(record).toLowerCase().includes(query));
   const total = records.length;
   const candidates = records.slice(offset, offset + limit);
+  const responseByteLimit = 512 * 1024;
   const items = [];
-  let responseBytes = 2;
-  for (const item of candidates) {
-    const itemBytes = Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (responseBytes + itemBytes > 512 * 1024) break;
-    items.push(item);
-    responseBytes += itemBytes;
-  }
-  const nextOffset = offset + items.length < total ? offset + items.length : null;
-  return {
-    repositoryId: state.repositoryId,
-    snapshotRevision: state.snapshot.revision,
-    stateRevision: state.stateRevision,
-    collection: request.collection,
-    ...(scope
-      ? {
-          selection: {
-            kind: scope.resolved.kind,
-            id: scope.resolved.id,
-            title: scope.resolved.title,
-            fileCount: scope.resolved.fileIds.length,
-          },
-        }
-      : {}),
-    offset,
-    limit,
-    available,
-    total,
-    matched: total,
-    returned: items.length,
-    responseBytes,
-    responseByteLimit: 512 * 1024,
-    byteTruncated: items.length < candidates.length,
-    nextOffset,
-    hasMore: nextOffset !== null,
-    items,
+  const encodedItems = candidates.map((item) => ({
+    item,
+    bytes: Buffer.byteLength(JSON.stringify(item)),
+  }));
+  const responseFor = (returned, itemBytes, values = []) => {
+    const nextOffset = offset + returned < total ? offset + returned : null;
+    const response = {
+      repositoryId: state.repositoryId,
+      snapshotRevision: state.snapshot.revision,
+      stateRevision: state.stateRevision,
+      collection: request.collection,
+      ...(scope
+        ? {
+            selection: {
+              kind: scope.resolved.kind,
+              id: scope.resolved.id,
+              title: scope.resolved.title,
+              fileCount: scope.subjectFileIds.size,
+              subjectFileCount: scope.subjectFileIds.size,
+              contextFileCount: scope.contextFileIds.size,
+            },
+          }
+        : {}),
+      offset,
+      limit,
+      available,
+      total,
+      matched: total,
+      returned,
+      responseBytes: 0,
+      responseByteLimit,
+      byteTruncated: returned < candidates.length,
+      nextOffset,
+      hasMore: nextOffset !== null,
+      items: [],
+    };
+    let measured = -1;
+    while (response.responseBytes !== measured) {
+      measured = response.responseBytes;
+      const emptyArrayBytes = Buffer.byteLength(JSON.stringify(response));
+      response.responseBytes = emptyArrayBytes + (returned ? itemBytes + returned - 1 : 0);
+    }
+    response.items = values;
+    return response;
   };
+  let itemBytes = 0;
+  for (const encoded of encodedItems) {
+    const candidateBytes = itemBytes + encoded.bytes;
+    const candidate = responseFor(items.length + 1, candidateBytes);
+    if (candidate.responseBytes > responseByteLimit) {
+      if (items.length === 0) {
+        throw new AgentAnalysisError(
+          `Query item at offset ${offset} exceeds the ${responseByteLimit}-byte response limit; use a narrower collection or query.`,
+          'QUERY_ITEM_TOO_LARGE'
+        );
+      }
+      break;
+    }
+    items.push(encoded.item);
+    itemBytes = candidateBytes;
+  }
+  const response = responseFor(items.length, itemBytes, items);
+  if (response.responseBytes > responseByteLimit)
+    throw new AgentAnalysisError('Query metadata exceeds the response byte limit.');
+  if (Buffer.byteLength(JSON.stringify(response)) !== response.responseBytes)
+    throw new AgentAnalysisError('Query response byte accounting failed.');
+  return response;
 }
 
 export function pageRuleEvaluation(evaluation, request = {}) {

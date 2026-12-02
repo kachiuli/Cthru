@@ -14,7 +14,7 @@ Use this workflow when the user asks for a repository map, a feature or function
 
 For a larger workspace, run `cthru scan "C:\code\subject" --budget-mib 96`. To limit parsing, add repeatable inclusion globs such as `--scope "apps/**" --scope "packages/**"`. Review the coverage counts and unresolved references before interpreting missing edges. Files outside those globs stay in the inventory for source references, rule scope and Poteto lenses. Refresh and reopen reuse the saved scan settings.
 
-Use the node ID returned by `snapshot` to page a selection. Each query returns the total matches, the delivered items and `nextOffset`. Continue until `nextOffset` is null. For example, for a package in `apps/api`, run these commands and substitute the actual file ID or rule ID for the placeholders.
+Use the node ID returned by `snapshot` to page a selection. Each query returns the total matches, the delivered items and `nextOffset`. Continue until `nextOffset` is null. Pass the original `--snapshot` and `--state` revisions on later pages to detect intervening changes. If either has changed, start a fresh page sequence. For example, for a package in `apps/api`, run these commands and substitute the actual file ID or rule ID for the placeholders.
 
 ```powershell
 cthru query files --selection 'package:apps%2Fapi' --offset 0 --limit 25
@@ -22,7 +22,11 @@ cthru query files --selection 'package:apps%2Fapi' --offset 25 --limit 25
 cthru query symbols --selection '<file-id>' --limit 10
 cthru query edges --selection '<file-id>' --limit 10
 cthru query findings --rule '<rule-id>' --limit 10
+cthru query roles --selection '<directory-id>'
+cthru query relationships --selection '<directory-id>'
 ```
+
+Context embeds the first declarations in the same order as the scoped symbol query. It promotes an explicitly selected declaration to the front. Continue with `query symbols --selection <id> --offset <pages.symbols.nextOffset>`; the offset counts declarations actually delivered. The files page counts selected subject files. Citations outside that scope and neighboring dependency files provide additional context. Use the per-rule finding offset with both `--selection` and `--rule`.
 
 ## Record fields
 
@@ -41,7 +45,7 @@ If a bounded investigation finds no supported connection, record that conclusion
 
 ## Correct or retract an interpretation
 
-When you change a semantic group, re-read its affected roles and relationships. A stale interpretation needs a new source-backed submission, including after the service reopens the checkout.
+When files move, a group changes membership, or a compiler alias or package export changes where an import resolves, inspect the affected roles and relationships again. The stored interpretation stays stale across refresh and reopening until you resubmit that role or relationship with current evidence. Older workspaces can also show stale records when their original resolution context cannot be verified.
 
 Use the optional `remove` object in a fresh `cthru template`. Each array takes stored IDs. Use `nodeId` for roles and `ruleId` for assessments. For example, to retract one relationship, set this field in the update and run `cthru submit <update.json>`.
 

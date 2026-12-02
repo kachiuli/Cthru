@@ -128,7 +128,7 @@ export function createWorkspace(
     await atomicWrite(path.join(folder, 'analysis.json'), JSON.stringify(candidate));
   }
 
-  function withCacheState(candidate) {
+  function withCacheState(candidate, previousSnapshot = null) {
     const explanations = {};
     for (const [key, entry] of Object.entries(candidate.explanations ?? {})) {
       try {
@@ -152,7 +152,8 @@ export function createWorkspace(
       agentAnalysis: markAgentAnalysisStale(
         candidate.agentAnalysis ?? emptyAgentAnalysis(),
         candidate.snapshot,
-        candidate.rules
+        candidate.rules,
+        previousSnapshot
       ),
     };
   }
@@ -200,19 +201,22 @@ export function createWorkspace(
       previous?.snapshot?.revision === snapshot.revision &&
       digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.stale])) ===
         digest(rules.map((entry) => [entry.name, entry.raw, entry.stale]));
-    const candidate = withCacheState({
-      version: 2,
-      repositoryId: repositoryId(snapshot),
-      stateRevision:
-        sameStructuralState && previous?.stateRevision ? previous.stateRevision : nextStateRevision(),
-      snapshot,
-      rules,
-      ruleErrors,
-      agentAnalysis: previous?.agentAnalysis ?? emptyAgentAnalysis(),
-      validationErrors: previous?.validationErrors ?? [],
-      explanations: previous?.explanations ?? {},
-      investigations: previous?.investigations ?? {},
-    });
+    const candidate = withCacheState(
+      {
+        version: 2,
+        repositoryId: repositoryId(snapshot),
+        stateRevision:
+          sameStructuralState && previous?.stateRevision ? previous.stateRevision : nextStateRevision(),
+        snapshot,
+        rules,
+        ruleErrors,
+        agentAnalysis: previous?.agentAnalysis ?? emptyAgentAnalysis(),
+        validationErrors: previous?.validationErrors ?? [],
+        explanations: previous?.explanations ?? {},
+        investigations: previous?.investigations ?? {},
+      },
+      previous?.snapshot ?? null
+    );
     await persist(candidate, folder);
     await atomicWrite(lastFile, JSON.stringify({ root: canonical }));
     current = candidate;
@@ -251,7 +255,10 @@ export function createWorkspace(
         saved.stateRevision ??= nextStateRevision();
         saved.agentAnalysis ??= emptyAgentAnalysis();
         saved.validationErrors ??= [];
-        current = withCacheState({ ...saved, rules: materializeRules(saved.rules, saved.snapshot) });
+        current = withCacheState(
+          { ...saved, rules: materializeRules(saved.rules, saved.snapshot) },
+          saved.snapshot
+        );
         dir = folder;
       }
       throw error;
@@ -291,11 +298,14 @@ export function createWorkspace(
       [...current.rules.filter((item) => item !== existing), { name: fileName, raw, rule, stale: false }],
       current.snapshot
     );
-    const candidate = withCacheState({
-      ...current,
-      rules,
-      stateRevision: nextStateRevision(),
-    });
+    const candidate = withCacheState(
+      {
+        ...current,
+        rules,
+        stateRevision: nextStateRevision(),
+      },
+      current.snapshot
+    );
     await atomicWrite(filename, raw);
     await persist(candidate);
     current = candidate;
