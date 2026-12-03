@@ -10,6 +10,10 @@ export function resolutionSummary(snapshot) {
     const count = coverage.uncertainConditionalReferences;
     summary.push(`${count} conditional ${count === 1 ? 'reference has' : 'references have'} an uncertain importing environment`);
   }
+  if (coverage.uncertainModuleLoads) {
+    const count = coverage.uncertainModuleLoads;
+    summary.push(`${count} ${count === 1 ? 'reference has' : 'references have'} uncertain runtime module-load behavior`);
+  }
   if (coverage.computedReferences) {
     const count = coverage.computedReferences;
     summary.push(`${count} computed ${count === 1 ? 'reference remains' : 'references remain'} unknown`);

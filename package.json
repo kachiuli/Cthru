@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "cthru": "./src/cli.js" },
   "description": "A local, source-linked architecture map for JavaScript and TypeScript repositories.",
-  "engines": { "node": ">=22.13" },
+  "engines": { "node": "^22.18.0 || >=24.0.0" },
   "scripts": {
     "build": "esbuild src/web/app.js --bundle --minify --outdir=dist --entry-names=app --loader:.woff2=file --asset-names=fonts/[name]",
     "typecheck": "tsc --noEmit -p tsconfig.json",

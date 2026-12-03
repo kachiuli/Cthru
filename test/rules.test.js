@@ -259,8 +259,10 @@ test('resolves stable package, component, and file IDs without changing path sel
     'package:apps%2Fapi',
     'package:@fixture/api',
     'package:apps/api',
+    'package:apps/*',
     'component:apps%2Fapi',
     'component:apps/api',
+    'component:apps/*',
     'file:apps%2Fapi%2Fsrc%2Findex.ts',
     'file:apps/api/src/index.ts',
     'file:apps/**',
@@ -289,23 +291,29 @@ test('diagnoses unknown explicit IDs and never reports a structural pass for the
     edges: [],
   };
   const base = parseRule(ruleText);
-  const unknown = {
-    ...base,
-    include: ['file:src%2Fapp.ts'],
-    exclude: [],
-    check: { kind: 'forbid-import', targets: ['package:missing%2Fpackage'] },
-  };
-
-  assert.throws(
-    () => validateRuleSelectors(subject, unknown),
-    (error) =>
-      error instanceof RuleValidationError &&
-      error.errors.some((message) => message.includes('package:missing%2Fpackage'))
-  );
+  let unknown;
+  for (const selector of [
+    'file:src%2Fmissing.ts',
+    'package:missing%2Fpackage',
+    'component:missing%2Fcomponent',
+  ]) {
+    unknown = {
+      ...base,
+      include: ['file:src%2Fapp.ts'],
+      exclude: [],
+      check: { kind: 'forbid-import', targets: [selector] },
+    };
+    assert.throws(
+      () => validateRuleSelectors(subject, unknown),
+      (error) =>
+        error instanceof RuleValidationError &&
+        error.errors.some((message) => message.includes(selector))
+    );
+  }
   const result = evaluateRule(subject, unknown);
   assert.equal(result.status, 'unresolved');
   assert.equal(result.evaluations[0].status, 'unresolved');
-  assert.match(result.selectorDiagnostics[0], /unknown explicit package selector/i);
+  assert.match(result.selectorDiagnostics[0], /unknown explicit component selector/i);
 
   const editableGlob = { ...unknown, check: undefined, include: ['file:future/**/*.ts'] };
   assert.doesNotThrow(() => validateRuleSelectors(subject, editableGlob));

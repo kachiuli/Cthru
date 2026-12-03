@@ -4,7 +4,7 @@ Cthru gives you a browser map of a local JavaScript or TypeScript repository. Yo
 
 ## Install and open
 
-Use Node.js 22.13 or newer. Run these commands **in the Cthru checkout**.
+Use Node.js 22.18 or later in the 22.x series, or Node.js 24 or newer. Run these commands **in the Cthru checkout**.
 
 ```powershell
 npm ci
@@ -30,19 +30,21 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 ## Explore the map
 
-Start with the workspace applications and packages, then expand a directory, file, or declaration. Switch to Semantic to inspect agent-defined features that cross directory boundaries. Select a connection to see its direction and source. When several contracts share a connection, expand their individual records to inspect operations, evidence and freshness. Use **Neighbors** to focus on a node or connection, and **Inspect omissions** to reach areas beyond the display limit.
+Start with the workspace applications and packages, then expand a directory, file, or declaration. The browser loads an overview first and requests details for the file or connection you inspect. Search can locate declarations outside the loaded area. Selecting a semantic feature takes you to its feature map. When several contracts share a connection, expand their individual records to inspect operations, evidence and freshness. Use **Neighbors** to focus on a node or connection, and **Inspect omissions** to reach areas beyond the display limit.
 
-The scanner extracts imports and re-exports, including explicit type-only references. The agent can add calls, HTTP requests, events, and data access with evidence from the relevant source. An HTTP response is an output of the request contract.
+The scanner extracts imports and re-exports. Binding types and runtime module loads are recorded separately. For example, TypeScript can erase an ordinary import used only as a type. With verbatim module syntax, an inline type specifier can leave a side-effect import in the emitted program. Cthru shows uncertainty when the effective emit behavior cannot be determined. The agent can add calls, HTTP requests, events, and data access with evidence from the relevant source.
 
 When an expanded module has a contract on the module itself, the canvas keeps a module boundary alongside its children. Select the incoming or outgoing connection there to inspect the operation, inputs, outputs, citations and rule scope. The endpoint keeps its original module identity.
 
 The four **Poteto** lenses follow the selection. **Codebase** shows structure, **Static analysis** shows references and check results, **Verification** shows relevant test candidates and evidence, and **Prose** shows guidance and requirements. The repository-wide option restores the full inventory. Agent assessments carry their reasoning and uncertainty. Discovered tests have unknown execution status.
 
+When you already have an execution result, your agent can import its command, outcome, scope and source revision with `cthru verification-import result.json`. The Verification lens labels it as a supplied result and marks results from older snapshots. Cthru treats the command as evidence text. [Agent instructions](AGENT-GUIDE.md#record-an-execution-result)
+
 Use **Previous** and **Next** under each evidence list to browse every match. Filtering searches the whole list and preserves the map selection. Map search accepts a directory's full repository-relative path or its stable ID. For an investigated connection, the lenses include supporting citations and show rules for the endpoint files.
 
 ## Rules and storage
 
-Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates configured targets. Type-only imports are excluded from executable checks. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
+Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates runtime loads to configured targets. Erased references stay visible in the architecture graph, and uncertain loads can produce unresolved findings. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
 
 Coverage cards count governed files for scope and individual findings for check results. One file can contribute both confirmed violations and unresolved findings. Open the detailed findings to inspect their source and status.
 
@@ -52,11 +54,13 @@ Authored YAML lives in `~/.cthru-workspace/<checkout-directory>/rules/`. The UI 
 
 ## Coverage
 
-The scanner covers JS, JSX, TS, TSX, and modern module extensions. It inventories other files, skips symlinks, dependencies, and build output, and restricts source reads to permitted text files. Default limits are 10,000 files, 2 MiB per analyzed file, 30 MiB of parsed source, and 1 MiB per viewable file. Computed imports and unsupported resolution patterns can remain unresolved. Runtime tracing and whole-program call inference are outside this version.
+The scanner covers JS, JSX, TS, TSX, and modern module extensions. It inventories other files, skips symlinks, dependencies, and build output, and restricts source reads to permitted text files. Default limits are 10,000 files, 2 MiB per analyzed or viewable file, and 30 MiB of parsed source. Bounded source requests verify the file's snapshot hash. Scan metadata includes the TypeScript version Cthru used and the version requested by the subject's root package manifest, when present. Computed imports and unsupported resolution patterns can remain unresolved.
 
 For a larger repository, use `node src/cli.js scan "C:\code\subject" --budget-mib 96`. The JSON result reports parsed, excluded, unsupported and skipped files, elapsed scan time and dependency resolution coverage. Optional repeated `--scope` globs select source to parse while retaining the file inventory. Scan settings persist with the checkout.
 
 Workspace manifests and per-project TypeScript settings supply package boundaries, inherited aliases and public exports. When a public export points at an unbuilt output, the inspector shows the declared target and any source association supported by `rootDir` and `outDir`. Review missing configuration, unresolved internal references and computed imports before drawing conclusions about dependencies.
+
+Resolution also follows the importing project's ordered `moduleSuffixes` and the nearest package's exact and single-wildcard `imports` entries such as `#core`. Unavailable targets remain visible in dependency coverage.
 
 Cthru selects conditional exports in declaration order using the importing file's project and module format. For example, a NodeNext `.cts` static import uses the `require` condition, while a native dynamic import uses `import`. A Bundler project can activate `browser` through its TypeScript custom conditions. Inspect the connection for the effective mode, selected branch, or missing configuration. Coverage reports missing workspace dependencies separately from external packages. Blocked targets and computed references remain visible as unresolved.
 

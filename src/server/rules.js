@@ -422,7 +422,7 @@ function evaluateImportBoundary(file, edges, check, index) {
   for (const edge of edges) {
     if (!IMPORT_KINDS.has(edge.kind)) continue;
     const executable = executableImportState(edge);
-    if (!executable.hasExecutable) continue;
+    if (!executable.hasExecutable && !executable.uncertain) continue;
 
     const target = index.filesById.get(edge.targetId);
     const resolution = edge.resolution ?? (target ? 'internal' : 'unresolved');
@@ -445,6 +445,20 @@ function evaluateImportBoundary(file, edges, check, index) {
       ? check.targets.some((selector) => selectorMatchesFile(selector, target, index))
       : check.targets.some((selector) => selector.startsWith('external:') && normalizedGlob(selector.slice(9))(edge.specifier ?? ''));
     if (!matchesTarget) continue;
+
+    if (executable.uncertain) {
+      findings.push({
+        fileId: file.id,
+        edgeId: edge.id,
+        line: edge.line ?? null,
+        status: 'unresolved',
+        message: `Whether ${mixedQualifier}${edge.kind} "${edge.specifier}" creates a runtime module load could not be determined from the available compiler settings. It was not counted as a pass.`,
+        sourcePath: file.path,
+        targetFileId: target?.id ?? null,
+        targetPath: target?.path ?? edge.specifier,
+      });
+      continue;
+    }
 
     findings.push({
       fileId: file.id,
@@ -490,13 +504,17 @@ function analysisCompletenessFindings(file, snapshot) {
 }
 
 function executableImportState(edge) {
+  const hasType = edge.bindings?.some((binding) => binding.typeOnly === true) ?? false;
+  const hasValue = edge.bindings?.some((binding) => binding.typeOnly !== true) ?? false;
+  const isMixed = hasType && hasValue;
+  if (edge.moduleLoad === 'runtime') return { hasExecutable: true, isMixed, uncertain: false };
+  if (edge.moduleLoad === 'erased') return { hasExecutable: false, isMixed, uncertain: false };
+  if (edge.moduleLoad === 'uncertain') return { hasExecutable: false, isMixed, uncertain: true };
   if (edge.typeOnly === true) return { hasExecutable: false, isMixed: false };
   if (!Array.isArray(edge.bindings) || edge.bindings.length === 0) {
     return { hasExecutable: true, isMixed: false };
   }
-  const hasType = edge.bindings.some((binding) => binding.typeOnly === true);
-  const hasExecutable = edge.bindings.some((binding) => binding.typeOnly !== true);
-  return { hasExecutable, isMixed: hasType && hasExecutable };
+  return { hasExecutable: hasValue, isMixed };
 }
 
 function summarizeDependency(edge, index) {
@@ -509,6 +527,8 @@ function summarizeDependency(edge, index) {
     specifier: edge.specifier ?? null,
     kind: edge.kind,
     typeOnly: edge.typeOnly === true,
+    moduleLoad: edge.moduleLoad ?? null,
+    moduleLoadReason: edge.moduleLoadReason ?? null,
     resolution: edge.resolution ?? (target ? 'internal' : 'unresolved'),
     line: edge.line ?? null,
   };

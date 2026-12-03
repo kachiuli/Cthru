@@ -154,6 +154,33 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal(workspace.state().snapshot.scannedAt, scannedAt);
   const full = await updates('sha256:obsolete');
   assert.equal(full.snapshot.revision, located.snapshotRevision);
+  await writeFile(
+    path.join(repo, 'entry.js'),
+    '\n'.repeat(213) + 'export function persistRoom(room) { return room.key; }\n'
+  );
+  const refreshed = await cmd('refresh');
+  const stale = await cmd(
+    'analysis',
+    '--stale',
+    '--kind',
+    'role',
+    '--offset',
+    '0',
+    '--limit',
+    '1',
+    '--snapshot',
+    refreshed.snapshotRevision,
+    '--state',
+    refreshed.stateRevision
+  );
+  assert.equal(stale.total, 1);
+  assert.equal(stale.nextOffset, null);
+  assert.equal(stale.items[0].nodeId, nodeId);
+  assert.ok(stale.items[0].staleReason);
+  await assert.rejects(
+    cmd('analysis', '--stale', '--snapshot', refreshed.snapshotRevision, '--state', located.stateRevision),
+    (error) => JSON.parse(error.stderr).code === 'STATE_STALE'
+  );
   const retraction = await cmd('template');
   retraction.remove.roles.push(nodeId);
   await writeFile(updateFile, JSON.stringify(retraction));

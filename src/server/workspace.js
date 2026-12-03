@@ -3,6 +3,12 @@ import { link, mkdir, readFile, realpath, readdir, rename, writeFile, unlink, st
 import os from 'node:os';
 import path from 'node:path';
 import { scanRepository, readSource, workingTreeRevision } from '../analysis/scanner.js';
+import { createFilesForNode } from '../selection.js';
+import {
+  appendVerificationRecord,
+  freezeVerificationRecords,
+  verificationRecordIsStale,
+} from '../verification-record.js';
 import { scanSettings, scannerOptions } from './scan-settings.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { parseRule, evaluateRule, analyzeRuleRelationships, validateRuleSelectors } from './rules.js';
@@ -103,11 +109,13 @@ async function readRules(dir, snapshot, previous = []) {
   const entries = [];
   const errors = [];
   for (const name of (await readdir(dir)).filter((name) => /\.ya?ml$/i.test(name)).sort()) {
+    let diskRaw;
     try {
       const filename = path.join(dir, name);
       if (!inside(dir, await realpath(filename)) || (await stat(filename)).size > 65536)
         throw new Error('Rule must be a local YAML file under 64 KiB.');
       const raw = await readFile(filename, 'utf8');
+      diskRaw = raw;
       const reusable = previous.find(
         (item) =>
           item.name === name &&
@@ -119,19 +127,20 @@ async function readRules(dir, snapshot, previous = []) {
         if (entries.some((item) => item.rule.id === reusable.rule.id)) {
           throw new Error('Duplicate rule ID ' + reusable.rule.id);
         }
-        entries.push(reusable);
+        entries.push({ ...reusable, diskRaw });
         continue;
       }
       const rule = parseRule(raw);
       validateRuleSelectors(snapshot, rule);
       if (entries.some((item) => item.rule.id === rule.id)) throw new Error('Duplicate rule ID ' + rule.id);
-      entries.push({ name, raw, rule, stale: false, evaluation: evaluateRule(snapshot, rule) });
+      entries.push({ name, raw, diskRaw, rule, stale: false, evaluation: evaluateRule(snapshot, rule) });
     } catch (error) {
       errors.push(name + ' — ' + error.message);
       const good = previous.find((item) => item.name === name);
       if (good && !entries.some((item) => item.rule.id === good.rule.id)) {
         entries.push({
           ...good,
+          diskRaw: diskRaw ?? good.diskRaw ?? null,
           stale: true,
           evaluation: evaluateRule(snapshot, good.rule),
         });
@@ -143,7 +152,8 @@ async function readRules(dir, snapshot, previous = []) {
 
 /** Keep a repository's map, editable rules, and source-linked explanations together in a separate local workspace. */
 export function createWorkspace(
-  base = process.env.CTHRU_WORKSPACE || path.join(os.homedir(), '.cthru-workspace')
+  base = process.env.CTHRU_WORKSPACE || path.join(os.homedir(), '.cthru-workspace'),
+  hooks = {}
 ) {
   let current;
   let dir;
@@ -174,6 +184,7 @@ export function createWorkspace(
     }
     return {
       ...candidate,
+      verificationRuns: freezeVerificationRecords(candidate.verificationRuns ?? []),
       explanations,
       agentAnalysis: markAgentAnalysisStale(
         candidate.agentAnalysis ?? emptyAgentAnalysis(),
@@ -225,8 +236,8 @@ export function createWorkspace(
     const { rules, ruleErrors } = await readRules(path.join(folder, 'rules'), snapshot, previous?.rules);
     const sameStructuralState =
       previous?.snapshot?.revision === snapshot.revision &&
-      digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.stale])) ===
-        digest(rules.map((entry) => [entry.name, entry.raw, entry.stale]));
+      digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale])) ===
+        digest(rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale]));
     const candidate = withCacheState(
       {
         version: 2,
@@ -238,6 +249,7 @@ export function createWorkspace(
         ruleErrors,
         agentAnalysis: previous?.agentAnalysis ?? emptyAgentAnalysis(),
         validationErrors: previous?.validationErrors ?? [],
+        verificationRuns: previous?.verificationRuns ?? [],
         explanations: previous?.explanations ?? {},
         investigations: previous?.investigations ?? {},
       },
@@ -268,7 +280,7 @@ export function createWorkspace(
   async function reloadRules() {
     if (!current) return state();
     const { rules, ruleErrors } = await readRules(path.join(dir, 'rules'), current.snapshot, current.rules);
-    const definitions = entries => entries.map(({ name, raw, stale }) => [name, raw, stale]);
+    const definitions = entries => entries.map(({ name, raw, diskRaw, stale }) => [name, raw, diskRaw, stale]);
     if (digest(definitions(rules)) !== digest(definitions(current.rules)) ||
         digest(ruleErrors) !== digest(current.ruleErrors)) {
       const candidate = withCacheState({ ...current, rules, ruleErrors, stateRevision: nextStateRevision() });
@@ -301,6 +313,7 @@ export function createWorkspace(
         saved.stateRevision ??= nextStateRevision();
         saved.agentAnalysis ??= emptyAgentAnalysis();
         saved.validationErrors ??= [];
+        saved.verificationRuns ??= [];
         current = withCacheState(
           { ...saved, rules: materializeRules(saved.rules, saved.snapshot) },
           saved.snapshot
@@ -319,10 +332,34 @@ export function createWorkspace(
     }
   }
 
+  function ruleStateIdentity(rules, ruleErrors) {
+    return digest({
+      rules: rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale]),
+      errors: ruleErrors ?? [],
+    });
+  }
+
+  async function assertRuleFilesMatch(expectedRules, expectedErrors, message) {
+    const live = await readRules(path.join(dir, 'rules'), current.snapshot, expectedRules);
+    if (
+      ruleStateIdentity(expectedRules, expectedErrors) !==
+      ruleStateIdentity(live.rules, live.ruleErrors)
+    ) {
+      throw new AgentAnalysisError(message, 'RULES_STALE');
+    }
+  }
+
+  async function assertRuleFilesCurrent(message) {
+    await assertRuleFilesMatch(current.rules, current.ruleErrors, message);
+  }
+
   async function saveRule(raw, name, previousRaw, expectedStateRevision) {
     if (expectedStateRevision !== undefined && expectedStateRevision !== current.stateRevision) {
       throw new AgentAnalysisError('Workspace state changed. Refresh the rule before saving.', 'STATE_STALE');
     }
+    await assertRuleFilesCurrent(
+      'Rule files changed after this state was read. Refresh Cthru before saving.'
+    );
     if (typeof raw !== 'string' || Buffer.byteLength(raw) > 65536)
       throw new Error('Rule YAML must be under 64 KiB.');
     const rule = parseRule(raw);
@@ -339,22 +376,51 @@ export function createWorkspace(
     if (path.relative(ruleDir, await realpath(ruleDir)) !== '')
       throw new Error('Rules directory moved. Refresh the workspace.');
     const filename = path.join(ruleDir, fileName);
-    if ((await optionalText(filename)) !== (previousRaw ?? null))
+    const previousDiskRaw = await optionalText(filename);
+    if (previousDiskRaw !== (previousRaw ?? null))
       throw new Error('This rule file changed on disk. Refresh to load the latest version.');
     const rules = materializeRules(
-      [...current.rules.filter((item) => item !== existing), { name: fileName, raw, rule, stale: false }],
+      [
+        ...current.rules.filter((item) => item !== existing),
+        { name: fileName, raw, diskRaw: raw, rule, stale: false },
+      ],
       current.snapshot
     );
     const candidate = withCacheState(
       {
         ...current,
         rules,
+        ruleErrors: (current.ruleErrors ?? []).filter((error) => !error.startsWith(fileName + ' — ')),
         stateRevision: nextStateRevision(),
       },
       current.snapshot
     );
     await atomicWrite(filename, raw);
-    await persist(candidate);
+    try {
+      await hooks.afterRuleWrite?.({ filename });
+      await assertRuleFilesMatch(
+        candidate.rules,
+        candidate.ruleErrors,
+        'Another rule file changed while this rule was being saved. Refresh Cthru before saving.'
+      );
+      await persist(candidate);
+    } catch (error) {
+      try {
+        if ((await optionalText(filename)) === raw) {
+          if (previousDiskRaw === null) await unlink(filename);
+          else await atomicWrite(filename, previousDiskRaw);
+        } else {
+          throw new Error('The rule file changed again before it could be restored.');
+        }
+      } catch (restoreError) {
+        throw new AgentAnalysisError(
+          'The rule file was written, but shared state could not be saved or restored. Refresh and reconcile the rule file before continuing.',
+          'RULE_SAVE_PARTIAL',
+          [error.message, restoreError.message]
+        );
+      }
+      throw error;
+    }
     current = candidate;
     return state();
   }
@@ -428,6 +494,105 @@ export function createWorkspace(
     return queryWorkspace(current, request);
   }
 
+  function verificationContext() {
+    const filesForNode = createFilesForNode(current.snapshot, current.agentAnalysis);
+    const knownNodeIds = new Set(['repository']);
+    for (const component of current.snapshot.components ?? []) knownNodeIds.add(component.id);
+    for (const pkg of current.snapshot.packages ?? []) knownNodeIds.add(pkg.id);
+    for (const file of current.snapshot.files ?? []) {
+      knownNodeIds.add(file.id);
+      for (const symbol of file.symbols ?? []) knownNodeIds.add(symbol.id);
+    }
+    for (const edge of current.snapshot.edges ?? []) knownNodeIds.add(edge.id);
+    for (const group of current.agentAnalysis.groups ?? []) knownNodeIds.add(group.id);
+    for (const relationship of current.agentAnalysis.relationships ?? []) knownNodeIds.add(relationship.id);
+    return {
+      repositoryId: current.repositoryId,
+      snapshotRevision: current.snapshot.revision,
+      stateRevision: current.stateRevision,
+      fileIds: new Set(current.snapshot.files.map((file) => file.id)),
+      ruleIds: new Set(current.rules.map((entry) => entry.rule.id)),
+      resolveNodeFileIds: (nodeId) => {
+        const fileIds = filesForNode(nodeId);
+        if (!knownNodeIds.has(nodeId) && !(nodeId.startsWith('directory:') && fileIds.length))
+          return null;
+        return fileIds;
+      },
+    };
+  }
+
+  async function importVerification(record) {
+    const appended = appendVerificationRecord(
+      current.verificationRuns,
+      record,
+      verificationContext(),
+      new Date().toISOString()
+    );
+    if (!appended.changed)
+      return {
+        record: appended.record,
+        imported: false,
+        verificationRuns: current.verificationRuns.length,
+        snapshotRevision: current.snapshot.revision,
+        stateRevision: current.stateRevision,
+      };
+    const liveRevision = await workingTreeRevision(
+      current.snapshot.root,
+      scannerOptions(scanSettings(current.snapshot.scanSettings))
+    );
+    if (liveRevision !== current.snapshot.revision)
+      throw new AgentAnalysisError(
+        'Repository files changed after this snapshot. Refresh Cthru before importing verification.',
+        'WORKTREE_STALE'
+      );
+    if (current.stateRevision !== appended.record.importedStateRevision)
+      throw new AgentAnalysisError(
+        'Workspace state changed. Read current metadata and retry the import.',
+        'STATE_STALE'
+      );
+    const candidate = {
+      ...current,
+      verificationRuns: appended.runs,
+      stateRevision: nextStateRevision(),
+    };
+    await persist(candidate);
+    current = candidate;
+    return {
+      record: appended.record,
+      imported: true,
+      verificationRuns: current.verificationRuns.length,
+      snapshotRevision: current.snapshot.revision,
+      stateRevision: current.stateRevision,
+    };
+  }
+
+  function listVerifications(request = {}) {
+    const offset = Number(request.offset ?? 0);
+    const limit = Number(request.limit ?? 20);
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw new Error('Verification offset must be a non-negative integer.');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30)
+      throw new Error('Verification limit must be an integer from 1 to 30.');
+    const records = [...current.verificationRuns].reverse();
+    const items = records.slice(offset, offset + limit).map((record) => ({
+      ...record,
+      staleSnapshot: verificationRecordIsStale(record, current.snapshot.revision),
+    }));
+    const nextOffset = offset + items.length < records.length ? offset + items.length : null;
+    return {
+      repositoryId: current.repositoryId,
+      snapshotRevision: current.snapshot.revision,
+      stateRevision: current.stateRevision,
+      offset,
+      limit,
+      total: records.length,
+      returned: items.length,
+      nextOffset,
+      hasMore: nextOffset !== null,
+      items,
+    };
+  }
+
   async function source(fileId, start, end) {
     const file = current.snapshot.files.find(
       (candidate) => candidate.id === fileId || candidate.path === fileId
@@ -480,33 +645,25 @@ export function createWorkspace(
     current = candidate;
   }
 
+  async function assertAnalysisInputsCurrent() {
+    const liveRevision = await workingTreeRevision(
+      current.snapshot.root,
+      scannerOptions(scanSettings(current.snapshot.scanSettings))
+    );
+    if (liveRevision !== current.snapshot.revision) {
+      throw new AgentAnalysisError(
+        'Repository files changed after this snapshot. Refresh Cthru and request new context.',
+        'WORKTREE_STALE'
+      );
+    }
+    await assertRuleFilesCurrent(
+      'Rule files changed after this state was read. Refresh Cthru and request new context.'
+    );
+  }
+
   async function submitAnalysis(update) {
     try {
-      const liveRevision = await workingTreeRevision(
-        current.snapshot.root,
-        scannerOptions(scanSettings(current.snapshot.scanSettings))
-      );
-      if (liveRevision !== current.snapshot.revision) {
-        throw new AgentAnalysisError(
-          'Repository files changed after this snapshot. Refresh Cthru and request new context.',
-          'WORKTREE_STALE'
-        );
-      }
-      const liveRules = await readRules(path.join(dir, 'rules'), current.snapshot, current.rules);
-      const savedRuleState = digest({
-        rules: current.rules.map((entry) => [entry.name, entry.raw, entry.stale]),
-        errors: current.ruleErrors,
-      });
-      const liveRuleState = digest({
-        rules: liveRules.rules.map((entry) => [entry.name, entry.raw, entry.stale]),
-        errors: liveRules.ruleErrors,
-      });
-      if (savedRuleState !== liveRuleState) {
-        throw new AgentAnalysisError(
-          'Rule files changed after this state was read. Refresh Cthru and request new context.',
-          'RULES_STALE'
-        );
-      }
+      await assertAnalysisInputsCurrent();
       const agentAnalysis = validateAndMergeAgentAnalysis({
         snapshot: current.snapshot,
         rules: current.rules,
@@ -520,9 +677,13 @@ export function createWorkspace(
       await verifyAgentAnalysisEvidence(
         agentAnalysis,
         current.snapshot,
-        (fileId, start, end) => readSource(current.snapshot, fileId, start, end),
+        async (fileId, start, end) => {
+          await hooks.beforeEvidenceRead?.({ fileId, startLine: start, endLine: end });
+          return readSource(current.snapshot, fileId, start, end);
+        },
         update
       );
+      await assertAnalysisInputsCurrent();
       if (digest(agentAnalysis) === digest(current.agentAnalysis)) return state();
       const candidate = {
         ...current,
@@ -631,6 +792,8 @@ export function createWorkspace(
     context,
     metadata,
     query,
+    importVerification,
+    listVerifications,
     submitAnalysis,
     acquireServerLock,
     workspaceBase: basePath,

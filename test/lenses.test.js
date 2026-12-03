@@ -119,3 +119,62 @@ test('inspector and lenses surface roles and connections for every supported arc
     assert.ok(renderLens(view, 'Static analysis', item, idx).includes('operation-' + i), id);
   }
 });
+
+test('Verification lens separates imported runs, stale snapshots, discovered tests, and assessments', () => {
+  const { view, idx, client } = fixture();
+  view.snapshot.revision = 'snapshot:current';
+  const selectedFile = view.snapshot.files[0];
+  const unrelatedFile = view.snapshot.files.at(-2);
+  const run = (value) => ({
+    schemaVersion: 1,
+    id: value.id,
+    repositoryId: 'repository:fixture',
+    snapshotRevision: value.snapshotRevision ?? view.snapshot.revision,
+    command: value.command,
+    status: value.status,
+    scope: value.scope,
+    importedAt: '2026-12-02T12:00:00.000Z',
+    importedStateRevision: 'state:one',
+  });
+  view.verificationRuns = [
+    run({
+      id: 'verification:repository', command: 'npm test', status: 'passed',
+      scope: { kind: 'repository', fileIds: [], ruleIds: [], nodeId: 'repository' },
+    }),
+    run({
+      id: 'verification:selected', command: 'npm test -- selected', status: 'failed',
+      snapshotRevision: 'snapshot:old',
+      scope: { kind: 'files', fileIds: [selectedFile.id], ruleIds: [], label: 'Selected client' },
+    }),
+    run({
+      id: 'verification:unrelated', command: 'npm test -- unrelated', status: 'passed',
+      scope: { kind: 'files', fileIds: [unrelatedFile.id], ruleIds: [], label: 'Unrelated API' },
+    }),
+  ];
+  view.rules.push({
+    rule: {
+      id: 'verification-rule', title: 'Verification rule', categories: ['Verification'],
+      requirement: 'Review the selected client.',
+    },
+    evaluation: { scope: [{ fileId: selectedFile.id, status: 'applies' }], evaluations: [] },
+  });
+  view.agentAnalysis.assessments.push({
+    ruleId: 'verification-rule', fileIds: [selectedFile.id], assessment: 'not-evaluated',
+    reasoning: 'A coding-agent assessment is not a test run.', evidence: [], stale: false,
+  });
+
+  const selected = renderLens(view, 'Verification', idx.getAny(client), idx);
+  assert.match(selected, /Recorded execution results <small>2<\/small>/);
+  assert.match(selected, /Repository run/);
+  assert.match(selected, /Current snapshot/);
+  assert.match(selected, /Selected client/);
+  assert.match(selected, /Stale snapshot/);
+  assert.match(selected, /Failed/);
+  assert.doesNotMatch(selected, /npm test -- unrelated/);
+  assert.match(selected, /discovered test candidates, not execution results/i);
+  assert.match(selected, /Agent assessment/);
+  assert.match(selected, /not a test run/);
+
+  const repositoryWide = renderLens(view, 'Verification', idx.root, idx, { repositoryWide: true });
+  assert.match(repositoryWide, /npm test -- unrelated/);
+});

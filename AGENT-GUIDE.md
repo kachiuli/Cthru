@@ -14,6 +14,10 @@ Give the user a link to the selection you investigated with `cthru viewer --sele
 
 ## Larger workspaces
 
+After rescanning, use `cthru analysis --stale --limit 25` to retrieve the interpretations that need investigation. Read each record's reason and evidence, check current source and submit the appropriate replacement. Page through a stable state before making updates, or restart at offset 0 after each batch so completed items do not cause the next page to skip work.
+
+If an older workspace points two private declarations at the same symbol ID, look them up by qualified name and source location. Retract the obsolete role or relationship and submit its verified replacement using the current ID. Inspect a dependency's `moduleLoad` before drawing a runtime conclusion. It records whether the source indicates a runtime load, an erased reference, or uncertainty under the importing project's configuration.
+
 For a larger workspace, run `cthru scan "C:\code\subject" --budget-mib 96`. To limit parsing, add repeatable inclusion globs such as `--scope "apps/**" --scope "packages/**"`. Review the coverage counts and unresolved references before interpreting missing edges. Files outside those globs stay in the inventory for source references, rule scope and Poteto lenses. Refresh and reopen reuse the saved scan settings.
 
 Use the node ID returned by `snapshot` to page a selection. Each query returns the total matches, the delivered items and `nextOffset`. Continue until `nextOffset` is null. Pass the original `--snapshot` and `--state` revisions on later pages to detect intervening changes. If either has changed, start a fresh page sequence. For example, for a package in `apps/api`, run these commands and substitute the actual file ID or rule ID for the placeholders.
@@ -81,5 +85,33 @@ To replace a group with a different ID, retract the old ID in `remove.groups` an
 ## Rule edits
 
 `cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Refresh** after manually editing workspace YAML.
+
+If an external edit leaves invalid YAML, Refresh loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. If another edit has intervened, refresh and compare the new disk content before retrying.
+
+## Record an execution result
+
+Capture the subject identity before running an authorized check. Use the actual outcome of that run. This PowerShell example is for a subject whose `npm test` command you have permission to execute.
+
+```powershell
+$pin = cthru viewer | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Unable to identify the active checkout.' }
+npm test
+$exitCode = $LASTEXITCODE
+$result = @{
+  schemaVersion = 1
+  id = "verification:suite-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+  repositoryId = $pin.repositoryId
+  snapshotRevision = $pin.snapshotRevision
+  stateRevision = $pin.stateRevision
+  scope = @{nodeId = 'repository'}
+  command = 'npm test'
+  exitCode = $exitCode
+  status = $(if ($exitCode -eq 0) { 'passed' } else { 'failed' })
+}
+$result | ConvertTo-Json -Depth 4 | cthru verification-import -
+cthru verifications --limit 10
+```
+
+Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
 
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.

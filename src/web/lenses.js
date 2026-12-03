@@ -1,10 +1,15 @@
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import {
+  verificationRecordApplies,
+  verificationRecordIsStale,
+} from "../verification-record.js";
+import {
   action,
   badge,
   button,
   esc,
   icon,
+  moduleLoadLabel,
   proseFile,
   testFile,
   words,
@@ -136,7 +141,7 @@ function staticContent(view, idx, files, target, relevant, options) {
   const edges = view.snapshot.edges.filter(e => ids.has(e.sourceId) || ids.has(e.targetId));
   const relationships = (view.agentAnalysis?.relationships ?? []).filter(relevant);
   const incomplete = files.some(f => !["parsed", "unsupported"].includes(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))) ||
-    edges.some(e => e.resolution === "unresolved");
+    edges.some(e => e.resolution === "unresolved" || e.moduleLoad === "uncertain");
   return listing("relations", "Investigated connections", relationships, options, relationshipText,
     r => recordButton(idx.getAny(r.id), r.operation || r.description, `${words(r.type)} · ${r.description}`, words(r.basis), r.stale),
     "No coding-agent connection has been submitted for this selection.")
@@ -145,15 +150,61 @@ function staticContent(view, idx, files, target, relevant, options) {
     + (incomplete ? '<p class="lens-caveat">Dependency evidence is incomplete for this selection. Review skipped files and unresolved references.</p>' : "")
     + listing("edges", target.kind === "symbol" ? "Containing-file dependencies" : "Extracted dependencies", edges, options,
       e => [e.id, e.specifier, e.kind, e.resolution, idx.files.get(e.sourceId)?.path, idx.files.get(e.targetId)?.path].join(" "),
-      e => recordButton(idx.getAny(e.id), e.specifier, `${idx.files.get(e.sourceId)?.path ?? e.sourceId}:${e.line}`, e.typeOnly ? "Type-only" : words(e.resolution)),
+      e => recordButton(idx.getAny(e.id), e.specifier, `${idx.files.get(e.sourceId)?.path ?? e.sourceId}:${e.line}`, moduleLoadLabel(e)),
       "No extracted dependency touches this selection.");
 }
 
-function verificationContent(view, idx, files, options) {
+function verificationRunText(run) {
+  return [
+    run.id,
+    run.command,
+    run.status,
+    run.summary,
+    run.scope.label,
+    run.scope.nodeId,
+    ...run.scope.fileIds,
+    ...run.scope.ruleIds,
+  ].join(" ");
+}
+
+function verificationRunCard(run, view, selectedFileIds, repositoryWide) {
+  const stale = verificationRecordIsStale(run, view.snapshot.revision);
+  const overlap = run.scope.kind === "repository"
+    ? selectedFileIds.length
+    : run.scope.fileIds.filter(fileId => selectedFileIds.includes(fileId)).length;
+  const scope = run.scope.kind === "repository"
+    ? "Repository run"
+    : `${run.scope.label || "Explicit file scope"} · ${run.scope.fileIds.length} ${run.scope.fileIds.length === 1 ? "file" : "files"}`;
+  const currentContext = repositoryWide
+    ? "Shown repository-wide"
+    : run.scope.kind === "repository"
+      ? "Covers the current selection as part of the repository"
+      : `${overlap} scope ${overlap === 1 ? "file overlaps" : "files overlap"} the current selection`;
+  const statusTone = run.status === "passed" ? "teal" : run.status === "cancelled" ? "slate" : "amber";
+  const counts = run.counts
+    ? `<div class="lens-summary"><span>${run.counts.passed} passed</span><span>${run.counts.failed} failed</span><span>${run.counts.skipped} skipped</span><span>${run.counts.todo} todo</span></div>`
+    : "";
+  return `<article class="lens-card ${stale ? "stale" : ""}">
+    <header>${badge("Recorded execution", "blue")}${badge(words(run.status), statusTone)}${stale ? badge("Stale snapshot", "amber") : badge("Current snapshot", "teal")}</header>
+    <h3>${esc(scope)}</h3><p>${esc(currentContext)}</p>
+    <p><code>${esc(run.command)}</code></p>${run.summary ? `<p>${esc(run.summary)}</p>` : ""}${counts}
+    <p class="quiet">Imported ${esc(run.importedAt)}${run.scope.ruleIds.length ? ` · Rules: ${run.scope.ruleIds.map(esc).join(", ")}` : ""}</p>
+  </article>`;
+}
+
+function verificationContent(view, idx, files, subjectFileIds, repositoryWide, options) {
   const ids = new Set(files.map(f => f.id));
   const related = new Set(view.snapshot.edges.filter(e => ids.has(e.targetId) && testFile(idx.files.get(e.sourceId)?.path ?? "")).map(e => e.sourceId));
   const candidates = view.snapshot.files.filter(f => testFile(f.path) && (ids.has(f.id) || related.has(f.id)));
-  return '<p class="lens-caveat">These test paths have no recorded execution result.</p>'
+  const selected = new Set(subjectFileIds);
+  const runs = [...(view.verificationRuns ?? [])]
+    .filter(run => verificationRecordApplies(run, selected, repositoryWide))
+    .reverse();
+  return '<p class="lens-caveat">Recorded results are imported evidence. Cthru never executes their commands. Test-file discovery and coding-agent assessments remain separate.</p>'
+    + listing("verification-runs", "Recorded execution results", runs, options, verificationRunText,
+      run => verificationRunCard(run, view, subjectFileIds, repositoryWide),
+      "No recorded result applies to the current context.")
+    + '<p class="lens-caveat">These paths are discovered test candidates, not execution results.</p>'
     + listing("tests", "Test-file candidates", candidates, options, fileText,
       f => recordButton(idx.getAny(f.id), f.path, ids.has(f.id) ? "Contained in this context" : "Imports a file in this context", "Execution unknown"),
       "No test candidate was found in the selected context.");
@@ -161,10 +212,16 @@ function verificationContent(view, idx, files, options) {
 
 function proseContent(view, idx, files, relevant, options) {
   const a = view.agentAnalysis ?? {};
-  const records = [...(a.roles ?? []), ...(a.relationships ?? []), ...(a.assessments ?? [])].filter(relevant);
+  const records = [
+    ...(a.groups ?? []),
+    ...(a.roles ?? []),
+    ...(a.relationships ?? []),
+    ...(a.assessments ?? []),
+  ].filter(relevant);
   const evidence = records.flatMap(record => (record.evidence ?? [])
     .filter(ref => proseFile(idx.files.get(ref.fileId)?.path ?? "")).map(ref => ({ record, ref })));
-  const explanation = record => record.responsibility || record.description || record.reasoning || "";
+  const explanation = record =>
+    record.responsibility || record.description || record.reasoning || record.title || "";
   return listing("citations", "Referenced prose evidence", evidence, options,
     ({ record, ref }) => `${idx.files.get(ref.fileId)?.path} ${explanation(record)}`,
     ({ record, ref }) => `<article class="lens-card"><header>${badge("Source evidence", "teal")}${record.stale ? badge("Needs refresh", "amber") : ""}</header><p>${esc(explanation(record))}</p>${sourceLink(ref, view)}</article>`,
@@ -184,7 +241,7 @@ export function renderLens(view, lens, selection, idx, options = {}) {
   const rules = ruleCards(view, lens, subjectFileIds, search.query);
   const content = lens === "Codebase" ? codebaseContent(view, idx, files, target, relevant, search)
     : lens === "Static analysis" ? staticContent(view, idx, files, target, relevant, search)
-    : lens === "Verification" ? verificationContent(view, idx, files, search)
+    : lens === "Verification" ? verificationContent(view, idx, files, subjectFileIds, repositoryWide, search)
     : proseContent(view, idx, files, relevant, search);
   const inherited = target.kind === "symbol" ? '<p class="lens-caveat">Rule scopes apply through the containing file.</p>' : "";
   const evidenceOnly = contextFileIds.length - subjects.size;

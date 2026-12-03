@@ -13,11 +13,46 @@ const RELATIONSHIP_TYPES = new Set(['import', 'call', 'api', 'event', 'data-acce
 const ASSESSMENTS = new Set(['violation-found', 'no-violation-found', 'not-evaluated', 'unresolved']);
 const GROUP_ID = /^group:[a-z][a-z0-9._-]*$/;
 const RELATIONSHIP_ID = /^relationship:[a-z][a-z0-9._-]*$/;
+const STALE_REASON = {
+  previous: 'Previously marked stale; resubmit this interpretation after review.',
+  source: 'Supporting source changed or disappeared.',
+  missing: 'Referenced node is missing from the current snapshot.',
+  membership: 'Selected area membership changed.',
+  structure: 'Resolved dependencies or contracts changed.',
+  parent: 'A containing semantic group needs refresh.',
+  rule: 'The rule is missing or its definition or scope changed.',
+  snapshot: 'The structural snapshot changed since this assessment.',
+  ambiguous:
+    'This structural ID was ambiguous in the prior snapshot; select the corrected declaration and resubmit.',
+  incomplete: 'Repository inventory is incomplete, so broad area membership cannot be certified.',
+};
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const unique = (values) => [...new Set(values)];
 const sort = (values) => [...values].sort();
+
+function compactDefined(value) {
+  if (Array.isArray(value)) return value.map(compactDefined);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, item]) => item !== null && item !== undefined)
+      .map(([key, item]) => [key, compactDefined(item)])
+  );
+}
+
+function staleReasons(record, reasons) {
+  return unique([
+    ...(Array.isArray(record.staleReasons) ? record.staleReasons : []),
+    ...(record.stale === true && !record.staleReasons?.length ? [STALE_REASON.previous] : []),
+    ...reasons.filter(Boolean),
+  ]);
+}
+
+function markRecordStale(record, reason) {
+  return { ...record, stale: true, staleReasons: staleReasons(record, [reason]) };
+}
 
 export class AgentAnalysisError extends Error {
   constructor(message, code = 'ANALYSIS_INVALID', details = []) {
@@ -123,6 +158,27 @@ function knownStructuralIds(snapshot) {
   return ids;
 }
 
+function ambiguousSymbolIds(snapshot) {
+  const counts = new Map();
+  for (const file of snapshot?.files ?? []) {
+    for (const symbol of file.symbols ?? []) counts.set(symbol.id, (counts.get(symbol.id) ?? 0) + 1);
+  }
+  return new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id));
+}
+
+function broadStructuralIds(snapshot) {
+  return new Set([
+    'repository',
+    ...directoryIds(snapshot),
+    ...snapshot.components.map((component) => component.id),
+    ...(snapshot.packages ?? []).map((pkg) => pkg.id),
+  ]);
+}
+
+function incompleteInventory(snapshot) {
+  return snapshot.coverage?.inventoryTruncated === true;
+}
+
 function fileForNode(snapshot, nodeId) {
   for (const file of snapshot.files) {
     if (file.id === nodeId || file.symbols?.some((symbol) => symbol.id === nodeId)) return file;
@@ -224,6 +280,7 @@ function normalizeGroup(value, index, snapshot) {
     },
     snapshotRevision: snapshot.revision,
     stale: false,
+    staleReasons: [],
     updatedAt: new Date().toISOString(),
   };
   return { ...group, semanticFingerprint: groupSemanticFingerprint(group) };
@@ -253,6 +310,7 @@ function normalizeRole(value, index, snapshot) {
     sourceHashes: evidenceHashes(evidence, snapshot),
     snapshotRevision: snapshot.revision,
     stale: false,
+    staleReasons: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -290,6 +348,7 @@ function normalizeRelationship(value, index, snapshot) {
     sourceHashes: evidenceHashes(evidence, snapshot),
     snapshotRevision: snapshot.revision,
     stale: false,
+    staleReasons: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -335,6 +394,7 @@ function normalizeAssessment(value, index, snapshot, rules) {
     ruleFingerprint: ruleFingerprint(entry),
     snapshotRevision: snapshot.revision,
     stale: false,
+    staleReasons: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -442,9 +502,19 @@ function validateGroupHierarchy(groups) {
 
 function validateEndpoints(analysis, snapshot) {
   const ids = knownStructuralIds(snapshot);
+  const ambiguous = ambiguousSymbolIds(snapshot);
+  const uncertifiable = incompleteInventory(snapshot) ? broadStructuralIds(snapshot) : new Set();
   for (const group of analysis.groups.filter((record) => !record.stale)) ids.add(group.id);
   for (const role of analysis.roles.filter((record) => !record.stale)) {
     if (!ids.has(role.nodeId)) throw new AgentAnalysisError(`Role names an unknown node ${role.nodeId}.`);
+    if (ambiguous.has(role.nodeId)) {
+      throw new AgentAnalysisError(`Role names ambiguous structural node ${role.nodeId}. Rescan and select its stable ID.`);
+    }
+    if (uncertifiable.has(role.nodeId)) {
+      throw new AgentAnalysisError(
+        `Role ${role.nodeId} describes a broad area whose membership is incomplete. Narrow the scan or select an inventoried file, symbol, or semantic group.`
+      );
+    }
   }
   for (const relationship of analysis.relationships.filter((record) => !record.stale)) {
     if (!ids.has(relationship.sourceId) || !ids.has(relationship.targetId)) {
@@ -452,6 +522,16 @@ function validateEndpoints(analysis, snapshot) {
     }
     if (relationship.sourceId === relationship.targetId) {
       throw new AgentAnalysisError(`Relationship ${relationship.id} must connect two different nodes.`);
+    }
+    if (ambiguous.has(relationship.sourceId) || ambiguous.has(relationship.targetId)) {
+      throw new AgentAnalysisError(
+        `Relationship ${relationship.id} names an ambiguous structural endpoint. Rescan and select stable IDs.`
+      );
+    }
+    if (uncertifiable.has(relationship.sourceId) || uncertifiable.has(relationship.targetId)) {
+      throw new AgentAnalysisError(
+        `Relationship ${relationship.id} uses a broad area whose membership is incomplete. Narrow the scan or use inventoried endpoints.`
+      );
     }
   }
 }
@@ -471,8 +551,131 @@ function supportingFiles(analysis, snapshot, nodeId) {
   return snapshot.files.filter((file) => members.has(file.id));
 }
 
+function structuralEdgeFacts(edge) {
+  const { moduleLoad, bindings, ...facts } = edge;
+  delete facts.moduleLoadReason;
+  const legacyLoad = edge.typeOnly === true ? 'erased' : 'runtime';
+  return compactDefined({
+    ...facts,
+    ...(moduleLoad && moduleLoad !== legacyLoad ? { moduleLoad } : {}),
+    ...(Array.isArray(bindings)
+      ? {
+          bindings: bindings.map(({ explicitTypeOnly, ...binding }) => compactDefined(binding)),
+        }
+      : {}),
+  });
+}
+
+function symbolDependencyState(snapshot) {
+  const symbols = new Map();
+  const ambiguous = ambiguousSymbolIds(snapshot);
+  for (const file of snapshot.files) {
+    for (const symbol of file.symbols ?? []) {
+      if (ambiguous.has(symbol.id)) continue;
+      symbols.set(
+        symbol.id,
+        hash(
+          compactDefined({
+            id: symbol.id,
+            name: symbol.name,
+            qualifiedName: symbol.qualifiedName,
+            kind: symbol.kind,
+            parentId: symbol.parentId,
+            signature: symbol.signature,
+            inputs: symbol.inputs,
+            parameters: symbol.parameters,
+            output: symbol.output,
+            returnType: symbol.returnType,
+            declaredCallableType: symbol.declaredCallableType,
+            line: symbol.line,
+            startLine: symbol.startLine,
+            endLine: symbol.endLine,
+          })
+        )
+      );
+    }
+  }
+  return {
+    ambiguous,
+    stamp: (endpointIds) =>
+      Object.fromEntries(
+        unique(endpointIds)
+          .filter((id) => symbols.has(id))
+          .sort()
+          .map((id) => [id, symbols.get(id)])
+      ),
+  };
+}
+
 function createStructuralDependencyState(analysis, snapshot) {
   const filesById = new Map(snapshot.files.map(file => [file.id, file]));
+  const edges = new Map(snapshot.edges.map((edge) => [edge.id, edge]));
+  const packageFacts = new Map(
+    (snapshot.packages ?? []).map((pkg) => {
+      const { fileIds, ...applicableFacts } = pkg;
+      return [pkg.id, compactDefined(applicableFacts)];
+    })
+  );
+  const incident = new Map();
+  for (const edge of snapshot.edges) {
+    for (const fileId of unique([edge.sourceId, edge.targetId].filter(Boolean))) {
+      const records = incident.get(fileId) ?? [];
+      records.push(structuralEdgeFacts(edge));
+      incident.set(fileId, records);
+    }
+  }
+  const fileFingerprints = new Map();
+  const fileFingerprint = (file) => {
+    if (fileFingerprints.has(file.id)) return fileFingerprints.get(file.id);
+    const fingerprint = hash([
+      file.id,
+      file.supported,
+      file.analysisStatus,
+      file.analysisComplete,
+      file.dependenciesConfigComplete,
+      file.configContext,
+      file.exports,
+      file.parseDiagnostics,
+      [...(incident.get(file.id) ?? [])].sort((left, right) => left.id.localeCompare(right.id)),
+    ]);
+    fileFingerprints.set(file.id, fingerprint);
+    return fingerprint;
+  };
+  const nodeFingerprints = new Map();
+  const nodeFingerprint = (nodeId) => {
+    if (nodeFingerprints.has(nodeId)) return nodeFingerprints.get(nodeId);
+    const edge = edges.get(nodeId);
+    const applicablePackageFacts =
+      nodeId === 'repository'
+        ? [...packageFacts].sort(([left], [right]) => left.localeCompare(right))
+        : (packageFacts.get(nodeId) ?? null);
+    const fingerprint = edge
+      ? hash(['edge', structuralEdgeFacts(edge)])
+      : hash([
+          'node',
+          nodeId,
+          applicablePackageFacts,
+          (filesById.has(nodeId) ? [filesById.get(nodeId)] : supportingFiles(analysis, snapshot, nodeId))
+            .map((file) => [file.id, fileFingerprint(file)])
+            .sort((left, right) => left[0].localeCompare(right[0])),
+        ]);
+    nodeFingerprints.set(nodeId, fingerprint);
+    return fingerprint;
+  };
+  return {
+    stamp: (endpointIds) =>
+      Object.fromEntries(
+        unique(endpointIds)
+          .sort()
+          .map((nodeId) => [nodeId, nodeFingerprint(nodeId)])
+      ),
+  };
+}
+
+// Reproduce the pre-normalization stamp exactly so persisted records can be
+// migrated only when their stored stamp is proven to describe the old snapshot.
+function createLegacyStructuralDependencyState(analysis, snapshot) {
+  const filesById = new Map(snapshot.files.map((file) => [file.id, file]));
   const edges = new Map(snapshot.edges.map((edge) => [edge.id, edge]));
   const packageFacts = new Map(
     (snapshot.packages ?? []).map((pkg) => {
@@ -545,6 +748,7 @@ function attachEndpointProvenance(analysis, snapshot, updatedRoleIds, updatedRel
   if (updatedRoleIds.size === 0 && updatedRelationshipIds.size === 0) return analysis;
   const semanticNodes = membershipDependencyState(analysis, snapshot);
   const structuralNodes = createStructuralDependencyState(analysis, snapshot);
+  const symbolNodes = symbolDependencyState(snapshot);
   const addFiles = (record, files, endpointIds) => ({
     ...record,
     sourceHashes: {
@@ -557,6 +761,7 @@ function attachEndpointProvenance(analysis, snapshot, updatedRoleIds, updatedRel
         .map((id) => [id, semanticNodes.get(id).semanticFingerprint])
     ),
     structuralDependencies: structuralNodes.stamp(structuralDependencyIds(record, endpointIds)),
+    symbolDependencies: symbolNodes.stamp(endpointIds),
   });
   return {
     ...analysis,
@@ -640,12 +845,14 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
     ),
   };
   analysis.roles = analysis.roles.map((role) =>
-    !updatedRoleIds.has(role.nodeId) && changedGroupIds.has(role.nodeId) ? { ...role, stale: true } : role
+    !updatedRoleIds.has(role.nodeId) && changedGroupIds.has(role.nodeId)
+      ? markRecordStale(role, STALE_REASON.membership)
+      : role
   );
   analysis.relationships = analysis.relationships.map((relationship) =>
     !updatedRelationshipIds.has(relationship.id) &&
     (changedGroupIds.has(relationship.sourceId) || changedGroupIds.has(relationship.targetId))
-      ? { ...relationship, stale: true }
+      ? markRecordStale(relationship, STALE_REASON.membership)
       : relationship
   );
   validateRemovedGroupReferences(analysis, removals.groups);
@@ -748,6 +955,40 @@ function dependencyStatus(record, field, currentStamp, previousStamp, canMigrate
   return { current: false, stamp: stored, migrated: false };
 }
 
+function structuralDependencyStatus(
+  record,
+  currentStamp,
+  previousStamp,
+  previousLegacyStamp,
+  canMigrate
+) {
+  const stored = isRecord(record.structuralDependencies) ? record.structuralDependencies : null;
+  const expectedKeys = Object.keys(currentStamp).sort();
+  const storedKeys = stored ? Object.keys(stored).sort() : [];
+  if (stored && stampsEqual(storedKeys, expectedKeys)) {
+    if (stampsEqual(stored, currentStamp)) {
+      return { current: true, stamp: stored, migrated: false };
+    }
+    if (previousStamp && previousLegacyStamp && canMigrate()) {
+      const legacy = previousLegacyStamp();
+      if (stampsEqual(stored, legacy)) {
+        const prior = previousStamp();
+        if (stampsEqual(prior, currentStamp)) {
+          return { current: true, stamp: currentStamp, migrated: true };
+        }
+      }
+    }
+    return { current: false, stamp: stored, migrated: false };
+  }
+  return dependencyStatus(
+    record,
+    'structuralDependencies',
+    currentStamp,
+    previousStamp,
+    canMigrate
+  );
+}
+
 export function markAgentAnalysisStale(
   analysis = emptyAgentAnalysis(),
   snapshot,
@@ -755,16 +996,23 @@ export function markAgentAnalysisStale(
   previousSnapshot = null
 ) {
   const structuralIds = knownStructuralIds(snapshot);
+  const broadIds = incompleteInventory(snapshot) ? broadStructuralIds(snapshot) : new Set();
+  const currentSymbols = symbolDependencyState(snapshot);
+  const priorAmbiguousSymbols = previousSnapshot ? ambiguousSymbolIds(previousSnapshot) : new Set();
   const groups = (analysis.groups ?? []).map((group) => {
     const semanticFingerprint = groupSemanticFingerprint(group);
+    const sourceCurrent = hashesCurrent(group, snapshot);
+    const membershipCurrent =
+      Array.isArray(group.fileIds) && group.fileIds.every((fileId) => structuralIds.has(fileId));
+    const reasons = staleReasons(group, [
+      !sourceCurrent && STALE_REASON.source,
+      !membershipCurrent && STALE_REASON.membership,
+    ]);
     return {
       ...group,
       semanticFingerprint,
-      stale:
-        group.stale === true ||
-        !hashesCurrent(group, snapshot) ||
-        !Array.isArray(group.fileIds) ||
-        group.fileIds.some((fileId) => !structuralIds.has(fileId)),
+      stale: reasons.length > 0,
+      staleReasons: reasons,
     };
   });
   const groupState = new Map(groups.map((group) => [group.id, group]));
@@ -777,7 +1025,7 @@ export function markAgentAnalysisStale(
         group.parentId !== 'repository' &&
         (groupState.get(group.parentId)?.stale ?? true)
       ) {
-        group.stale = true;
+        Object.assign(group, markRecordStale(group, STALE_REASON.parent));
         changed = true;
       }
     }
@@ -790,6 +1038,8 @@ export function markAgentAnalysisStale(
     : null;
   let previousSemanticState;
   let previousStructuralState;
+  let previousLegacyStructuralState;
+  let previousSymbolState;
   const previousSemanticStamp = (endpointIds) => {
     previousSemanticState ??= membershipDependencyState(analysis, previousSnapshot);
     return membershipStamp(previousSemanticState, endpointIds);
@@ -797,6 +1047,14 @@ export function markAgentAnalysisStale(
   const previousStructuralStamp = (endpointIds) => {
     previousStructuralState ??= createStructuralDependencyState(analysis, previousSnapshot);
     return previousStructuralState.stamp(endpointIds);
+  };
+  const previousLegacyStructuralStamp = (endpointIds) => {
+    previousLegacyStructuralState ??= createLegacyStructuralDependencyState(analysis, previousSnapshot);
+    return previousLegacyStructuralState.stamp(endpointIds);
+  };
+  const previousSymbolStamp = (endpointIds) => {
+    previousSymbolState ??= symbolDependencyState(previousSnapshot);
+    return previousSymbolState.stamp(endpointIds);
   };
   const knownIds = new Set([...structuralIds, ...groups.map((group) => group.id)]);
   const refreshRecord = (record, endpointIds, endpointMissing, endpointStale) => {
@@ -813,28 +1071,45 @@ export function markAgentAnalysisStale(
       canMigrate
     );
     const dependencyIds = structuralDependencyIds(record, endpointIds);
-    const structural = dependencyStatus(
+    const structural = structuralDependencyStatus(
       record,
-      'structuralDependencies',
       structuralState.stamp(dependencyIds),
       previousSnapshot ? () => previousStructuralStamp(dependencyIds) : null,
+      previousSnapshot ? () => previousLegacyStructuralStamp(dependencyIds) : null,
       canMigrate
     );
-    const migrated = semantic.migrated || structural.migrated;
+    const symbol = dependencyStatus(
+      record,
+      'symbolDependencies',
+      currentSymbols.stamp(endpointIds),
+      previousSnapshot ? () => previousSymbolStamp(endpointIds) : null,
+      canMigrate
+    );
+    const migrated = semantic.migrated || structural.migrated || symbol.migrated;
+    const endpointAmbiguous = endpointIds.some(
+      (id) => currentSymbols.ambiguous.has(id) || priorAmbiguousSymbols.has(id)
+    );
+    const broadMembershipIncomplete = endpointIds.some((id) => broadIds.has(id));
+    const reasons = staleReasons(record, [
+      !hashesCurrent(record, snapshot) && STALE_REASON.source,
+      endpointMissing && STALE_REASON.missing,
+      !semantic.current && STALE_REASON.membership,
+      !structural.current && STALE_REASON.structure,
+      !symbol.current && STALE_REASON.structure,
+      endpointStale && STALE_REASON.parent,
+      endpointAmbiguous && STALE_REASON.ambiguous,
+      broadMembershipIncomplete && STALE_REASON.incomplete,
+    ]);
     return {
       ...record,
       ...(semantic.migrated ? { semanticDependencies: semantic.stamp } : {}),
       ...(structural.migrated ? { structuralDependencies: structural.stamp } : {}),
+      ...(symbol.migrated ? { symbolDependencies: symbol.stamp } : {}),
       ...(!record.snapshotRevision && migrated && canMigrate()
         ? { snapshotRevision: previousSnapshot.revision }
         : {}),
-      stale:
-        record.stale === true ||
-        !hashesCurrent(record, snapshot) ||
-        endpointMissing ||
-        !semantic.current ||
-        !structural.current ||
-        endpointStale,
+      stale: reasons.length > 0,
+      staleReasons: reasons,
     };
   };
   const roles = (analysis.roles ?? []).map((role) =>
@@ -857,15 +1132,19 @@ export function markAgentAnalysisStale(
   const ruleMap = new Map(rules.map((entry) => [entry.rule.id, entry]));
   const assessments = (analysis.assessments ?? []).map((assessment) => {
     const entry = ruleMap.get(assessment.ruleId);
+    const ruleCurrent =
+      entry && !entry.stale && assessment.ruleFingerprint === ruleFingerprint(entry);
+    const snapshotCurrent = assessment.snapshotRevision === snapshot.revision;
+    const sourceCurrent = hashesCurrent(assessment, snapshot);
+    const reasons = staleReasons(assessment, [
+      !ruleCurrent && STALE_REASON.rule,
+      !snapshotCurrent && STALE_REASON.snapshot,
+      !sourceCurrent && STALE_REASON.source,
+    ]);
     return {
       ...assessment,
-      stale:
-        assessment.stale === true ||
-        !entry ||
-        entry.stale ||
-        assessment.snapshotRevision !== snapshot.revision ||
-        assessment.ruleFingerprint !== ruleFingerprint(entry) ||
-        !hashesCurrent(assessment, snapshot),
+      stale: reasons.length > 0,
+      staleReasons: reasons,
     };
   });
   return { groups, roles, relationships, assessments };
@@ -978,6 +1257,7 @@ function compactSymbol(symbol, selectedSymbolId) {
     parametersReturned: parameters.length,
     parametersTruncated: parameters.length < (symbol.parameters?.length ?? 0),
     returnType: symbol.returnType === null ? null : String(symbol.returnType ?? '').slice(0, 1_000),
+    ...(symbol.declaredCallableType && { declaredCallableType: symbol.declaredCallableType.slice(0, 1_000) }),
     documentation: String(symbol.documentation ?? '').slice(0, 2_000),
     startLine: symbol.startLine,
     endLine: symbol.endLine,
@@ -1067,6 +1347,7 @@ function publicAnalysisRecord(record) {
     semanticFingerprint,
     semanticDependencies,
     structuralDependencies,
+    symbolDependencies,
     ...value
   } = record;
   const result = { ...value };
@@ -1139,6 +1420,8 @@ function compactSelection(selected, files) {
         specifier: String(selected.edge.specifier ?? '').slice(0, 1_000),
         resolution: selected.edge.resolution,
         typeOnly: Boolean(selected.edge.typeOnly),
+        moduleLoad: selected.edge.moduleLoad,
+        moduleLoadReason: selected.edge.moduleLoadReason,
       },
     };
   }

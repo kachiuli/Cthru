@@ -1,0 +1,302 @@
+/** @typedef {'passed' | 'failed' | 'errored' | 'cancelled'} VerificationStatus */
+
+/** @typedef {{total:number, passed:number, failed:number, skipped:number, todo:number}} VerificationCounts */
+/** @typedef {{kind:'repository'|'files', fileIds:readonly string[], ruleIds:readonly string[], nodeId:string|undefined, label:string|undefined}} VerificationScope */
+/**
+ * @typedef {object} VerificationRecord
+ * @property {1} schemaVersion
+ * @property {string} id
+ * @property {string} repositoryId
+ * @property {string} snapshotRevision
+ * @property {string} command
+ * @property {VerificationStatus} status
+ * @property {VerificationScope} scope
+ * @property {string | undefined} summary
+ * @property {VerificationCounts | undefined} counts
+ * @property {string | undefined} startedAt
+ * @property {string | undefined} completedAt
+ * @property {number | undefined} durationMs
+ * @property {number | undefined} exitCode
+ * @property {string} importedAt
+ * @property {string} importedStateRevision
+ */
+/**
+ * @typedef {object} VerificationContext
+ * @property {string} repositoryId
+ * @property {string} snapshotRevision
+ * @property {string} stateRevision
+ * @property {ReadonlySet<string>} fileIds
+ * @property {ReadonlySet<string>} ruleIds
+ * @property {(nodeId:string) => readonly string[] | null} resolveNodeFileIds
+ */
+
+const STATUSES = new Set(['passed', 'failed', 'errored', 'cancelled']);
+const ID = /^verification:[a-z][a-z0-9._-]{0,119}$/;
+const MAX_RECORD_BYTES = 16 * 1024;
+
+export class VerificationRecordError extends Error {
+  /** @param {string} message @param {string} [code] @param {number} [status] */
+  constructor(message, code = 'VERIFICATION_INVALID', status = 422) {
+    super(message);
+    this.name = 'VerificationRecordError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/** @param {unknown} value @param {string} field @returns {Record<string, unknown>} */
+function object(value, field) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    throw new VerificationRecordError(`${field} must be an object.`);
+  return /** @type {Record<string, unknown>} */ (value);
+}
+
+/** @param {unknown} value @param {string} field @param {number} maximum */
+function requiredString(value, field, maximum) {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > maximum)
+    throw new VerificationRecordError(`${field} must be a non-empty string under ${maximum} characters.`);
+  return value.trim();
+}
+
+/** @param {unknown} value @param {string} field @param {number} maximum */
+function optionalString(value, field, maximum) {
+  if (value === undefined) return undefined;
+  return requiredString(value, field, maximum);
+}
+
+/** @param {unknown} value @param {string} field @param {number} maximum */
+function stringList(value, field, maximum) {
+  if (!Array.isArray(value) || value.length > maximum)
+    throw new VerificationRecordError(`${field} must be an array of at most ${maximum} strings.`);
+  return Object.freeze(
+    [...new Set(value.map((entry, index) => requiredString(entry, `${field}[${index}]`, 1_000)))].sort()
+  );
+}
+
+/** @param {unknown} value @param {string} field @param {number} maximum */
+function integer(value, field, maximum) {
+  if (!Number.isSafeInteger(value))
+    throw new VerificationRecordError(`${field} must be an integer from 0 to ${maximum}.`);
+  const number = /** @type {number} */ (value);
+  if (number < 0 || number > maximum)
+    throw new VerificationRecordError(`${field} must be an integer from 0 to ${maximum}.`);
+  return number;
+}
+
+/** @param {unknown} value @param {string} field */
+function timestamp(value, field) {
+  const text = optionalString(value, field, 100);
+  if (text !== undefined && !Number.isFinite(Date.parse(text)))
+    throw new VerificationRecordError(`${field} must be an ISO-compatible timestamp.`);
+  return text;
+}
+
+/** @param {unknown} value @returns {VerificationCounts | undefined} */
+function counts(value) {
+  if (value === undefined) return undefined;
+  const input = object(value, 'counts');
+  const result = {
+    total: integer(input.total, 'counts.total', 1_000_000_000),
+    passed: integer(input.passed, 'counts.passed', 1_000_000_000),
+    failed: integer(input.failed, 'counts.failed', 1_000_000_000),
+    skipped: integer(input.skipped, 'counts.skipped', 1_000_000_000),
+    todo: integer(input.todo, 'counts.todo', 1_000_000_000),
+  };
+  if (result.total !== result.passed + result.failed + result.skipped + result.todo)
+    throw new VerificationRecordError('counts.total must equal passed + failed + skipped + todo.');
+  return Object.freeze(result);
+}
+
+/** @param {unknown} value @param {VerificationContext} context @returns {VerificationScope} */
+function scope(value, context) {
+  const input = object(value, 'scope');
+  const nodeId = optionalString(input.nodeId, 'scope.nodeId', 1_000);
+  const repositoryScope = nodeId === 'repository';
+  const fileIds = repositoryScope
+    ? Object.freeze([])
+    : stringList(input.fileIds, 'scope.fileIds', 500);
+  if (!repositoryScope && fileIds.length === 0)
+    throw new VerificationRecordError(
+      'scope.fileIds must identify at least one inventoried file, or scope.nodeId must be repository.'
+    );
+  if (
+    repositoryScope &&
+    input.fileIds !== undefined &&
+    (!Array.isArray(input.fileIds) || input.fileIds.length !== 0)
+  )
+    throw new VerificationRecordError('scope.fileIds must be omitted for repository scope.');
+  for (const fileId of fileIds)
+    if (!context.fileIds.has(fileId))
+      throw new VerificationRecordError(`scope.fileIds names an unknown file ID: ${fileId}`);
+  const ruleIds = stringList(input.ruleIds ?? [], 'scope.ruleIds', 100);
+  for (const ruleId of ruleIds)
+    if (!context.ruleIds.has(ruleId))
+      throw new VerificationRecordError(`scope.ruleIds names an unknown rule ID: ${ruleId}`);
+  if (nodeId && !repositoryScope) {
+    const resolved = context.resolveNodeFileIds(nodeId);
+    if (!resolved)
+      throw new VerificationRecordError(`scope.nodeId is not present in this snapshot: ${nodeId}`);
+    const actual = [...new Set(resolved)].sort();
+    if (JSON.stringify(actual) !== JSON.stringify(fileIds))
+      throw new VerificationRecordError('scope.fileIds must exactly match the selected node membership.');
+  }
+  return Object.freeze({
+    kind: /** @type {'repository'|'files'} */ (repositoryScope ? 'repository' : 'files'),
+    fileIds,
+    ruleIds,
+    nodeId,
+    label: optionalString(input.label, 'scope.label', 500),
+  });
+}
+
+/**
+ * Normalize and validate an inert user-supplied result. The command is stored
+ * only as evidence; this module never invokes it.
+ * @param {unknown} value
+ * @param {VerificationContext} context
+ */
+function normalize(value, context) {
+  const input = object(value, 'verification record');
+  if (input.schemaVersion !== 1)
+    throw new VerificationRecordError('schemaVersion must be 1.');
+  const id = requiredString(input.id, 'id', 133);
+  if (!ID.test(id))
+    throw new VerificationRecordError('id must use verification:<stable-lowercase-id>.');
+  const repositoryId = requiredString(input.repositoryId, 'repositoryId', 1_000);
+  if (repositoryId !== context.repositoryId)
+    throw new VerificationRecordError(
+      'repositoryId does not match the active repository.',
+      'REPOSITORY_MISMATCH',
+      409
+    );
+  const snapshotRevision = requiredString(input.snapshotRevision, 'snapshotRevision', 1_000);
+  if (snapshotRevision !== context.snapshotRevision)
+    throw new VerificationRecordError(
+      'snapshotRevision is stale. Refresh and import a current result.',
+      'SNAPSHOT_STALE',
+      409
+    );
+  const expectedStateRevision = requiredString(input.stateRevision, 'stateRevision', 1_000);
+  const status = requiredString(input.status, 'status', 40);
+  if (!STATUSES.has(status))
+    throw new VerificationRecordError('status must be passed, failed, errored, or cancelled.');
+  const startedAt = timestamp(input.startedAt, 'startedAt');
+  const completedAt = timestamp(input.completedAt, 'completedAt');
+  if (startedAt && completedAt && Date.parse(completedAt) < Date.parse(startedAt))
+    throw new VerificationRecordError('completedAt must not precede startedAt.');
+  /** @type {number | undefined} */
+  let exitCode;
+  if (input.exitCode !== undefined) {
+    const candidate = input.exitCode;
+    if (
+      typeof candidate !== 'number' ||
+      !Number.isSafeInteger(candidate) ||
+      candidate < -2_147_483_648 ||
+      candidate > 4_294_967_295
+    )
+      throw new VerificationRecordError('exitCode must be a supported integer.');
+    exitCode = candidate;
+  }
+  const record = {
+    schemaVersion: /** @type {const} */ (1),
+    id,
+    repositoryId,
+    snapshotRevision,
+    command: requiredString(input.command, 'command', 4_000),
+    status: /** @type {VerificationStatus} */ (status),
+    scope: scope(input.scope, context),
+    summary: optionalString(input.summary, 'summary', 4_000),
+    counts: counts(input.counts),
+    startedAt,
+    completedAt,
+    durationMs:
+      input.durationMs === undefined
+        ? undefined
+        : integer(input.durationMs, 'durationMs', 31_536_000_000),
+    exitCode,
+  };
+  if (
+    record.status === 'passed' &&
+    ((record.counts?.failed ?? 0) > 0 || (record.exitCode !== undefined && record.exitCode !== 0))
+  )
+    throw new VerificationRecordError(
+      'A passed result cannot report failed checks or a nonzero exit code.'
+    );
+  if (new TextEncoder().encode(JSON.stringify(record)).byteLength > MAX_RECORD_BYTES)
+    throw new VerificationRecordError(`Verification record exceeds ${MAX_RECORD_BYTES} bytes.`);
+  return { record, expectedStateRevision };
+}
+
+/** @param {VerificationRecord} record */
+function comparable(record) {
+  const { importedAt, importedStateRevision, ...value } = record;
+  return value;
+}
+
+/** @param {VerificationRecord} record @returns {VerificationRecord} */
+function freezeRecord(record) {
+  Object.freeze(record.scope.fileIds);
+  Object.freeze(record.scope.ruleIds);
+  Object.freeze(record.scope);
+  if (record.counts) Object.freeze(record.counts);
+  return Object.freeze(record);
+}
+
+/**
+ * Append one immutable record, or return the existing record for an identical
+ * retry. An ID can never be reused for different result content.
+ * @param {readonly VerificationRecord[]} existing
+ * @param {unknown} value
+ * @param {VerificationContext} context
+ * @param {string} importedAt
+ */
+export function appendVerificationRecord(existing, value, context, importedAt) {
+  const normalized = normalize(value, context);
+  const prior = existing.find((record) => record.id === normalized.record.id);
+  if (prior) {
+    if (JSON.stringify(comparable(prior)) === JSON.stringify(normalized.record))
+      return { runs: existing, record: prior, changed: false };
+    throw new VerificationRecordError(
+      `Verification ID ${normalized.record.id} already identifies an immutable result.`,
+      'VERIFICATION_ID_CONFLICT',
+      409
+    );
+  }
+  if (normalized.expectedStateRevision !== context.stateRevision)
+    throw new VerificationRecordError(
+      'Workspace state changed. Read current metadata and retry the import.',
+      'STATE_STALE',
+      409
+    );
+  const imported = timestamp(importedAt, 'importedAt');
+  if (!imported) throw new VerificationRecordError('importedAt is required.');
+  const record = freezeRecord({
+    ...normalized.record,
+    importedAt: imported,
+    importedStateRevision: context.stateRevision,
+  });
+  return { runs: Object.freeze([...existing, record]), record, changed: true };
+}
+
+/** @param {readonly VerificationRecord[] | undefined} records */
+export function freezeVerificationRecords(records = []) {
+  return Object.freeze(records.map((record) => freezeRecord(record)));
+}
+
+/** @param {VerificationRecord} record @param {string} snapshotRevision */
+export function verificationRecordIsStale(record, snapshotRevision) {
+  return record.snapshotRevision !== snapshotRevision;
+}
+
+/**
+ * @param {VerificationRecord} record
+ * @param {ReadonlySet<string>} selectedFileIds
+ * @param {boolean} [repositoryWide]
+ */
+export function verificationRecordApplies(record, selectedFileIds, repositoryWide = false) {
+  return (
+    repositoryWide ||
+    record.scope.kind === 'repository' ||
+    record.scope.fileIds.some((fileId) => selectedFileIds.has(fileId))
+  );
+}

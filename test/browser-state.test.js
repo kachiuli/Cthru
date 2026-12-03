@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { browserDetail, compactBrowserState } from '../src/server/browser-state.js';
+import { createApp } from '../src/server/http.js';
+import { applyBrowserDetail, buildIndex } from '../src/web/items.js';
+
+const symbol = {
+  id: 'symbol:load', name: 'load', qualifiedName: 'Reader.load', kind: 'method',
+  startLine: 3, endLine: 12, signature: 'load(input: string): Promise<Result>',
+  parameters: [{ name: 'input', type: 'string' }], returnType: 'Promise<Result>',
+  documentation: 'Loads the result.',
+};
+const edge = {
+  id: 'edge:reader-store', sourceId: 'file:reader', targetId: 'file:store', kind: 'import',
+  resolution: 'internal', typeOnly: false, moduleLoad: 'uncertain',
+  moduleLoadReason: 'Compiler emit could not be established.', specifier: './store.js', line: 1,
+  bindings: [{ imported: 'store', local: 'store', typeOnly: false, explicitTypeOnly: false }],
+  conditionContext: { moduleResolution: 'NodeNext', moduleFormat: 'esm' },
+};
+const state = {
+  repositoryId: 'repository:fixture', stateRevision: 'state:1',
+  snapshot: {
+    name: 'fixture', root: 'C:\\fixture', revision: 'sha256:fixture',
+    compiler: { scannerVersion: '5.9.3', subjectDeclaration: '6.0.0' },
+    packages: [],
+    components: [{ id: 'component:src', name: 'src', path: 'src', fileIds: ['file:reader', 'file:store'] }],
+    files: [
+      { id: 'file:reader', path: 'src/reader.ts', componentId: 'component:src', supported: true,
+        readable: true, size: 400, language: 'typescript', analysisStatus: 'parsed',
+        analysisComplete: true, symbols: [symbol], exports: [{ name: 'Reader', kind: 'named' }],
+        edgeIds: [edge.id], configContext: { path: 'tsconfig.json', status: 'loaded' } },
+      { id: 'file:store', path: 'src/store.ts', componentId: 'component:src', supported: true,
+        readable: true, size: 100, language: 'typescript', analysisStatus: 'parsed',
+        analysisComplete: true, symbols: [], exports: [], edgeIds: [] },
+    ],
+    edges: [edge], warnings: [], coverage: { inventoriedFiles: 2 },
+  },
+  agentAnalysis: { groups: [], roles: [], relationships: [], assessments: [] }, rules: [],
+  verificationRuns: [{ id: 'verification:1', status: 'passed' }],
+};
+
+test('compact browser state preserves navigation identities and completeness without heavy detail', () => {
+  const compact = compactBrowserState(state);
+  const file = compact.snapshot.files[0];
+  const compactSymbol = file.symbols[0];
+  const compactEdge = compact.snapshot.edges[0];
+  assert.equal(compact.snapshot.compiler.subjectDeclaration, '6.0.0');
+  assert.equal(compact.snapshot.declarationCount, 1);
+  assert.equal(compact.snapshot.importReferenceCount, 1);
+  assert.equal(compact.snapshot.files.length, state.snapshot.files.length);
+  assert.equal(compact.snapshot.edges.length, state.snapshot.edges.length);
+  assert.equal(file.symbols.length, state.snapshot.files[0].symbols.length);
+  assert.deepEqual(compact.snapshot.coverage, state.snapshot.coverage);
+  assert.equal(compact.verificationRuns, state.verificationRuns);
+  assert.equal(file.symbolCount, 1);
+  assert.equal(file.exportCount, 1);
+  assert.equal(compactSymbol.id, symbol.id);
+  assert.equal(compactSymbol.name, symbol.name);
+  assert.equal(compactSymbol.signature, undefined);
+  assert.equal(compactEdge.id, edge.id);
+  assert.equal(compactEdge.moduleLoad, 'uncertain');
+  assert.equal(compactEdge.moduleLoadReason, undefined);
+  assert.equal(compactEdge.conditionContext, undefined);
+  assert.equal(compact.browser.staged, true);
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(state).length);
+});
+
+test('browser details return one revision-pinned declaration or dependency contract', () => {
+  const selectedSymbol = browserDetail(state, { kind: 'symbol', id: symbol.id, revision: state.snapshot.revision });
+  assert.deepEqual(selectedSymbol.symbol, { ...symbol, detailState: 'full' });
+  assert.equal(selectedSymbol.fileId, 'file:reader');
+  const selectedFile = browserDetail(state, { kind: 'file', id: 'file:reader', revision: state.snapshot.revision });
+  assert.equal(selectedFile.file.configContext.path, 'tsconfig.json');
+  assert.equal(selectedFile.file.symbols, undefined);
+  assert.equal(selectedFile.file.symbolCount, 1);
+  const selectedEdge = browserDetail(state, { kind: 'edge', id: edge.id, revision: state.snapshot.revision });
+  assert.deepEqual(selectedEdge.edge.bindings, edge.bindings);
+  assert.equal(selectedEdge.edge.moduleLoadReason, edge.moduleLoadReason);
+  assert.throws(() => browserDetail(state, { kind: 'edge', id: edge.id, revision: 'sha256:stale' }), /snapshot changed/i);
+});
+
+test('a compact declaration is hydrated in place without losing navigation stubs', () => {
+  const overview = compactBrowserState(state);
+  const idx = buildIndex(overview.snapshot, overview.agentAnalysis);
+  const compactItem = idx.get('symbol', symbol.id);
+  assert.equal(compactItem.record.signature, undefined);
+  const detail = browserDetail(state, {
+    kind: 'symbol',
+    id: symbol.id,
+    revision: state.snapshot.revision,
+  });
+  const hydrated = applyBrowserDetail(detail, compactItem, idx);
+  assert.equal(hydrated, compactItem);
+  assert.equal(hydrated.record.signature, symbol.signature);
+  assert.equal(idx.files.get('file:reader').symbols.length, 1);
+});
+
+test('browser endpoints share one compact snapshot and bounded detail service', async (t) => {
+  const workspace = {
+    state: () => state,
+    guard: () => {},
+  };
+  const server = createApp(workspace);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const overviewResponse = await fetch(base + '/api/browser-state', {
+    headers: { 'Accept-Encoding': 'identity' },
+  });
+  assert.equal(overviewResponse.status, 200);
+  const overview = await overviewResponse.json();
+  assert.equal(overview.snapshot.files[0].detailState, 'summary');
+  assert.equal(overview.snapshot.files[0].symbols[0].signature, undefined);
+
+  const detailResponse = await fetch(base + '/api/browser-detail', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      revision: state.snapshot.revision,
+      kind: 'symbol',
+      id: symbol.id,
+    }),
+  });
+  assert.equal(detailResponse.status, 200);
+  const detail = await detailResponse.json();
+  assert.equal(detail.snapshotRevision, overview.snapshot.revision);
+  assert.equal(detail.symbol.signature, symbol.signature);
+  assert.equal(detail.symbol.detailState, 'full');
+
+  const staleResponse = await fetch(base + '/api/browser-detail', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: 'sha256:older', kind: 'symbol', id: symbol.id }),
+  });
+  assert.equal(staleResponse.status, 409);
+  assert.equal((await staleResponse.json()).code, 'SNAPSHOT_STALE');
+});

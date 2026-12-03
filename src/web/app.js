@@ -17,6 +17,8 @@ import {
   revision,
   buildIndex,
   ancestry,
+  applyBrowserDetail,
+  prefersSemanticMode,
 } from './items.js';
 import { inspector } from './inspector.js';
 import { renderRules, openRuleEditor } from './rule-view.js';
@@ -54,6 +56,9 @@ let graphMode = 'structural',
   graphController = null,
   currentGraph = null,
   lensRepositoryWide = false;
+let pendingMapFragment = '';
+let detailSnapshotRevision = '';
+const detailCache = new Map();
 const resize = new ResizeObserver((entries) => {
   const width = Math.floor(entries[0].contentRect.width);
   if (width && width !== observedWidth) {
@@ -78,16 +83,34 @@ async function request(endpoint, data) {
       : {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ root: view?.snapshot?.root, revision: view?.snapshot?.revision, ...data }),
+          body: JSON.stringify({
+            root: view?.snapshot?.root,
+            revision: view?.snapshot?.revision,
+            browser: true,
+            ...data,
+          }),
         }
   );
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'The request failed.');
+  if (!response.ok)
+    throw Object.assign(new Error(result.error || 'The request failed.'), {
+      code: result.code || 'REQUEST_FAILED',
+      status: response.status,
+    });
   return result;
 }
 
-function accept(next, reset = false, fragment = '') {
+async function accept(next, reset = false, fragment = '') {
+  const previousSnapshotRevision = view?.snapshot?.revision;
+  const previousRepositoryId = view?.repositoryId;
   view = next;
+  if (
+    previousSnapshotRevision !== view.snapshot?.revision ||
+    previousRepositoryId !== view.repositoryId
+  ) {
+    detailCache.clear();
+    detailSnapshotRevision = view.snapshot?.revision ?? '';
+  }
   if (view.snapshot) {
     idx = buildIndex(view.snapshot, view.agentAnalysis);
     focus = (!reset && focus && idx.get(focus.kind, focus.id)) || idx.root;
@@ -97,6 +120,11 @@ function accept(next, reset = false, fragment = '') {
       selected = projectCurrentGraph().items.get(projectedSelectionId) ?? focus;
       projectedSelectionId = '';
     }
+  } else {
+    idx = undefined;
+    focus = undefined;
+    selected = undefined;
+    projectedSelectionId = '';
   }
   if (reset) {
     page = mapPage;
@@ -112,7 +140,17 @@ function accept(next, reset = false, fragment = '') {
     graphTransform = null;
     lensRepositoryWide = false;
   }
-  if (fragment && view.snapshot) restoreMapLink(fragment);
+  if (fragment) {
+    if (view.snapshot) restoreMapLink(fragment);
+    else pendingMapFragment = fragment;
+  }
+  if (selected) {
+    try {
+      selected = await ensureItemDetails(selected);
+    } catch (error) {
+      notice(error.message);
+    }
+  }
   render();
 }
 
@@ -121,9 +159,11 @@ function restoreMapLink(fragment) {
   const id = fields.get('selection');
   if (!id) return;
   if (fields.get('repository') !== view.repositoryId) {
+    pendingMapFragment = fragment;
     notice('This link belongs to another checkout. Open that repository and follow the link again.');
     return;
   }
+  pendingMapFragment = '';
   const item = idx.getAny(id);
   projectedSelectionId = !item && /^(connection|external|unresolved):/.test(id) ? id : '';
   if (!item && !projectedSelectionId) {
@@ -150,7 +190,7 @@ function restoreMapLink(fragment) {
 }
 
 function syncMapLink() {
-  if (!view.snapshot || !selected) return;
+  if (!view.snapshot || !selected || pendingMapFragment) return;
   const fragment = selectionFragment(view.repositoryId, selected.id, {
     focus: focus.id,
     mode: graphMode,
@@ -189,6 +229,39 @@ async function loadRuleSource(fileId) {
     if (source.endLine >= source.totalLines) return chunks.join('\n');
     start = source.endLine + 1;
   }
+}
+
+function detailTarget(item) {
+  if (!item) return null;
+  if (['file', 'symbol', 'edge'].includes(item.kind)) return { kind: item.kind, id: item.id };
+  if (['external', 'unresolved'].includes(item.kind) && item.record?.id)
+    return { kind: 'edge', id: item.record.id };
+  return null;
+}
+
+async function ensureItemDetails(item) {
+  const target = view.snapshot && view.browser?.staged ? detailTarget(item) : null;
+  if (!target || item.record?.detailState === 'full') return item;
+  if (detailSnapshotRevision !== view.snapshot.revision) {
+    detailCache.clear();
+    detailSnapshotRevision = view.snapshot.revision;
+  }
+  const key = `${view.snapshot.revision}:${target.kind}:${target.id}`;
+  let pending = detailCache.get(key);
+  if (!pending) {
+    pending = request('browser-detail', target);
+    detailCache.set(key, pending);
+  }
+  let detail;
+  try {
+    detail = await pending;
+  } catch (error) {
+    detailCache.delete(key);
+    throw error;
+  }
+  if (detail.snapshotRevision !== view.snapshot.revision)
+    throw new Error('The repository changed while detail was loading. Refresh the map and retry.');
+  return applyBrowserDetail(detail, item, idx);
 }
 
 function showSearch() {
@@ -292,7 +365,7 @@ function openPath() {
     try {
       const next = await request('open', { path: form.elements.path.value });
       dialog.close();
-      accept(next, true);
+      await accept(next, true, pendingMapFragment);
     } catch (e) {
       form.querySelector('.form-error').textContent = e.message;
     } finally {
@@ -303,7 +376,9 @@ function openPath() {
 }
 function locate(item, drill) {
   if (!item) return;
+  pendingMapFragment = '';
   if (dialog.open) dialog.close();
+  if (prefersSemanticMode(item, idx)) graphMode = 'semantic';
   const parents = ancestry(item, idx);
   focus =
     drill &&
@@ -325,7 +400,7 @@ function locate(item, drill) {
 
 async function act(el) {
   const { action: a, id, kind } = el.dataset;
-  const item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
+  let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (a === 'close') {
     if (dialog.open) dialog.close();
     return;
@@ -337,6 +412,8 @@ async function act(el) {
   }
   if (a === 'agent' || a === 'agent-request') return showAgentRequest(item);
   if (!view.snapshot) return openPath();
+  if (item && ['select', 'select-graph', 'locate', 'drill', 'drill-graph'].includes(a))
+    item = await ensureItemDetails(item);
   switch (a) {
     case 'page':
       lensPages = {};
@@ -358,6 +435,8 @@ async function act(el) {
     case 'select':
     case 'select-graph':
       if (item) {
+        pendingMapFragment = '';
+        if (prefersSemanticMode(item, idx)) graphMode = 'semantic';
         selected = item;
         connectionLimit = 8;
         render();
@@ -442,17 +521,18 @@ async function act(el) {
           let next = await request('updates', { repositoryId: view.repositoryId });
           if (!Object.hasOwn(next, 'snapshot')) {
             next = next.repositoryId === view.repositoryId && next.snapshotRevision === view.snapshot?.revision
-              ? { ...next, snapshot: view.snapshot } : await request('state');
+              ? { ...next, snapshot: view.snapshot, browser: view.browser }
+              : await request('browser-state');
           }
-          accept(next, next.repositoryId !== view.repositoryId);
+          await accept(next, next.repositoryId !== view.repositoryId);
           notice('Loaded saved analysis and workspace rules.');
         } else {
           const active = await request('health');
           if (active.repositoryId !== view.repositoryId) {
-            accept(await request('state'), true);
+            await accept(await request('browser-state'), true);
             notice('The active checkout changed. Its saved map is now open.');
           } else {
-            accept(await request('refresh', { revision: active.snapshotRevision }));
+            await accept(await request('refresh', { revision: active.snapshotRevision }));
             notice('Repository source rescanned.');
           }
         }
@@ -488,7 +568,7 @@ async function act(el) {
           ? (await request('example')).raw
           : a === 'import-rule'
             ? await loadRuleSource(id)
-            : entry?.raw;
+            : entry?.diskRaw ?? entry?.raw;
       await openRuleEditor({
         dialog,
         view,
@@ -496,12 +576,12 @@ async function act(el) {
         raw,
         request,
         notice,
-        onSave(next, savedId) {
+        async onSave(next, savedId) {
           page = 'Rules';
           ruleId = typeof savedId === 'string' ? savedId : next.rules.at(-1)?.rule.id;
           activeRule = ruleId;
           if (dialog.open) dialog.close();
-          accept(next);
+          await accept(next);
         },
       });
       break;
@@ -517,7 +597,7 @@ async function act(el) {
           render();
         }
       } catch (error) {
-        if (view === original) accept(await request('state'));
+        if (view === original) await accept(await request('browser-state'));
         throw error;
       } finally {
         if (el.isConnected) render();
@@ -534,7 +614,12 @@ document.addEventListener('click', (event) => {
 });
 document.addEventListener('dblclick', (event) => {
   const el = event.target.closest('.arch-node');
-  if (el) locate(currentGraph?.items.get(el.dataset.nodeId) ?? idx.getAny(el.dataset.nodeId), true);
+  if (el) {
+    const item = currentGraph?.items.get(el.dataset.nodeId) ?? idx.getAny(el.dataset.nodeId);
+    ensureItemDetails(item)
+      .then((detailed) => locate(detailed, true))
+      .catch((error) => notice(error.message));
+  }
 });
 app.addEventListener('input', (event) => {
   if (event.target.id === 'lens-search') {
@@ -564,10 +649,18 @@ dialog.addEventListener('click', (e) => {
 window.addEventListener('hashchange', () => {
   if (view?.snapshot) {
     restoreMapLink(location.hash);
-    render();
+    ensureItemDetails(selected)
+      .then((detailed) => {
+        selected = detailed;
+        render();
+      })
+      .catch((error) => {
+        notice(error.message);
+        render();
+      });
   }
 });
-request('state')
+request('browser-state')
   .then((data) => accept(data, true, location.hash))
   .catch((error) => {
     app.innerHTML = '<p class="startup">' + esc(error.message) + '</p>';
@@ -714,7 +807,7 @@ function mapContent(s) {
   ]
     .filter(Boolean)
     .join(' · ');
-  return `<div class="metrics">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.files.reduce((sum, file) => sum + file.symbols.length, 0), 'braces', 'teal')}${metric('Directed relationships', s.edges.length + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
+  return `<div class="metrics">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Directed relationships', (s.importReferenceCount ?? s.edges.length) + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench"><div class="map-column"><section class="panel map-panel"><header class="panel-head"><span>${icon('workflow', 17)} Directed architecture</span><div class="switcher"><button ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structural</button><button ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Semantic</button></div></header>
     <div class="map-toolbar"><div class="crumbs">${icon('layers', 14)}${crumbs}</div><div class="graph-tools">${button(includeExternal ? 'Hide external' : 'External', 'toggle-external', 'package-open', includeExternal ? 'subtle-button chosen' : 'subtle-button')}${neighborhoodControl}${button('', 'graph-fit', 'scan', 'icon-button')}${button('', 'search', 'search', 'icon-button')}</div></div>

@@ -1,4 +1,4 @@
-import { action, badge, button, cats, esc, icon, words } from "./items.js";
+import { action, badge, button, cats, esc, icon, moduleLoadLabel, words } from "./items.js";
 
 const DEFAULT_RULE = `id: new-rule
 title: Describe this requirement
@@ -221,7 +221,7 @@ function renderEvaluations(view, evaluations = []) {
 function renderDependencyContext(view, dependencies = []) {
   if (!dependencies.length)
     return '<p class="quiet">No dependency context for the included files.</p>';
-  return `<div class="table-scroll"><table><thead><tr><th>Connection</th><th>Target</th><th>Resolution</th></tr></thead><tbody>${dependencies.map((dependency) => `<tr><td>${locate(`${dependency.kind ?? "dependency"} · ${dependency.specifier ?? ""}`, dependency.edgeId, "edge")}</td><td>${dependency.targetFileId ? locate(dependency.targetPath ?? dependency.targetFileId, dependency.targetFileId, "file") : esc(dependency.targetPath ?? dependency.specifier ?? "Unknown")}</td><td>${badge(dependency.typeOnly ? "Type-only" : words(dependency.resolution), dependency.resolution === "unresolved" ? "amber" : "slate")}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-scroll"><table><thead><tr><th>Connection</th><th>Target</th><th>Resolution</th></tr></thead><tbody>${dependencies.map((dependency) => `<tr><td>${locate(`${dependency.kind ?? "dependency"} · ${dependency.specifier ?? ""}`, dependency.edgeId, "edge")}</td><td>${dependency.targetFileId ? locate(dependency.targetPath ?? dependency.targetFileId, dependency.targetFileId, "file") : esc(dependency.targetPath ?? dependency.specifier ?? "Unknown")}</td><td>${badge(`${moduleLoadLabel(dependency)} · ${words(dependency.resolution)}`, dependency.resolution === "unresolved" || dependency.moduleLoad === "uncertain" ? "amber" : "slate")}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function renderRelationships(view, ruleId) {
@@ -382,7 +382,7 @@ export async function openRuleEditor({
   const controller = new AbortController();
   dialog.__ruleEditorAbort = controller;
   const initialRaw =
-    typeof raw === "string" ? raw : (entry?.raw ?? DEFAULT_RULE);
+    typeof raw === "string" ? raw : (entry?.diskRaw ?? entry?.raw ?? DEFAULT_RULE);
   const title = entry
     ? `Edit ${entry.rule.title}`
     : raw
@@ -453,7 +453,7 @@ export async function openRuleEditor({
       try {
         const saved = await request("rules", {
           ...requestData(textarea.value),
-          previousRaw: entry?.raw ?? null,
+          previousRaw: entry?.diskRaw ?? entry?.raw ?? null,
         });
         const previousIds = new Set(
           (view.rules ?? []).map((item) => item.rule.id),

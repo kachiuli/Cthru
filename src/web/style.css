@@ -1456,8 +1456,13 @@ textarea {
   font-weight: 700;
   opacity: 1;
 }
-.arch-edge.type-import .edge-line {
+.arch-edge.type-import .edge-line,
+.arch-edge[class*="erased-"] .edge-line {
   stroke-dasharray: 4 4;
+}
+.arch-edge[class*="uncertain-"] .edge-line {
+  stroke-dasharray: 2 5;
+  opacity: 0.7;
 }
 .arch-edge.stale .edge-line {
   opacity: 0.5;

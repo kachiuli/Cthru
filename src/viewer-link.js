@@ -1,7 +1,20 @@
-/** Selection links apply only to the checkout that supplied the IDs. */
+// @ts-check
+/**
+ * @typedef {{focus?: string, mode?: 'semantic' | 'structural', external?: '1' | false,
+ *   neighborhood?: string, limit?: number | false, rule?: string}} MapLinkOptions
+ */
+/** @type {ReadonlyArray<keyof MapLinkOptions>} */
+const linkOptions = ['focus', 'mode', 'external', 'neighborhood', 'limit', 'rule'];
+
+/**
+ * Selection links apply only to the checkout that supplied the IDs.
+ * @param {string} repositoryId
+ * @param {string} selectionId
+ * @param {MapLinkOptions} options
+ */
 export function selectionFragment(repositoryId, selectionId, options = {}) {
   const fields = new URLSearchParams({ repository: repositoryId, selection: selectionId });
-  for (const key of ['focus', 'mode', 'external', 'neighborhood', 'limit', 'rule']) {
+  for (const key of linkOptions) {
     if (options[key]) fields.set(key, String(options[key]));
   }
   return '#' + fields.toString();

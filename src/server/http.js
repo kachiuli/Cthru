@@ -1,12 +1,16 @@
 import http from 'node:http';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
 import { pageRuleEvaluation } from './query.js';
+import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
+const compress = promisify(gzip);
 const example = new URL('../../examples/component-boundary.yaml', import.meta.url);
 const types = {
   '.js': 'text/javascript',
@@ -32,12 +36,25 @@ async function body(request) {
 export function createApp(workspace, initialError = '') {
   let queue = Promise.resolve();
   const server = http.createServer(async (request, response) => {
-    const send = (status, value) => {
-      response.writeHead(status, {
+    const send = async (status, value) => {
+      const json = JSON.stringify(value);
+      const headers = {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
+        'Vary': 'Accept-Encoding',
+      };
+      const acceptsGzip = (request.headers['accept-encoding'] ?? '').split(',').some(entry => {
+        const [encoding, weight] = entry.trim().toLowerCase().split(/\s*;\s*/);
+        return encoding === 'gzip' && (!weight || Number(weight.replace(/^q=/, '')) > 0);
       });
-      response.end(JSON.stringify(value));
+      if (json.length >= 32768 && acceptsGzip) {
+        const compressed = await compress(json, { level: 1 });
+        response.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': compressed.length });
+        response.end(compressed);
+      } else {
+        response.writeHead(status, headers);
+        response.end(json);
+      }
     };
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('X-Frame-Options', 'DENY');
@@ -76,12 +93,26 @@ export function createApp(workspace, initialError = '') {
         return send(200, { ...workspace.metadata(), initialError });
       if (url.pathname === '/api/state' && request.method === 'GET')
         return send(200, { ...workspace.state(), analysisCapabilities: { remove: true }, initialError });
+      if (url.pathname === '/api/browser-state' && request.method === 'GET')
+        return send(
+          200,
+          compactBrowserState({
+            ...workspace.state(),
+            analysisCapabilities: { remove: true },
+            initialError,
+          })
+        );
       if (url.pathname === '/api/example' && request.method === 'GET')
         return send(200, { raw: await readFile(example, 'utf8') });
       if (url.pathname.startsWith('/api/') && request.method === 'POST') {
         const data = await body(request);
         const operation = async () => {
-          const result = (value) => (data.compactResponse ? workspace.metadata() : value);
+          const result = (value) =>
+            data.compactResponse
+              ? workspace.metadata()
+              : data.browser
+                ? compactBrowserState(value)
+                : value;
           if (url.pathname === '/api/open') {
             const opened = await workspace.scan(data.path, data.scanSettings);
             initialError = '';
@@ -92,10 +123,18 @@ export function createApp(workspace, initialError = '') {
             const { snapshot, ...updates } = next;
             if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision)
               return { ...updates, snapshotRevision: snapshot.revision, initialError };
-            return { ...next, initialError };
+            return data.browser
+              ? compactBrowserState({ ...next, initialError })
+              : { ...next, initialError };
           }
           workspace.guard(data);
           switch (url.pathname) {
+            case '/api/browser-detail':
+              return browserDetail(workspace.state(), {
+                kind: data.kind,
+                id: data.id,
+                revision: data.revision,
+              });
             case '/api/refresh': {
               const refreshed = await workspace.refresh();
               initialError = '';
@@ -131,6 +170,10 @@ export function createApp(workspace, initialError = '') {
               return workspace.query(data);
             case '/api/analysis':
               return result(await workspace.submitAnalysis(data.update));
+            case '/api/verification-import':
+              return workspace.importVerification(data.record);
+            case '/api/verifications':
+              return workspace.listVerifications(data);
             case '/api/explain':
               return workspace.explain(data.selection, data.force);
             default:

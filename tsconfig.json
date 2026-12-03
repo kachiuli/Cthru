@@ -3,9 +3,17 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "allowJs": true,
+    "checkJs": true,
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src/web/**/*.ts"]
+  "include": [
+    "src/web/**/*.ts",
+    "src/verification-record.js",
+    "src/viewer-link.js",
+    "src/server/browser-state.js",
+    "src/server/browser-state.types.ts"
+  ]
 }

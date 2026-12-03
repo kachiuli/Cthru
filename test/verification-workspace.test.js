@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import test from 'node:test';
+
+import { createApp } from '../src/server/http.js';
+import { createWorkspace } from '../src/server/workspace.js';
+
+const exec = promisify(execFile);
+const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+
+function record(state, overrides = {}) {
+  return {
+    schemaVersion: 1,
+    id: 'verification:workspace-tests',
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    command: 'npm test',
+    status: 'passed',
+    scope: { nodeId: 'repository' },
+    summary: 'User-supplied result.',
+    ...overrides,
+  };
+}
+
+test('verification imports persist atomically, remain immutable, and round-trip through the CLI', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-verification-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  const sourcePath = path.join(repository, 'app.js');
+  await writeFile(sourcePath, 'export const value = 1;\n');
+  await writeFile(path.join(repository, 'app.test.js'), 'export const tested = true;\n');
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const original = record(state);
+  const imported = await workspace.importVerification(original);
+  assert.equal(imported.imported, true);
+  assert.notEqual(imported.stateRevision, original.stateRevision);
+  assert.equal(workspace.state().verificationRuns.length, 1);
+  assert.equal(Object.isFrozen(workspace.state().verificationRuns[0]), true);
+
+  const retry = await workspace.importVerification(original);
+  assert.equal(retry.imported, false);
+  assert.equal(retry.stateRevision, imported.stateRevision);
+  await assert.rejects(
+    workspace.importVerification({ ...original, status: 'failed' }),
+    (error) => error.code === 'VERIFICATION_ID_CONFLICT'
+  );
+  await assert.rejects(
+    workspace.importVerification({ ...original, id: 'verification:stale-state' }),
+    (error) => error.code === 'STATE_STALE'
+  );
+  assert.equal(workspace.state().verificationRuns.length, 1);
+
+  await writeFile(sourcePath, 'export const value = 2;\n');
+  const dirtyState = workspace.state();
+  await assert.rejects(
+    workspace.importVerification(record(dirtyState, { id: 'verification:dirty-worktree' })),
+    (error) => error.code === 'WORKTREE_STALE'
+  );
+  assert.equal(workspace.state().verificationRuns.length, 1);
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  assert.equal(workspace.state().verificationRuns[0].id, original.id);
+  state = workspace.state();
+  assert.equal(workspace.listVerifications().items[0].staleSnapshot, true);
+
+  const server = createApp(workspace);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const env = {
+    ...process.env,
+    CTHRU_PORT: String(server.address().port),
+    CTHRU_WORKSPACE: workspaceBase,
+  };
+  const cmd = async (...args) =>
+    JSON.parse((await exec(process.execPath, [cli, ...args], { cwd: repository, env })).stdout);
+  const app = state.snapshot.files.find((file) => file.path === 'app.js');
+  const marker = path.join(temporary, 'must-not-exist.txt');
+  const cliRecord = record(state, {
+    id: 'verification:cli-import',
+    command: `${process.execPath} -e "require('fs').writeFileSync('${marker}', 'executed')"`,
+    scope: { nodeId: app.id, fileIds: [app.id], label: 'Application file' },
+  });
+  const input = path.join(temporary, 'verification.json');
+  await writeFile(input, JSON.stringify(cliRecord));
+  const cliImported = await cmd('verification-import', input);
+  assert.equal(cliImported.imported, true);
+  assert.equal(cliImported.verificationRuns, 2);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  await assert.rejects(
+    cmd('verifications', '--offset', '1', '--state', state.stateRevision),
+    (error) => error.code === 3 && JSON.parse(error.stderr).code === 'STATE_STALE'
+  );
+  const listed = await cmd('verifications', '--limit', '10');
+  assert.equal(listed.total, 2);
+  assert.equal(listed.items[0].id, 'verification:cli-import');
+  assert.equal(listed.items[0].staleSnapshot, false);
+  assert.equal(listed.items[1].staleSnapshot, true);
+});

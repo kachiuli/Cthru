@@ -15,7 +15,7 @@ const usage = {
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
-  query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+  query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
   source:
     'source <file-id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
@@ -24,7 +24,11 @@ const usage = {
   template: 'template                     Get an empty update pinned to the current state',
   submit:
     'submit <json-file|->          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments}',
-  analysis: 'analysis [--kind group|role|relationship|assessment] [--query TEXT] [--offset N] [--limit N]',
+  analysis: 'analysis [--stale] [--kind group|role|relationship|assessment] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+  'verification-import':
+    'verification-import <json-file|->    Import an inert recorded result pinned to this snapshot',
+  verifications:
+    'verifications [--offset N] [--limit N] [--state REVISION]    List recorded results',
   errors: 'errors                       Inspect recent submission validation errors',
   rules: 'rules                        List saved requirements and their workspace filenames',
   rule: 'rule <rule-id>               Read its YAML, exact scope, findings, and assessment',
@@ -195,6 +199,7 @@ function summary(metadata, url) {
     repositoryId: metadata.repositoryId,
     root: metadata.root,
     repositoryName: metadata.repositoryName,
+    compiler: metadata.compiler,
     snapshotRevision: metadata.snapshotRevision,
     stateRevision: metadata.stateRevision,
     viewerUrl: url,
@@ -210,6 +215,7 @@ function summary(metadata, url) {
     scanElapsedMs: metadata.scanElapsedMs,
     analysis: metadata.analysis,
     rules: metadata.rules,
+    verificationRuns: metadata.verificationRuns,
     warnings: metadata.warnings,
     ...(metadata.initialError && { scanError: metadata.initialError }),
   };
@@ -235,6 +241,7 @@ async function main() {
       rule: { type: 'string' },
       'budget-mib': { type: 'string' },
       scope: { type: 'string', multiple: true },
+      stale: { type: 'boolean' },
     },
   });
   const [command, argument, extra] = positionals;
@@ -243,6 +250,8 @@ async function main() {
   if (!Object.hasOwn(usage, command)) fail('Unknown command. Use help.');
   if (values.cursor && !['source', 'search'].includes(command))
     fail('--cursor is only valid for source and search.');
+  if (values.stale && !['analysis', 'query'].includes(command))
+    fail('--stale is only valid for analysis and query.');
   const required = [
     'scan',
     'context',
@@ -250,6 +259,7 @@ async function main() {
     'source',
     'search',
     'submit',
+    'verification-import',
     'rule',
     'rule-save',
     'rule-preview',
@@ -297,6 +307,7 @@ async function main() {
   const pageOptions = () => ({
     ...(values.kind && { kind: values.kind }),
     ...(values.query && { query: values.query }),
+    ...(values.stale && { stale: true }),
     offset: integer(values.offset, 0, 0, Number.MAX_SAFE_INTEGER),
     limit: integer(values.limit, 40, 1, 200),
   });
@@ -459,7 +470,27 @@ async function main() {
       return summary(await call('analysis', { update, compactResponse: true }), url);
     }
     case 'analysis':
-      return { ...info, ...(await query('analysis', pageOptions())) };
+      if (values.snapshot && values.snapshot !== info.snapshotRevision) snapshotStale();
+      return {
+        ...info,
+        ...(await query('analysis', {
+          ...pageOptions(),
+          ...(values.state && { stateRevision: values.state }),
+        })),
+      };
+    case 'verification-import': {
+      const record = JSON.parse(await input(argument));
+      return { ...info, ...(await call('verification-import', { record })) };
+    }
+    case 'verifications':
+      return {
+        ...info,
+        ...(await call('verifications', {
+          offset: integer(values.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+          limit: integer(values.limit, 20, 1, 30),
+          ...(values.state && { stateRevision: values.state }),
+        })),
+      };
     case 'errors':
       return { ...info, ...(await query('errors', pageOptions())) };
     case 'rule': {
@@ -505,7 +536,7 @@ async function main() {
         await call('rules', {
           ...data,
           stateRevision: values.state,
-          previousRaw: previous?.raw ?? null,
+          previousRaw: previous?.diskRaw ?? previous?.raw ?? null,
           compactResponse: true,
         }),
         url

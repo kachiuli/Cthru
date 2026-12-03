@@ -1,4 +1,41 @@
-# Verifying Cthru with its own source
+# Cthru verification
+
+## Project review corrections against `b6327cc`
+
+The starting checkout was `b6327ccee1f308b227f9dcc5e131eeb8619902d7` with an existing rule-test change. The checks in this section exercised the modified working tree before commit. Private subject records stayed in the local analysis workspace.
+
+| Reproduced at review | Observed after correction |
+| --- | --- |
+| An implicit type use produced a false runtime violation. A verbatim inline type binding concealed a side-effect import. | Synthetic scans compared runtime-load edges with TypeScript emit. Chrome showed the erased binding and the separate runtime load. The configured boundary reported one confirmed finding for the latter. An isolated TypeScript 6.0.3 fixture also emitted the side-effect import. |
+| Two private methods shared an ID, and a callable annotation appeared as the return type. | Chrome enumerated distinct `PrivateReader.#load` and `PrivateWriter.#load` identities. Chrome and the agent returned the implementation parameter, its declared type and the `number` output for the annotated function. |
+| Platform resolution chose the generic implementation and a local package alias remained unresolved. | Installed TypeScript 5.9.3 supplied the reference targets for ordered module suffixes and nearest-package exact and wildcard imports. Missing, blocked and unsupported branches retained resolution reasons. |
+| Crossing the file cap reused the old revision. A concurrent edit during evidence reads could publish a current role. | A fixture crossed the cap without changing the first inventoried files. The live revision changed. A controlled edit during submission rejected the update and retained the previous analysis. |
+| External invalid YAML prevented repair and a failed shared-state write could leave different rules on disk. | Chrome loaded the invalid text, previewed a corrected draft, saved it, and cleared the warning. The preview had one governed file, one confirmed finding and zero additions/removals against the saved scope. Filesystem regressions exercised concurrent edits and recovery from persistence failure. |
+| Feature search and foreign-checkout links lost the requested map location. Prose omitted a feature citation on a member file. | In Chrome, selecting a cross-application feature from Structural search displayed it on the Semantic canvas. After switching subjects, reopening the original checkout recovered the linked feature. Its member's Prose lens showed a Markdown citation outside the group's membership. |
+
+The Node 22.18 minimum check passed all 14 declaration and graph tests. The dependency tree resolved and npm audit reported zero known advisories. Cthru retains its installed TypeScript 5.9.3 and exposes the subject's compiler declaration separately.
+
+Final checks ran on Node 24.18.1 using `npm test`, `npm run typecheck`, `npm run build`, `npm ls --all` and `npm audit --json`. The suite passed 135 tests, skipped one Windows symlink test for host privileges, and reported zero failures. The targeted TypeScript check and production build passed. The agent imported the actual suite outcome into a separate Cthru self-analysis workspace with the source revision captured before the run. Chrome displayed 135 passed and one skipped in **Recorded execution results**, alongside the separate test-file inventory. After a verification-document edit and a rescan, both Chrome and the CLI marked the recorded result as belonging to an older snapshot.
+
+### Read-only Shello acceptance
+
+The full local `kachiuli/shello-rewrite` checkout was clean at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2`. It declared TypeScript 6.0.3. The scanner read the working tree with scope `**` and a 96 MiB budget. The measured scan took 29.703 seconds.
+
+| Inventory | Parsed | Excluded | Unsupported | Skipped by limit | Skipped on error | Parsed bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,139 | 2,292 | 0 | 1,846 | 0 | 1 | 61,793,613 |
+
+One source appeared binary. The 18,038 references comprised 13,048 resolved internal references, 4,480 external references, 39 unresolved literal references and 471 computed references. The 39 consisted of 24 missing relative targets, two extensionless Node ESM references, seven missing importer contexts, four incomplete importer contexts and two unexported workspace subpaths. The external Expo base configuration was unavailable. Eight references had uncertain runtime-load behavior, a separate count from target resolution.
+
+The source-AST comparison found the correct output for all 85 previously identified callable annotations, all three callable class fields, and unique identities for all 35,441 declarations. The agent retrieved a 321-byte window in the formerly inaccessible 1,052,374-byte file and retrieved declarations after offset 901 of 951. Chrome opened a declaration and its source in that file. Chrome's first overview response measured 2,105,477 bytes on the wire and 18,395,847 decoded bytes, down from the reviewed 65,561,855 decoded bytes. The selected declaration detail arrived separately.
+
+The agent re-read the private-book client, web proxy, route registration, dispatch, PostgreSQL adapter, response schema and boundary guidance through bounded source requests. Chrome opened the investigated HTTP contract with eight citations. Its Static analysis and Codebase lenses found the connection and module responsibility. A browser draft preview expanded the saved 34-file boundary to 50 files and identified the 16 additions. The draft was discarded. All subject code, its dependencies and its CI stayed untouched.
+
+An independent migration check used a `git archive` of the reviewed revision to create a real pre-upgrade workspace. Its two-file fixture imported an unchanged JavaScript value. On the corrected version the role remained current. Separate regressions required reassessment for changed callable facts and ambiguous legacy identifiers. In the Shello workspace the agent checked 34 distinct source ranges, renewed ten roles, seven relationships and the limited boundary assessment, then found zero records in `analysis --stale`. In Chrome the private-book HTTP contract remained selectable on the expanded content module alongside its child files. Its check and assessment still carried separate statuses.
+
+Restarting the local Shello viewer preserved three groups, ten roles, seven relationships and one assessment with zero stale records. Its standalone model provider was unconfigured. Shello supplied no executed verification result during this acceptance run.
+
+## Earlier self-analysis demonstration
 
 The demonstration uses a local Windows checkout of Cthru, the Codex shell, and Chrome. The Codex agent reads the live scanner output and supporting source. Neither the browser nor the agent needs an OpenAI API key for this workflow.
 

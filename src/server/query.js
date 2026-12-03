@@ -47,6 +47,16 @@ function compactEvidence(evidence) {
   }));
 }
 
+function staleDetails(record) {
+  const reasons = (record.staleReasons ?? []).slice(0, 10).map((reason) => clipped(reason, 1_000));
+  return {
+    stale: Boolean(record.stale),
+    staleReason: reasons[0] ?? null,
+    staleReasons: reasons,
+    staleReasonCount: record.staleReasons?.length ?? 0,
+  };
+}
+
 function fileItem(file) {
   return {
     kind: 'file',
@@ -92,6 +102,8 @@ const edgeItem = (edge) => ({
   relationshipType: edge.kind,
   resolution: edge.resolution,
   typeOnly: Boolean(edge.typeOnly),
+  moduleLoad: edge.moduleLoad ?? null,
+  moduleLoadReason: edge.moduleLoadReason ?? null,
   line: edge.line,
   resolutionKind: edge.resolutionKind,
   reason: edge.reason,
@@ -111,7 +123,7 @@ const groupItem = (group) => ({
   fileCount: group.fileIds?.length ?? 0,
   evidence: compactEvidence(group.evidence),
   evidenceCount: group.evidence?.length ?? 0,
-  stale: Boolean(group.stale),
+  ...staleDetails(group),
   updatedAt: group.updatedAt,
 });
 
@@ -141,7 +153,7 @@ function roleItem(role) {
     consumerCount: consumers.total,
     evidence: compactEvidence(role.evidence),
     evidenceCount: role.evidence?.length ?? 0,
-    stale: Boolean(role.stale),
+    ...staleDetails(role),
     updatedAt: role.updatedAt,
   };
 }
@@ -171,7 +183,7 @@ function relationshipItem(record) {
     errorCount: errors.total,
     evidence: compactEvidence(record.evidence),
     evidenceCount: record.evidence?.length ?? 0,
-    stale: Boolean(record.stale),
+    ...staleDetails(record),
     updatedAt: record.updatedAt,
   };
 }
@@ -187,7 +199,7 @@ const assessmentItem = (record) => ({
   fileCount: record.fileIds?.length ?? 0,
   evidence: compactEvidence(record.evidence),
   evidenceCount: record.evidence?.length ?? 0,
-  stale: Boolean(record.stale),
+  ...staleDetails(record),
   updatedAt: record.updatedAt,
 });
 
@@ -207,7 +219,12 @@ function ruleItem(entry, analysis, detail = false) {
     excludedCount: entry.evaluation.excluded.length,
     findingCount: entry.evaluation.findings.length,
     ...(detail
-      ? { raw: entry.raw, rule: entry.rule, assessment: assessment ? assessmentItem(assessment) : null }
+      ? {
+          raw: entry.raw,
+          diskRaw: entry.diskRaw ?? entry.raw,
+          rule: entry.rule,
+          assessment: assessment ? assessmentItem(assessment) : null,
+        }
       : {}),
   };
 }
@@ -426,6 +443,7 @@ export function workspaceMetadata(state) {
     repositoryId: state.repositoryId,
     root: snapshot.root,
     repositoryName: snapshot.name,
+    compiler: snapshot.compiler,
     snapshotRevision: snapshot.revision,
     stateRevision: state.stateRevision,
     files: snapshot.files.length,
@@ -446,6 +464,7 @@ export function workspaceMetadata(state) {
       assessments: state.agentAnalysis.assessments.length,
     },
     rules: state.rules.length,
+    verificationRuns: state.verificationRuns?.length ?? 0,
     warnings: snapshot.warnings.length,
     validationErrors: state.validationErrors?.length ?? 0,
     analysisCapabilities: { remove: true },
@@ -460,6 +479,10 @@ export function queryWorkspace(state, request) {
   const scope = selectionScope(state, request.selection);
   let records = recordsFor(state, request, scope);
   if (request.kind) records = records.filter((record) => record.kind === request.kind);
+  if (request.stale !== undefined && typeof request.stale !== 'boolean') {
+    throw new AgentAnalysisError('stale must be a boolean when supplied.');
+  }
+  if (request.stale === true) records = records.filter((record) => record.stale === true);
   const available = records.length;
   const query = clipped(request.query, 1_000).toLowerCase();
   if (query) records = records.filter((record) => JSON.stringify(record).toLowerCase().includes(query));

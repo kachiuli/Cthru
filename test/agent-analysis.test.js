@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../src/server/http.js';
+import {
+  markAgentAnalysisStale,
+  validateAndMergeAgentAnalysis,
+} from '../src/server/agent-analysis.js';
 import { createWorkspace } from '../src/server/workspace.js';
 
 async function listen(server) {
@@ -621,4 +626,363 @@ test('legacy records retain verified structural roles and stale uncertain semant
   state = await workspace.refresh();
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === symbol.id).stale, false);
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === 'group:legacy').stale, true);
+});
+
+test('analysis submission rejects a source edit made while evidence is being verified', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-analysis-precommit-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  const endpointPath = path.join(repository, 'endpoint.js');
+  await writeFile(endpointPath, 'export const endpoint = 1;\n');
+  await writeFile(path.join(repository, 'README.md'), '# Endpoint contract\n');
+
+  let evidenceStarted;
+  let resumeEvidence;
+  const started = new Promise((resolve) => (evidenceStarted = resolve));
+  const resume = new Promise((resolve) => (resumeEvidence = resolve));
+  const workspace = createWorkspace(path.join(temporary, 'workspace'), {
+    beforeEvidenceRead: async () => {
+      evidenceStarted();
+      await resume;
+    },
+  });
+  const state = await workspace.scan(repository);
+  const endpoint = state.snapshot.files.find((file) => file.path === 'endpoint.js');
+  const documentation = state.snapshot.files.find((file) => file.path === 'README.md');
+  const submission = workspace.submitAnalysis({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    roles: [
+      {
+        nodeId: endpoint.id,
+        title: 'Endpoint value',
+        responsibility: 'Provides the documented endpoint value.',
+        basis: 'documented',
+        inputs: [],
+        outputs: ['value'],
+        effects: [],
+        dependencies: [],
+        consumers: [],
+        evidence: [{ fileId: documentation.id, startLine: 1, endLine: 1 }],
+      },
+    ],
+  });
+
+  await Promise.race([
+    started,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Evidence hook was not reached.')), 1_000)),
+  ]);
+  await writeFile(endpointPath, 'export const endpoint = 2;\n');
+  resumeEvidence();
+  await assert.rejects(submission, (error) => error.code === 'WORKTREE_STALE');
+  assert.equal(workspace.state().agentAnalysis.roles.length, 0);
+});
+
+test('resolution-only alias changes stale dependent roles and relationships', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-resolution-stale-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(path.join(repository, 'src'), { recursive: true });
+  await writeFile(
+    path.join(repository, 'tsconfig.json'),
+    JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@data': ['src/a.ts'] } } })
+  );
+  await writeFile(
+    path.join(repository, 'src', 'app.ts'),
+    "import { value } from '@data';\nexport function app() { return value; }\n"
+  );
+  await writeFile(path.join(repository, 'src', 'a.ts'), 'export const value = 1;\n');
+  await writeFile(path.join(repository, 'src', 'b.ts'), 'export const value = 1;\n');
+
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  let state = await workspace.scan(repository);
+  const appFile = state.snapshot.files.find((file) => file.path === 'src/app.ts');
+  const aFile = state.snapshot.files.find((file) => file.path === 'src/a.ts');
+  const app = appFile.symbols.find((symbol) => symbol.name === 'app');
+  const update = (value) => ({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    ...value,
+  });
+  state = await workspace.submitAnalysis(
+    update({
+      roles: [
+        {
+          nodeId: app.id,
+          title: 'Read aliased data',
+          responsibility: 'Returns the value selected by the project alias.',
+          basis: 'inferred',
+          evidence: [{ fileId: appFile.id, startLine: 1, endLine: 2 }],
+        },
+      ],
+      relationships: [
+        {
+          id: 'relationship:aliased-data',
+          sourceId: appFile.id,
+          targetId: aFile.id,
+          type: 'import',
+          description: 'The application imports the configured data module.',
+          basis: 'inferred',
+          evidence: [{ fileId: appFile.id, startLine: 1, endLine: 1 }],
+        },
+      ],
+    })
+  );
+  assert.equal(state.agentAnalysis.roles[0].stale, false);
+  await writeFile(
+    path.join(repository, 'tsconfig.json'),
+    JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@data': ['src/b.ts'] } } })
+  );
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.roles[0].stale, true);
+  assert.equal(state.agentAnalysis.relationships[0].stale, true);
+  assert.ok(state.agentAnalysis.roles[0].staleReasons?.some((reason) => /dependenc|contract/i.test(reason)));
+});
+
+test('package membership changes stale an area role again after reassessment', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-package-stale-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(path.join(repository, 'src'), { recursive: true });
+  await writeFile(path.join(repository, 'package.json'), '{"name":"membership-fixture"}\n');
+  await writeFile(path.join(repository, 'src', 'first.js'), 'export const first = 1;\n');
+  const secondPath = path.join(repository, 'src', 'second.js');
+
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  let state = await workspace.scan(repository);
+  const packageId = state.snapshot.packages[0].id;
+  const first = state.snapshot.files.find((file) => file.path === 'src/first.js');
+  const submit = () =>
+    workspace.submitAnalysis({
+      schemaVersion: 1,
+      repositoryId: state.repositoryId,
+      snapshotRevision: state.snapshot.revision,
+      stateRevision: state.stateRevision,
+      roles: [
+        {
+          nodeId: packageId,
+          title: 'Membership fixture',
+          responsibility: 'Describes the files in this package.',
+          basis: 'inferred',
+          evidence: [{ fileId: first.id, startLine: 1, endLine: 1 }],
+        },
+      ],
+    });
+  state = await submit();
+  await writeFile(secondPath, 'export const second = 2;\n');
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.roles[0].stale, true);
+  assert.ok(state.agentAnalysis.roles[0].staleReasons?.some((reason) => /membership/i.test(reason)));
+  state = await submit();
+  assert.equal(state.agentAnalysis.roles[0].stale, false);
+  await rm(secondPath);
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.roles[0].stale, true);
+});
+
+test('legacy ambiguous IDs and changed callable facts cannot migrate as current', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-symbol-migration-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(
+    path.join(repository, 'functions.ts'),
+    'export function first(value: string): string { return value; }\n' +
+      'export function second(value: string): string { return value; }\n'
+  );
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const file = state.snapshot.files[0];
+  const [first, second] = file.symbols;
+  const makeRole = (symbol) => ({
+    nodeId: symbol.id,
+    title: symbol.name,
+    responsibility: `Describes ${symbol.name}.`,
+    basis: 'inferred',
+    evidence: [{ fileId: file.id, startLine: symbol.startLine, endLine: symbol.endLine }],
+  });
+  state = await workspace.submitAnalysis({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    roles: [makeRole(first), makeRole(second)],
+  });
+  const persistedFile = path.join(state.workspace, 'analysis.json');
+  const persisted = JSON.parse(await readFile(persistedFile, 'utf8'));
+  const persistedSymbols = persisted.snapshot.files[0].symbols;
+  persistedSymbols[0].signature = 'first(value: number): number';
+  persistedSymbols[0].parameters = [{ name: 'value', type: 'number', optional: false, rest: false }];
+  for (const record of persisted.agentAnalysis.roles) delete record.symbolDependencies;
+  await writeFile(persistedFile, JSON.stringify(persisted));
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === first.id).stale, true);
+  assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === second.id).stale, false);
+  assert.ok(state.agentAnalysis.roles.find((record) => record.nodeId === second.id).symbolDependencies);
+
+  const ambiguousPersisted = JSON.parse(await readFile(persistedFile, 'utf8'));
+  ambiguousPersisted.snapshot.files[0].symbols[1].id = first.id;
+  const firstRole = ambiguousPersisted.agentAnalysis.roles.find((record) => record.nodeId === first.id);
+  firstRole.stale = false;
+  firstRole.staleReasons = [];
+  delete firstRole.symbolDependencies;
+  await writeFile(persistedFile, JSON.stringify(ambiguousPersisted));
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  const migrated = state.agentAnalysis.roles.find((record) => record.nodeId === first.id);
+  assert.equal(migrated.stale, true);
+  assert.ok(migrated.staleReasons.some((reason) => /ambiguous/i.test(reason)));
+});
+
+test('truncated inventories reject fresh broad claims but keep file-scoped work usable', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-incomplete-membership-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'package.json'), '{"name":"incomplete-fixture"}\n');
+  await writeFile(path.join(repository, 'index.js'), 'export const value = 1;\n');
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  const state = await workspace.scan(repository);
+  const snapshot = {
+    ...state.snapshot,
+    coverage: { ...state.snapshot.coverage, inventoryTruncated: true },
+  };
+  const file = snapshot.files.find((candidate) => candidate.path === 'index.js');
+  const packageId = snapshot.packages[0].id;
+  const updateFor = (nodeId) => ({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: snapshot.revision,
+    stateRevision: state.stateRevision,
+    roles: [
+      {
+        nodeId,
+        title: 'Scoped role',
+        responsibility: 'Describes the selected scope.',
+        basis: 'inferred',
+        evidence: [{ fileId: file.id, startLine: 1, endLine: 1 }],
+      },
+    ],
+  });
+  assert.throws(
+    () =>
+      validateAndMergeAgentAnalysis({
+        snapshot,
+        rules: state.rules,
+        current: state.agentAnalysis,
+        update: updateFor(packageId),
+        expected: { repositoryId: state.repositoryId, stateRevision: state.stateRevision },
+      }),
+    /membership is incomplete/
+  );
+  const fileScoped = validateAndMergeAgentAnalysis({
+    snapshot,
+    rules: state.rules,
+    current: state.agentAnalysis,
+    update: updateFor(file.id),
+    expected: { repositoryId: state.repositoryId, stateRevision: state.stateRevision },
+  });
+  assert.equal(fileScoped.roles[0].stale, false);
+
+  const completeBroad = validateAndMergeAgentAnalysis({
+    snapshot: state.snapshot,
+    rules: state.rules,
+    current: state.agentAnalysis,
+    update: updateFor(packageId),
+    expected: { repositoryId: state.repositoryId, stateRevision: state.stateRevision },
+  });
+  const marked = markAgentAnalysisStale(completeBroad, snapshot, state.rules, state.snapshot);
+  assert.equal(marked.roles[0].stale, true);
+  assert.ok(marked.roles[0].staleReasons.some((reason) => /incomplete/i.test(reason)));
+});
+
+test('legacy raw structural stamps migrate only when normalized semantics are unchanged', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-legacy-edge-stamp-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), "import './data.js';\nexport const app = true;\n");
+  await writeFile(path.join(repository, 'stable.js'), "import './other.js';\nexport const stable = true;\n");
+  await writeFile(path.join(repository, 'data.js'), 'export const data = true;\n');
+  await writeFile(path.join(repository, 'other.js'), 'export const other = true;\n');
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const app = state.snapshot.files.find((file) => file.path === 'app.js');
+  const stable = state.snapshot.files.find((file) => file.path === 'stable.js');
+  const role = (file, title) => ({
+    nodeId: file.id,
+    title,
+    responsibility: `Describes ${file.path}.`,
+    basis: 'inferred',
+    evidence: [{ fileId: file.id, startLine: 1, endLine: 2 }],
+  });
+  state = await workspace.submitAnalysis({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    roles: [role(app, 'Changed legacy dependency'), role(stable, 'Stable legacy dependency')],
+  });
+  const persistedFile = path.join(state.workspace, 'analysis.json');
+  const persisted = JSON.parse(await readFile(persistedFile, 'utf8'));
+  persisted.snapshot.edges = persisted.snapshot.edges.map((edge) => {
+    const legacy = { ...edge, legacyOnlyNull: null };
+    delete legacy.moduleLoad;
+    delete legacy.moduleLoadReason;
+    legacy.bindings = (legacy.bindings ?? []).map((binding) => {
+      const value = { ...binding };
+      delete value.explicitTypeOnly;
+      return value;
+    });
+    return legacy;
+  });
+  const appEdge = persisted.snapshot.edges.find((edge) => edge.sourceId === app.id);
+  const other = persisted.snapshot.files.find((file) => file.path === 'other.js');
+  appEdge.targetId = other.id;
+  const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const legacyNodeStamp = (fileId) => {
+    const file = persisted.snapshot.files.find((candidate) => candidate.id === fileId);
+    const incident = persisted.snapshot.edges
+      .filter((edge) => edge.sourceId === fileId || edge.targetId === fileId)
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const fileStamp = digest([
+      file.id,
+      file.supported,
+      file.analysisStatus,
+      file.analysisComplete,
+      file.dependenciesConfigComplete,
+      file.configContext,
+      file.exports,
+      file.parseDiagnostics,
+      incident,
+    ]);
+    return digest(['node', fileId, null, [[fileId, fileStamp]]]);
+  };
+  for (const record of persisted.agentAnalysis.roles) {
+    record.structuralDependencies = { [record.nodeId]: legacyNodeStamp(record.nodeId) };
+  }
+  const unchangedRecord = persisted.agentAnalysis.roles.find((record) => record.nodeId === stable.id);
+  const stableLegacyStamp = unchangedRecord.structuralDependencies[stable.id];
+  await writeFile(persistedFile, JSON.stringify(persisted));
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  const changed = state.agentAnalysis.roles.find((record) => record.nodeId === app.id);
+  const unchanged = state.agentAnalysis.roles.find((record) => record.nodeId === stable.id);
+  assert.equal(changed.stale, true);
+  assert.ok(changed.staleReasons.some((reason) => /dependenc|contract/i.test(reason)));
+  assert.equal(unchanged.stale, false);
+  assert.notEqual(unchanged.structuralDependencies[stable.id], stableLegacyStamp);
 });

@@ -284,12 +284,24 @@ export function buildIndex(s, analysis = {}) {
 }
 
 export function edgeLabel(e) {
-  return (
-    (e.typeOnly ? 'Type-only ' : '') +
-    ({ 're-export': 're-export', 'dynamic-import': 'dynamic import', require: 'require', import: 'import' }[
-      e.kind
-    ] ?? e.kind)
-  );
+  const syntax = ({
+    're-export': 're-export',
+    'dynamic-import': 'dynamic import',
+    require: 'require',
+    import: 'import',
+  }[e.kind] ?? e.kind);
+  if (e.moduleLoad === 'erased') return `Erased ${e.typeOnly ? 'type ' : ''}${syntax}`;
+  if (e.moduleLoad === 'uncertain') return `Runtime status uncertain · ${e.typeOnly ? 'type ' : ''}${syntax}`;
+  if (e.moduleLoad === 'runtime') return `Runtime ${syntax}`;
+  return `${e.typeOnly ? 'Type-only ' : ''}${syntax}`;
+}
+
+export function moduleLoadLabel(edge) {
+  return ({
+    runtime: 'Runtime load',
+    erased: 'No runtime load',
+    uncertain: 'Runtime load uncertain',
+  })[edge.moduleLoad] ?? (edge.typeOnly ? 'No runtime load' : 'Runtime load');
 }
 export function childrenOf(item, idx, snapshot) {
   if (['repository', 'package', 'directory'].includes(item.kind)) return idx.physicalChildren(item);
@@ -349,6 +361,40 @@ export function ancestry(item, idx) {
     if (item.kind !== 'file') result.push(item);
   }
   return result.filter(Boolean);
+}
+export function prefersSemanticMode(item, idx) {
+  if (!item) return false;
+  if (item.kind === 'group') return true;
+  const endpointIds =
+    item.kind === 'relationship'
+      ? [item.record?.sourceId, item.record?.targetId]
+      : item.kind === 'connection'
+        ? [item.record?.source, item.record?.target]
+        : [];
+  return endpointIds.some((id) => idx.getAny(id)?.kind === 'group');
+}
+
+export function applyBrowserDetail(detail, item, idx) {
+  if (detail.kind === 'file') {
+    const file = idx.files.get(detail.id);
+    if (file) {
+      const symbols = file.symbols;
+      Object.assign(file, detail.file, { symbols });
+    }
+    return idx.get('file', detail.id) ?? item;
+  }
+  if (detail.kind === 'symbol') {
+    const symbol = idx.get('symbol', detail.id);
+    if (symbol) Object.assign(symbol.record, detail.symbol);
+    return symbol ?? item;
+  }
+  if (detail.kind === 'edge') {
+    const edge = idx.get('edge', detail.id);
+    if (edge) Object.assign(edge.record, detail.edge);
+    if (item?.record && item.record !== edge?.record) Object.assign(item.record, detail.edge);
+    return item?.kind === 'edge' ? edge ?? item : item;
+  }
+  return item;
 }
 export function memberIds(item, snapshot) {
   if (item.kind === 'repository') return snapshot.files.map((f) => f.id);

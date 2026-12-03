@@ -7,6 +7,7 @@ import {
   words,
   revision,
   edgeLabel,
+  moduleLoadLabel,
   itemLink,
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
@@ -157,6 +158,8 @@ function structuralFacts(item, idx, view, subjects) {
     html += section(
       "Snapshot",
       row("Fingerprint", revision(snapshot.revision)) +
+        (snapshot.compiler ? row("Scanner TypeScript", snapshot.compiler.scannerVersion) +
+          row("Subject TypeScript declaration", snapshot.compiler.subjectDeclaration ?? "Undeclared at repository root") : "") +
         row(
           "Scanned",
           new Date(snapshot.scannedAt).toLocaleTimeString([], {
@@ -297,7 +300,8 @@ function structuralFacts(item, idx, view, subjects) {
     );
     html += section(
       "Declared output",
-      `<p>${esc(record.returnType || "Return type undeclared.")}</p>`,
+      `<p>${esc(record.returnType || (record.declaredCallableType ? "Return type unresolved from the callable annotation." : "Return type undeclared."))}</p>` +
+        (record.declaredCallableType ? row("Callable annotation", record.declaredCallableType) : ""),
     );
     html += section(
       "Source",
@@ -314,10 +318,21 @@ function structuralFacts(item, idx, view, subjects) {
 
   if (item.kind === "edge") {
     const target = idx.get("file", record.targetId);
-    html += `<p class="intro">${record.typeOnly ? "The source module references types from this target." : `The source module references this target through ${esc(edgeLabel(record))} syntax.`}</p>`;
+    const loadSummary = record.moduleLoad === "runtime"
+      ? `This reference loads the target module at runtime through ${esc(edgeLabel(record))} syntax.`
+      : record.moduleLoad === "erased"
+        ? "This source reference is erased from emitted JavaScript and does not load the target module at runtime."
+        : record.moduleLoad === "uncertain"
+          ? "The source reference is known, but the available compiler settings do not establish whether emitted JavaScript loads the target module."
+          : record.typeOnly
+            ? "The source module references types from this target."
+            : `The source module references this target through ${esc(edgeLabel(record))} syntax.`;
+    html += `<p class="intro">${loadSummary}</p>`;
     html += section(
       "Extracted dependency",
       row("Kind", edgeLabel(record)) +
+        row("Module load", moduleLoadLabel(record)) +
+        (record.moduleLoadReason ? row("Load evidence", words(record.moduleLoadReason)) : "") +
         row("Resolution", record.resolution) +
         (record.resolutionKind ? row("Resolution method", words(record.resolutionKind)) : "") +
         (record.reason ? row("Limitation", words(record.reason)) : "") +
@@ -347,13 +362,26 @@ function structuralFacts(item, idx, view, subjects) {
           row("Source / output roots", `${association.rootDir} → ${association.outDir}`) +
           row("Associated source", association.sourcePath) : ""));
     }
+    if (association?.kind === "package-import") {
+      html += section("Package imports",
+        row("Package manifest", association.manifestPath) +
+        row("Import key", association.importKey || "No matching entry") +
+        (association.importTarget ? row("Declared target", association.importTarget) : "") +
+        (association.importConditions?.length ? row("Selected branch", association.importConditions.join(" → ")) : ""));
+    }
+    if (association?.moduleSuffixes) {
+      html += section("Platform resolution",
+        row("Compiler project", association.moduleSuffixConfigPath ?? association.configPath) +
+        row("Suffix order", association.moduleSuffixes.map(suffix => suffix || "(no suffix)").join(" → ")) +
+        row("Selected suffix", association.moduleSuffix || "(no suffix)"));
+    }
     html += section(
       "Imported interface",
       list(
         record.bindings?.map((binding) =>
           typeof binding === "string"
             ? binding
-            : `${binding.imported || binding.name || binding.local || binding.exported || "binding"}${binding.typeOnly ? " (type)" : ""}`,
+            : `${binding.imported || binding.name || binding.local || binding.exported || "binding"}${binding.typeOnly ? binding.explicitTypeOnly ? " (explicit type)" : " (type)" : ""}`,
         ),
         "No named bindings on this reference.",
       ),

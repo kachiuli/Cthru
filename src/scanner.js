@@ -15,7 +15,7 @@ import YAML from "yaml";
 import { SCANNER_VERSION } from "./scanner-version.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
-export const MAX_SOURCE_BYTES = 1024 * 1024;
+export const MAX_SOURCE_BYTES = MAX_ANALYZED_FILE_BYTES;
 export const MAX_FILES = 10_000;
 export const MAX_TOTAL_ANALYZED_BYTES = 30 * 1024 * 1024;
 
@@ -82,7 +82,7 @@ export async function scan(requestedRoot, options = {}) {
   const maxTotalAnalyzedBytes = positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES);
   const configuredConditions = normalizeCustomConditions(options.conditions);
   const inScope = picomatch(options.scope ?? ["**"], { dot: true });
-  const { root, warnings, discovered, collection } = await inventory(requestedRoot, options);
+  const { root, warnings, discovered, collection, inventoryState } = await inventory(requestedRoot, options);
 
   const packageDirectories = await findPackageDirectories(discovered, warnings);
   const inventoryPaths = new Set(discovered.map((entry) => entry.absolute));
@@ -150,7 +150,7 @@ export async function scan(requestedRoot, options = {}) {
           }));
           file.analysisComplete = file.parseDiagnostics.length === 0;
           file.analysisStatus = file.analysisComplete ? "parsed" : "partial";
-          referencesByFile.set(entry.relative, extractReferences(sourceFile));
+          referencesByFile.set(entry.relative, extractReferences(sourceFile, compilerContext));
           for (const diagnostic of file.parseDiagnostics) {
             warnings.push({
               code: "parse-diagnostic",
@@ -233,6 +233,9 @@ export async function scan(requestedRoot, options = {}) {
         workspaceDeclaration: resolution.workspaceDeclaration ?? null,
         dependencyDeclaration: resolution.dependencyDeclaration ?? null,
         bindings: reference.bindings,
+        moduleLoad: reference.moduleLoad,
+        moduleLoadReason: reference.moduleLoadReason,
+        ...(reference.synthetic ? { synthetic: true } : {}),
       });
     }
   }
@@ -261,7 +264,7 @@ export async function scan(requestedRoot, options = {}) {
     }))
     .sort((left, right) => left.id.localeCompare(right.id));
 
-  const revision = snapshotRevision(files, options);
+  const revision = snapshotRevision(files, options, inventoryState);
   const countStatus = (status) => files.filter(file => file.analysisStatus === status).length;
   const knownInternalUnresolvedKinds = new Set([
     "internal-unresolved",
@@ -269,6 +272,7 @@ export async function scan(requestedRoot, options = {}) {
     "tsconfig-path-unresolved",
     "workspace-unresolved",
     "conditional-unresolved",
+    "package-import-unresolved",
   ]);
   const coverage = {
     inventoriedFiles: files.length,
@@ -286,6 +290,7 @@ export async function scan(requestedRoot, options = {}) {
     unresolvedWorkspace: edges.filter(edge => ["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)).length,
     missingWorkspaceDeclarations: edges.filter(edge => edge.reason === "workspace-declaration-target-missing").length,
     uncertainConditionalReferences: edges.filter(edge => edge.conditionContext?.selectionCertain === false).length,
+    uncertainModuleLoads: edges.filter(edge => edge.moduleLoad === "uncertain").length,
     computedReferences: edges.filter(edge => edge.computed).length,
     externalReferences: edges.filter(edge => edge.status === "external").length,
   };
@@ -321,6 +326,10 @@ export async function scan(requestedRoot, options = {}) {
   return {
     root,
     name: packageDirectories.get(".")?.name ?? path.basename(root),
+    compiler: {
+      scannerVersion: ts.version,
+      subjectDeclaration: packageDirectories.get(".")?.dependencyDeclarations.get("typescript")?.specifier ?? null,
+    },
     revision,
     coverage,
     files,
@@ -330,14 +339,16 @@ export async function scan(requestedRoot, options = {}) {
     warnings,
     analysisComplete,
     literalResolutionComplete,
-    dependencyResolutionComplete: literalResolutionComplete && coverage.computedReferences === 0,
+    dependencyResolutionComplete: literalResolutionComplete
+      && coverage.computedReferences === 0
+      && coverage.uncertainModuleLoads === 0,
   };
 }
 
 /**
  * Read source only when it is still the exact, safe file represented by a
  * snapshot. This blocks likely credential files, binary content, symlinks,
- * path traversal, files over 1 MiB, and content changed since the scan.
+ * path traversal, oversized files, and content changed since the scan.
  */
 export async function readSource(snapshot, requestedPath) {
   if (!snapshot || !Array.isArray(snapshot.files) || typeof snapshot.root !== "string") {
@@ -407,10 +418,22 @@ async function inventory(requestedRoot, options) {
   if (collection.limitReached)
     warnings.push({ code: "file-limit-reached", message: `Only the first ${maxFiles} files were inventoried` });
   discovered.sort((left, right) => left.relative.localeCompare(right.relative));
-  return { root, discovered, warnings, collection };
+  const discoveryWarnings = warnings
+    .map((warning) => [warning.code, warning.path ?? null])
+    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  return {
+    root,
+    discovered,
+    warnings,
+    collection,
+    inventoryState: {
+      inventoryTruncated: collection.limitReached,
+      discoveryWarnings,
+    },
+  };
 }
 
-function snapshotRevision(files, options) {
+function snapshotRevision(files, options, inventoryState = {}) {
   const identity = [
     SCANNER_VERSION,
     positiveLimit(options.maxFiles, MAX_FILES),
@@ -418,6 +441,8 @@ function snapshotRevision(files, options) {
     positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES),
     [...new Set(options.scope ?? ["**"])].sort(),
     normalizeCustomConditions(options.conditions).sort(),
+    Boolean(inventoryState.inventoryTruncated),
+    inventoryState.discoveryWarnings ?? [],
   ];
   const hash = createHash("sha256").update(JSON.stringify(identity));
   for (const file of files) hash.update(`\n${file.path}\0${file.hash}`);
@@ -426,12 +451,18 @@ function snapshotRevision(files, options) {
 
 /** Check the exact scanned inventory and settings before accepting an update, without rebuilding ASTs. */
 export async function workingTreeRevision(requestedRoot, options = {}) {
-  const { discovered, warnings } = await inventory(requestedRoot, options);
-  const failure = warnings.find(item => ["directory-read-error", "stat-error"].includes(item.code));
-  if (failure) throw new Error(`Cannot verify the current inventory at ${failure.path}.`);
+  const { discovered, warnings, inventoryState } = await inventory(requestedRoot, options);
+  const failure = warnings.find(item => [
+    "directory-read-error",
+    "stat-error",
+  ].includes(item.code));
+  if (failure) {
+    const location = failure.path ? ` at ${failure.path}` : "";
+    throw new Error(`Cannot verify the current inventory${location}: ${failure.code}.`);
+  }
   const files = [];
   for (const entry of discovered) files.push({ path: entry.relative, hash: await hashFile(entry.absolute) });
-  return snapshotRevision(files, options);
+  return snapshotRevision(files, options, inventoryState);
 }
 
 async function collectFiles(root, directory, files, warnings, maxFiles, state) {
@@ -522,6 +553,7 @@ async function findPackageDirectories(entries, warnings) {
         entryPoints: [parsed.types, parsed.module, parsed.main, typeof parsed.exports === "string" ? parsed.exports : null]
           .filter((value) => typeof value === "string"),
         publicExports: normalizePackageExports(parsed.exports),
+        packageImports: normalizePackageImports(parsed.imports),
         dependencyDeclarations: collectDependencyDeclarations(parsed),
       });
     } catch (error) {
@@ -538,6 +570,7 @@ async function findPackageDirectories(entries, warnings) {
       workspacePatterns: workspace.patterns,
       entryPoints: [],
       publicExports: null,
+      packageImports: null,
       dependencyDeclarations: new Map(),
     });
   }
@@ -604,6 +637,17 @@ function normalizePackageExports(exportsValue) {
     targetTree: value,
     targets: flattenExportTargets(value),
   }));
+}
+
+function normalizePackageImports(importsValue) {
+  if (!importsValue || typeof importsValue !== "object" || Array.isArray(importsValue)) return null;
+  return Object.entries(importsValue)
+    .filter(([key]) => key.startsWith("#") && key !== "#")
+    .map(([key, value]) => ({
+      key,
+      targetTree: value,
+      targets: flattenExportTargets(value),
+    }));
 }
 
 function flattenExportTargets(value, conditions = []) {
@@ -867,11 +911,17 @@ function extractDeclarations(sourceFile, filePath) {
   const exports = new Set();
   const occurrences = new Map();
 
-  function addSymbol(node, name, kind, parentId, inputs = [], output = "", parameterNodes = []) {
-    const occurrenceKey = `${parentId ?? "file"}|${kind}|${name}`;
+  function addSymbol(node, name, kind, parentId, inputs = [], output = "", parameterNodes = [], annotation = null) {
+    const occurrenceKey = JSON.stringify([parentId, kind, name]);
     const occurrence = (occurrences.get(occurrenceKey) ?? 0) + 1;
     occurrences.set(occurrenceKey, occurrence);
-    const id = `${filePath}#${parentId ? `${parentId.split("#").at(-1)}:` : ""}${kind}:${name}:${occurrence}`;
+    // The parent already contains the complete path. Escape only the name so
+    // ordinary names retain their persisted IDs and delimiters remain unambiguous.
+    const segment = name.replace(/[%:#]/g, encodeURIComponent);
+    const id = parentId ? `${parentId}:${kind}:${segment}:${occurrence}` : `${filePath}#${kind}:${segment}:${occurrence}`;
+    const annotatedParams = annotation && ts.isFunctionTypeNode(annotation)
+      ? annotation.parameters.filter(parameter => parameter.name.getText(sourceFile) !== "this") : [];
+    const firstValueParam = parameterNodes[0]?.name.getText(sourceFile) === "this" ? 1 : 0;
     const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
     const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
     symbols.push({
@@ -880,13 +930,18 @@ function extractDeclarations(sourceFile, filePath) {
       kind,
       signature: signatureFor(node, name, inputs, output),
       inputs,
-      parameters: parameterNodes.map((parameter) => ({
-        name: parameter.name.getText(sourceFile),
-        type: parameter.type?.getText(sourceFile) ?? null,
-        optional: Boolean(parameter.questionToken || parameter.initializer),
-        rest: Boolean(parameter.dotDotDotToken),
-        default: parameter.initializer?.getText(sourceFile) ?? null,
-      })),
+      ...(annotation ? { declaredCallableType: annotation.getText(sourceFile) } : {}),
+      parameters: parameterNodes.map((parameter, index) => {
+        const declared = annotatedParams[index - firstValueParam];
+        const corresponding = Boolean(parameter.dotDotDotToken) === Boolean(declared?.dotDotDotToken) ? declared : null;
+        return {
+          name: parameter.name.getText(sourceFile),
+          type: parameter.type?.getText(sourceFile) ?? corresponding?.type?.getText(sourceFile) ?? null,
+          optional: Boolean(parameter.questionToken || parameter.initializer || corresponding?.questionToken),
+          rest: Boolean(parameter.dotDotDotToken),
+          default: parameter.initializer?.getText(sourceFile) ?? null,
+        };
+      }),
       output,
       doc: documentationFor(node),
       line: start,
@@ -910,8 +965,9 @@ function extractDeclarations(sourceFile, filePath) {
         node.type?.getText(sourceFile) ?? "inferred",
         node.parameters,
       );
-    } else if (ts.isClassDeclaration(node) && node.name) {
-      nextParent = addSymbol(node, node.name.text, "class", parentId, [], node.name.text);
+    } else if (ts.isClassDeclaration(node) && (node.name || defaultDeclaration)) {
+      const name = node.name?.text ?? "default";
+      nextParent = addSymbol(node, name, "class", parentId, [], name);
     } else if (
       (ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) &&
       node.name
@@ -930,14 +986,17 @@ function extractDeclarations(sourceFile, filePath) {
       const inputs = node.parameters.map((parameter) => parameter.getText(sourceFile));
       nextParent = addSymbol(node, "constructor", "constructor", parentId, inputs, "instance", node.parameters);
     } else if ((ts.isVariableDeclaration(node) && ts.isIdentifier(node.name))
-      || ts.isPropertyAssignment(node) || ts.isExportAssignment(node)) {
+      || ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node) || ts.isExportAssignment(node)) {
       const value = ts.isExportAssignment(node) ? node.expression : node.initializer;
       if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) {
         const name = ts.isExportAssignment(node) ? (node.isExportEquals ? "export=" : "default") : node.name.getText(sourceFile);
+        let annotation = node.type;
+        while (annotation && ts.isParenthesizedTypeNode(annotation)) annotation = annotation.type;
+        const declaredReturn = value.type ?? (annotation && ts.isFunctionTypeNode(annotation) ? annotation.type : null);
         nextParent = addSymbol(
           node, name, ts.isArrowFunction(value) ? "arrow" : "function", parentId,
           value.parameters.map((parameter) => parameter.getText(sourceFile)),
-          value.type?.getText(sourceFile) ?? node.type?.getText(sourceFile) ?? "inferred", value.parameters,
+          declaredReturn?.getText(sourceFile) ?? "inferred", value.parameters, annotation,
         );
       }
     }
@@ -1060,10 +1119,18 @@ function collectExportRecords(sourceFile) {
   return records;
 }
 
-function extractReferences(sourceFile) {
+function extractReferences(sourceFile, compilerContext) {
   const references = [];
   const declarationFile = sourceFile.isDeclarationFile;
-  const add = (node, specifier, kind, typeOnly, bindings = [], computed = false) => {
+  const nonVerbatimLoads = analyzeNonVerbatimImportLoads(sourceFile, compilerContext);
+  const add = (
+    node,
+    specifier,
+    kind,
+    typeOnly,
+    bindings = [],
+    { computed = false, moduleLoad = "runtime", moduleLoadReason = "runtime-syntax", synthetic = false } = {},
+  ) => {
     if (typeof specifier !== "string") return;
     references.push({
       specifier,
@@ -1071,6 +1138,9 @@ function extractReferences(sourceFile) {
       typeOnly,
       bindings,
       computed,
+      moduleLoad,
+      moduleLoadReason,
+      synthetic,
       line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
     });
   };
@@ -1080,44 +1150,128 @@ function extractReferences(sourceFile) {
       const specifier = literalText(node.moduleSpecifier);
       const groups = importBindingGroups(node.importClause);
       if (declarationFile) {
-        add(node, specifier, "import", true, groups.flatMap((group) => group.bindings));
+        add(node, specifier, "import", true, groups.flatMap((group) => group.bindings), {
+          moduleLoad: "erased",
+          moduleLoadReason: "declaration-file",
+        });
       } else {
-        for (const group of groups) add(node, specifier, "import", group.typeOnly, group.bindings);
+        const behavior = staticImportModuleLoad(node, sourceFile, compilerContext, nonVerbatimLoads);
+        const valueGroup = groups.find((group) => !group.typeOnly);
+        if (!groups.length) {
+          add(node, specifier, "import", false, [], behavior);
+        } else {
+          for (const group of groups) {
+            add(node, specifier, "import", group.typeOnly, group.bindings, group.typeOnly
+              ? { moduleLoad: "erased", moduleLoadReason: "explicit-type-binding" }
+              : behavior);
+          }
+        }
+        if (groups.length && !valueGroup && behavior.moduleLoad !== "erased" && !node.importClause?.isTypeOnly) {
+          add(node, specifier, "import", false, [], {
+            ...behavior,
+            moduleLoadReason: behavior.moduleLoad === "runtime"
+              ? "verbatim-inline-type-side-effect"
+              : "inline-type-side-effect-uncertain",
+            synthetic: true,
+          });
+        }
       }
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference)
     ) {
+      const behavior = importEqualsModuleLoad(node, sourceFile, compilerContext, nonVerbatimLoads);
       add(
         node,
         literalText(node.moduleReference.expression),
         "require",
         declarationFile || Boolean(node.isTypeOnly),
-        [node.name.text],
+        [{ name: node.name.text, typeOnly: Boolean(node.isTypeOnly), explicitTypeOnly: Boolean(node.isTypeOnly) }],
+        behavior,
       );
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
       const elements = node.exportClause && ts.isNamedExports(node.exportClause)
         ? node.exportClause.elements
         : [];
       if (declarationFile || node.isTypeOnly) {
-        add(node, literalText(node.moduleSpecifier), "reexport", true, elements.map((element) => element.name.text));
+        add(
+          node,
+          literalText(node.moduleSpecifier),
+          "reexport",
+          true,
+          elements.map((element) => ({
+            name: element.name.text,
+            typeOnly: true,
+            explicitTypeOnly: true,
+          })),
+          {
+            moduleLoad: "erased",
+            moduleLoadReason: declarationFile ? "declaration-file" : "explicit-type-only",
+          },
+        );
       } else if (!elements.length) {
-        add(node, literalText(node.moduleSpecifier), "reexport", false, []);
+        const emptyNamedExport = node.exportClause && ts.isNamedExports(node.exportClause);
+        add(
+          node,
+          literalText(node.moduleSpecifier),
+          "reexport",
+          false,
+          [],
+          emptyNamedExport
+            ? inlineTypeReexportModuleLoad(compilerContext)
+            : { moduleLoad: "runtime", moduleLoadReason: "reexport-runtime" },
+        );
       } else {
-        const typeBindings = elements.filter((element) => element.isTypeOnly).map((element) => element.name.text);
-        const valueBindings = elements.filter((element) => !element.isTypeOnly).map((element) => element.name.text);
-        if (valueBindings.length) add(node, literalText(node.moduleSpecifier), "reexport", false, valueBindings);
-        if (typeBindings.length) add(node, literalText(node.moduleSpecifier), "reexport", true, typeBindings);
+        const typeBindings = elements.filter((element) => element.isTypeOnly).map((element) => ({
+          name: element.name.text,
+          typeOnly: true,
+          explicitTypeOnly: true,
+        }));
+        const valueBindings = elements.filter((element) => !element.isTypeOnly).map((element) => ({
+          name: element.name.text,
+          typeOnly: false,
+          explicitTypeOnly: false,
+        }));
+        if (valueBindings.length) {
+          add(
+            node,
+            literalText(node.moduleSpecifier),
+            "reexport",
+            false,
+            valueBindings,
+            namedReexportModuleLoad(sourceFile, compilerContext),
+          );
+        }
+        if (typeBindings.length) add(node, literalText(node.moduleSpecifier), "reexport", true, typeBindings, {
+          moduleLoad: "erased",
+          moduleLoadReason: "explicit-type-binding",
+        });
+        if (!valueBindings.length) {
+          const behavior = inlineTypeReexportModuleLoad(compilerContext);
+          if (behavior.moduleLoad !== "erased") {
+            add(node, literalText(node.moduleSpecifier), "reexport", false, [], {
+              ...behavior,
+              synthetic: true,
+            });
+          }
+        }
       }
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-      add(node, literalText(node.argument.literal), "import", true);
+      add(node, literalText(node.argument.literal), "import", true, [], {
+        moduleLoad: "erased",
+        moduleLoadReason: "import-type-query",
+      });
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
       node.arguments.length >= 1
     ) {
       const literal = literalText(node.arguments[0]);
-      add(node, literal ?? node.arguments[0].getText(sourceFile), "dynamic", declarationFile, [], literal === undefined);
+      add(node, literal ?? node.arguments[0].getText(sourceFile), "dynamic", declarationFile, [], {
+        computed: literal === undefined,
+        moduleLoad: declarationFile ? "erased" : "runtime",
+        moduleLoadReason: declarationFile ? "declaration-file" : "dynamic-import",
+      });
     } else if (
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -1125,12 +1279,164 @@ function extractReferences(sourceFile) {
       node.arguments.length >= 1
     ) {
       const literal = literalText(node.arguments[0]);
-      add(node, literal ?? node.arguments[0].getText(sourceFile), "require", declarationFile, [], literal === undefined);
+      add(node, literal ?? node.arguments[0].getText(sourceFile), "require", declarationFile, [], {
+        computed: literal === undefined,
+        moduleLoad: declarationFile ? "erased" : "runtime",
+        moduleLoadReason: declarationFile ? "declaration-file" : "require-call",
+      });
     }
     ts.forEachChild(node, visit);
   }
   visit(sourceFile);
   return references;
+}
+
+function staticImportModuleLoad(node, sourceFile, compilerContext, nonVerbatimLoads) {
+  if (!node.importClause) return { moduleLoad: "runtime", moduleLoadReason: "side-effect-import" };
+  if (node.importClause.isTypeOnly) return { moduleLoad: "erased", moduleLoadReason: "explicit-type-only" };
+  if (sourceFile.scriptKind === ts.ScriptKind.JS || sourceFile.scriptKind === ts.ScriptKind.JSX) {
+    return { moduleLoad: "runtime", moduleLoadReason: "javascript-import" };
+  }
+  return compilerControlledModuleLoad(
+    compilerContext,
+    nonVerbatimLoads.loads.get(moduleLoadNodeKey(node)),
+  );
+}
+
+function importEqualsModuleLoad(node, sourceFile, compilerContext, nonVerbatimLoads) {
+  if (sourceFile.isDeclarationFile) return { moduleLoad: "erased", moduleLoadReason: "declaration-file" };
+  if (node.isTypeOnly) return { moduleLoad: "erased", moduleLoadReason: "explicit-type-only" };
+  return compilerControlledModuleLoad(
+    compilerContext,
+    nonVerbatimLoads.loads.get(moduleLoadNodeKey(node)),
+  );
+}
+
+function compilerControlledModuleLoad(compilerContext, nonVerbatimRuntime) {
+  if (compilerContext.complete) {
+    if (compilerContext.config.options.verbatimModuleSyntax === true) {
+      return { moduleLoad: "runtime", moduleLoadReason: "verbatim-import-preserved" };
+    }
+    if (nonVerbatimRuntime === true) {
+      return { moduleLoad: "runtime", moduleLoadReason: "value-reference-preserved" };
+    }
+    if (nonVerbatimRuntime === false) {
+      return { moduleLoad: "erased", moduleLoadReason: "nonverbatim-import-elided" };
+    }
+    return { moduleLoad: "uncertain", moduleLoadReason: "emit-analysis-unavailable" };
+  }
+  if (nonVerbatimRuntime === true) {
+    return { moduleLoad: "runtime", moduleLoadReason: "value-reference-preserved" };
+  }
+  return {
+    moduleLoad: "uncertain",
+    moduleLoadReason: compilerContext.status === "missing"
+      ? "compiler-options-missing"
+      : "compiler-options-incomplete",
+  };
+}
+
+function namedReexportModuleLoad(sourceFile, compilerContext) {
+  if (sourceFile.scriptKind === ts.ScriptKind.JS || sourceFile.scriptKind === ts.ScriptKind.JSX) {
+    return { moduleLoad: "runtime", moduleLoadReason: "javascript-reexport" };
+  }
+  if (compilerContext.complete && compilerContext.config.options.verbatimModuleSyntax === true) {
+    return { moduleLoad: "runtime", moduleLoadReason: "verbatim-reexport-preserved" };
+  }
+  return {
+    moduleLoad: "uncertain",
+    moduleLoadReason: compilerContext.complete
+      ? "named-reexport-symbol-kind-unknown"
+      : compilerContext.status === "missing"
+        ? "compiler-options-missing"
+        : "compiler-options-incomplete",
+  };
+}
+
+function inlineTypeReexportModuleLoad(compilerContext) {
+  if (!compilerContext.complete) {
+    return {
+      moduleLoad: "uncertain",
+      moduleLoadReason: compilerContext.status === "missing"
+        ? "compiler-options-missing"
+        : "compiler-options-incomplete",
+    };
+  }
+  return compilerContext.config.options.verbatimModuleSyntax === true
+    ? { moduleLoad: "runtime", moduleLoadReason: "verbatim-inline-type-side-effect" }
+    : { moduleLoad: "erased", moduleLoadReason: "nonverbatim-inline-type-elided" };
+}
+
+function analyzeNonVerbatimImportLoads(sourceFile, compilerContext) {
+  const loads = new Map();
+  if (
+    sourceFile.isDeclarationFile
+    || sourceFile.scriptKind === ts.ScriptKind.JS
+    || sourceFile.scriptKind === ts.ScriptKind.JSX
+    || (compilerContext.complete && compilerContext.config.options.verbatimModuleSyntax === true)
+    || !sourceFile.statements.some((statement) => (
+      (ts.isImportDeclaration(statement) && statement.importClause && !statement.importClause.isTypeOnly)
+      || (ts.isImportEqualsDeclaration(statement) && !statement.isTypeOnly)
+    ))
+  ) {
+    return { complete: true, loads };
+  }
+  try {
+    const transformer = (context) => (root) => {
+      const resolver = context.getEmitResolver();
+      for (const statement of root.statements) {
+        if (ts.isImportDeclaration(statement)) {
+          const clause = statement.importClause;
+          let runtime = !clause;
+          if (clause?.isTypeOnly) runtime = false;
+          else if (clause) {
+            runtime = importAliasDeclarations(clause).some((declaration) => (
+              resolver.isReferencedAliasDeclaration(declaration)
+            ));
+          }
+          loads.set(moduleLoadNodeKey(statement), runtime);
+        } else if (ts.isImportEqualsDeclaration(statement)) {
+          loads.set(
+            moduleLoadNodeKey(statement),
+            !statement.isTypeOnly && resolver.isReferencedAliasDeclaration(statement),
+          );
+        }
+      }
+      return root;
+    };
+    ts.transpileModule(sourceFile.text, {
+      fileName: sourceFile.fileName,
+      compilerOptions: {
+        ...compilerContext.config.options,
+        declaration: false,
+        emitDeclarationOnly: false,
+        inlineSourceMap: false,
+        inlineSources: false,
+        noEmit: false,
+        sourceMap: false,
+        verbatimModuleSyntax: false,
+      },
+      reportDiagnostics: false,
+      transformers: { before: [transformer] },
+    });
+    return { complete: true, loads };
+  } catch {
+    return { complete: false, loads };
+  }
+}
+
+function importAliasDeclarations(importClause) {
+  const declarations = [];
+  if (importClause.name) declarations.push(importClause);
+  if (importClause.namedBindings) {
+    if (ts.isNamespaceImport(importClause.namedBindings)) declarations.push(importClause.namedBindings);
+    else declarations.push(...importClause.namedBindings.elements);
+  }
+  return declarations;
+}
+
+function moduleLoadNodeKey(node) {
+  return `${node.pos}:${node.end}`;
 }
 
 function resolveReference(
@@ -1166,8 +1472,21 @@ function resolveReference(
         reason: "node-esm-extension-required",
       };
     }
-    const target = resolveKnownFile(specifier, fromFile, knownFiles);
-    if (target) return { to: target, status: "resolved", resolutionKind: "relative", configContext };
+    const target = resolveKnownFileDetails(
+      specifier,
+      fromFile,
+      knownFiles,
+      compilerContext.config.options.moduleSuffixes,
+    );
+    if (target) {
+      return {
+        to: target.path,
+        status: "resolved",
+        resolutionKind: "relative",
+        configContext,
+        association: moduleSuffixAssociation(target, compilerContext),
+      };
+    }
     const outputAssociation = associateRelativeOutputWithSource(
       root,
       fromFile,
@@ -1183,13 +1502,47 @@ function resolveReference(
 
   const aliases = aliasCandidates(specifier, compilerContext.config, root);
   for (const base of aliases.candidates) {
-    const candidate = resolveKnownBase(base, knownFiles);
+    const candidate = resolveKnownBaseDetails(
+      base,
+      knownFiles,
+      compilerContext.config.options.moduleSuffixes,
+    );
     if (candidate) {
-      return { to: candidate, status: "resolved", resolutionKind: "tsconfig-path", configContext };
+      return {
+        to: candidate.path,
+        status: "resolved",
+        resolutionKind: "tsconfig-path",
+        configContext,
+        association: moduleSuffixAssociation(candidate, compilerContext),
+      };
     }
   }
   if (aliases.matched) {
     return { to: null, status: "unresolved", resolutionKind: "tsconfig-path-unresolved", configContext, reason: "configured-path-target-missing" };
+  }
+
+  if (specifier.startsWith("#")) {
+    const packageImportResolution = resolvePackageImport(
+      specifier,
+      fromFile,
+      root,
+      configIndex,
+      packageDirectories,
+      knownFiles,
+      typeOnly,
+      referenceKind,
+      configuredConditions,
+    );
+    if (packageImportResolution.reason === "package-import-not-defined" && !compilerContext.complete) {
+      return {
+        to: null,
+        status: "unresolved",
+        resolutionKind: compilerContext.status === "missing" ? "missing-config" : "config-incomplete",
+        configContext,
+        reason: compilerContext.status === "missing" ? "no-importer-config" : "importer-config-incomplete",
+      };
+    }
+    return { ...packageImportResolution, configContext };
   }
 
   const compilerOptions = compilerContext.config.options;
@@ -1204,10 +1557,16 @@ function resolveReference(
         packageDirectories,
         referenceKind,
       )
-        ? (knownFiles.has(base) ? base : null)
-        : resolveKnownBase(base, knownFiles);
+        ? (knownFiles.has(base) ? { path: base, moduleSuffix: "" } : null)
+        : resolveKnownBaseDetails(base, knownFiles, compilerContext.config.options.moduleSuffixes);
       if (candidate) {
-        return { to: candidate, status: "resolved", resolutionKind: "base-url", configContext };
+        return {
+          to: candidate.path,
+          status: "resolved",
+          resolutionKind: "base-url",
+          configContext,
+          association: moduleSuffixAssociation(candidate, compilerContext),
+        };
       }
     }
   }
@@ -1225,16 +1584,7 @@ function resolveReference(
   );
   if (workspaceResolution) return { ...workspaceResolution, configContext };
 
-  if (specifier.startsWith("#") && !compilerContext.complete) {
-    return {
-      to: null,
-      status: "unresolved",
-      resolutionKind: compilerContext.status === "missing" ? "missing-config" : "config-incomplete",
-      configContext,
-      reason: compilerContext.status === "missing" ? "no-importer-config" : "importer-config-incomplete",
-    };
-  }
-  if (specifier === "" || specifier.startsWith("#")) {
+  if (specifier === "") {
     return { to: null, status: "unresolved", resolutionKind: "internal-unresolved", configContext, reason: "internal-target-missing" };
   }
 
@@ -1284,6 +1634,177 @@ function resolveReference(
   return { to: null, status: "external", resolutionKind: "external", configContext };
 }
 
+function resolvePackageImport(
+  specifier,
+  fromFile,
+  root,
+  configIndex,
+  packageDirectories,
+  knownFiles,
+  typeOnly,
+  referenceKind,
+  configuredConditions,
+) {
+  const importer = packageDetailsForFile(fromFile, packageDirectories);
+  const importMatch = matchPackageImport(importer.details?.packageImports, specifier);
+  if (!importMatch) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-not-defined",
+      association: packageImportDetails(importer, null, specifier, new Set()),
+    };
+  }
+
+  const compilerContext = compilerContextForFile(fromFile, configIndex);
+  const resolutionContext = conditionalResolutionContext(
+    fromFile,
+    typeOnly,
+    referenceKind,
+    compilerContext,
+    packageDirectories,
+    configuredConditions,
+  );
+  const conditionContext = exportTreeUsesConditions(importMatch.targetTree)
+    ? resolutionContext
+    : null;
+  if (conditionContext && !conditionContext.complete) {
+    conditionContext.selectionCertain = conditionalSelectionIsInvariant(
+      importMatch.targetTree,
+      conditionContext,
+      typeOnly,
+      referenceKind,
+      fromFile,
+      validatePackageImportTarget,
+    );
+  }
+  const activeConditions = new Set(resolutionContext.activeConditions);
+  if (conditionContext && !conditionContext.selectionCertain) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "conditional-unresolved",
+      reason: "conditional-environment-unknown",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions),
+    };
+  }
+
+  const selected = selectPackageExport(
+    importMatch.targetTree,
+    activeConditions,
+    [],
+    validatePackageImportTarget,
+  );
+  if (selected.status === "no-match") {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-conditions-not-active",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions),
+    };
+  }
+  if (selected.status === "blocked") {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-blocked",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions, selected),
+    };
+  }
+  if (selected.status === "invalid") {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: selected.reason === "export-target-outside-package"
+        ? "package-import-target-outside-package"
+        : "invalid-package-import-target",
+      conditionContext,
+      association: packageImportDetails(
+        importer,
+        importMatch,
+        specifier,
+        activeConditions,
+        selected,
+        typeof selected.target === "string" ? selected.target : null,
+      ),
+    };
+  }
+
+  const expandedTarget = selected.target.replaceAll("*", importMatch.wildcard ?? "");
+  if (!expandedTarget.startsWith("./")) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-external-target-unsupported",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions, selected, expandedTarget),
+    };
+  }
+  const validation = validatePackageExportTarget(expandedTarget);
+  if (!validation.valid) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-target-outside-package",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions, selected, expandedTarget),
+    };
+  }
+
+  const packagePrefix = importer.path === "." ? "" : `${importer.path}/`;
+  const outputPath = path.posix.normalize(`${packagePrefix}${expandedTarget.slice(2)}`);
+  if (!isWithinPackagePath(importer.path, outputPath)) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-target-outside-package",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions, selected, expandedTarget),
+    };
+  }
+  const sourceResolution = resolveKnownBaseDetails(
+    outputPath,
+    knownFiles,
+    compilerContext.config.options.moduleSuffixes,
+  );
+  if (!sourceResolution) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "package-import-unresolved",
+      reason: "package-import-target-missing",
+      conditionContext,
+      association: packageImportDetails(importer, importMatch, specifier, activeConditions, selected, expandedTarget),
+    };
+  }
+  return {
+    to: sourceResolution.path,
+    status: "resolved",
+    resolutionKind: "package-import",
+    conditionContext,
+    association: packageImportDetails(
+      importer,
+      importMatch,
+      specifier,
+      activeConditions,
+      selected,
+      expandedTarget,
+      sourceResolution,
+      compilerContext,
+    ),
+  };
+}
+
 function resolveWorkspacePackage(
   specifier,
   fromFile,
@@ -1303,6 +1824,7 @@ function resolveWorkspacePackage(
     const subpath = specifier === details.name ? "" : specifier.slice(details.name.length + 1);
     const prefix = packagePath === "." ? "" : `${packagePath}/`;
     const importer = packageDetailsForFile(fromFile, packageDirectories);
+    const importerCompilerContext = compilerContextForFile(fromFile, configIndex);
     const declaration = importer.path === packagePath
       ? { field: "self", specifier: details.name, workspaceProtocol: true }
       : importer.details?.dependencyDeclarations?.get(details.name) ?? null;
@@ -1345,7 +1867,6 @@ function resolveWorkspacePackage(
           },
         };
       }
-      const importerCompilerContext = compilerContextForFile(fromFile, configIndex);
       const resolutionContext = conditionalResolutionContext(
         fromFile,
         typeOnly,
@@ -1444,15 +1965,28 @@ function resolveWorkspacePackage(
           association: packageExportDetails(packagePath, details.name, exportMatch, activeConditions, exportTarget, expandedTarget),
         };
       }
-      const direct = resolveKnownBase(outputPath, knownFiles);
+      const direct = resolveKnownBaseDetails(
+        outputPath,
+        knownFiles,
+        importerCompilerContext.config.options.moduleSuffixes,
+      );
       if (direct) {
         return {
-          to: direct,
+          to: direct.path,
           status: "resolved",
           resolutionKind: "workspace-export",
           workspaceDeclaration,
           conditionContext,
-          association: packageExportAssociation(packagePath, details.name, exportMatch, exportTarget, expandedTarget, direct, activeConditions),
+          association: packageExportAssociation(
+            packagePath,
+            details.name,
+            exportMatch,
+            exportTarget,
+            expandedTarget,
+            direct,
+            activeConditions,
+            importerCompilerContext,
+          ),
         };
       }
       const sourceAssociation = associateOutputWithSource(
@@ -1466,6 +2000,7 @@ function resolveWorkspacePackage(
         configIndex,
         knownFiles,
         activeConditions,
+        importerCompilerContext,
       );
       if (sourceAssociation) {
         return {
@@ -1492,10 +2027,14 @@ function resolveWorkspacePackage(
       ? [`${prefix}${subpath}`]
       : [...(details.entryPoints ?? []).map((entry) => path.posix.normalize(`${prefix}${entry.replace(/^\.\//, "")}`)), `${prefix}index`];
     for (const base of bases) {
-      const candidate = resolveKnownBase(base, knownFiles);
+      const candidate = resolveKnownBaseDetails(
+        base,
+        knownFiles,
+        importerCompilerContext.config.options.moduleSuffixes,
+      );
       if (candidate) {
         return {
-          to: candidate,
+          to: candidate.path,
           status: "resolved",
           resolutionKind: subpath ? "workspace-source" : "workspace-entry",
           workspaceDeclaration,
@@ -1504,7 +2043,8 @@ function resolveWorkspacePackage(
             packagePath,
             packageName: details.name,
             publicSubpath: subpath ? `./${subpath}` : ".",
-            sourcePath: candidate,
+            sourcePath: candidate.path,
+            ...moduleSuffixFields(candidate, importerCompilerContext),
           },
         };
       }
@@ -1534,6 +2074,25 @@ function matchPublicExport(publicExports, subpath) {
     .filter((match) => match.wildcard !== null)
     .sort((left, right) => right.entry.key.replace("*", "").length - left.entry.key.replace("*", "").length);
   return patterns.length > 0 ? { ...patterns[0].entry, wildcard: patterns[0].wildcard } : null;
+}
+
+function matchPackageImport(packageImports, specifier) {
+  if (!Array.isArray(packageImports)) return null;
+  const exact = packageImports.find((entry) => entry.key === specifier);
+  if (exact) return { ...exact, wildcard: null };
+  const patterns = packageImports
+    .filter((entry) => entry.key.split("*").length === 2)
+    .map((entry) => ({ entry, wildcard: aliasWildcard(entry.key, specifier) }))
+    .filter((match) => match.wildcard !== null && match.wildcard.length > 0)
+    .sort((left, right) => comparePatternKeys(left.entry.key, right.entry.key));
+  return patterns.length > 0 ? { ...patterns[0].entry, wildcard: patterns[0].wildcard } : null;
+}
+
+function comparePatternKeys(left, right) {
+  const leftBaseLength = left.indexOf("*");
+  const rightBaseLength = right.indexOf("*");
+  if (leftBaseLength !== rightBaseLength) return rightBaseLength - leftBaseLength;
+  return right.length - left.length;
 }
 
 function conditionalResolutionContext(
@@ -1681,9 +2240,14 @@ function emittedReferenceMode(referenceKind, moduleResolution, moduleKind, modul
     : { mode: "import", source: "compiler-module-emission" };
 }
 
-function selectPackageExport(target, activeConditions, conditions = []) {
+function selectPackageExport(
+  target,
+  activeConditions,
+  conditions = [],
+  validateTarget = validatePackageExportTarget,
+) {
   if (typeof target === "string") {
-    const validation = validatePackageExportTarget(target);
+    const validation = validateTarget(target);
     return validation.valid
       ? { status: "selected", target, conditions }
       : { status: "invalid", target, conditions, reason: validation.reason };
@@ -1693,7 +2257,7 @@ function selectPackageExport(target, activeConditions, conditions = []) {
     if (target.length === 0) return { status: "blocked", target: null, conditions, blocked: true };
     let lastFallback = null;
     for (const candidate of target) {
-      const selected = selectPackageExport(candidate, activeConditions, conditions);
+      const selected = selectPackageExport(candidate, activeConditions, conditions, validateTarget);
       if (selected.status === "selected") return selected;
       if (selected.status === "invalid" || selected.status === "blocked") lastFallback = selected;
       // Node fallback arrays skip invalid targets, null targets, and condition
@@ -1710,7 +2274,7 @@ function selectPackageExport(target, activeConditions, conditions = []) {
   }
   for (const [condition, candidate] of Object.entries(target)) {
     if (condition !== "default" && !activeConditions.has(condition)) continue;
-    const selected = selectPackageExport(candidate, activeConditions, [...conditions, condition]);
+    const selected = selectPackageExport(candidate, activeConditions, [...conditions, condition], validateTarget);
     if (selected.status !== "no-match") return selected;
   }
   return { status: "no-match", target: null, conditions };
@@ -1723,7 +2287,14 @@ function exportTreeUsesConditions(target) {
     : true;
 }
 
-function conditionalSelectionIsInvariant(target, context, typeOnly, referenceKind, fromFile) {
+function conditionalSelectionIsInvariant(
+  target,
+  context,
+  typeOnly,
+  referenceKind,
+  fromFile,
+  validateTarget = validatePackageExportTarget,
+) {
   const conditionNames = new Set();
   collectExportConditionNames(target, conditionNames);
   for (const condition of ["default", "types", "import", "require", ...context.customConditions]) {
@@ -1748,7 +2319,7 @@ function conditionalSelectionIsInvariant(target, context, typeOnly, referenceKin
       for (let index = 0; index < variableConditions.length; index += 1) {
         if (mask & (2 ** index)) active.add(variableConditions[index]);
       }
-      const selected = selectPackageExport(target, active);
+      const selected = selectPackageExport(target, active, [], validateTarget);
       outcomes.add(JSON.stringify({
         status: selected.status,
         target: selected.target ?? null,
@@ -1782,6 +2353,14 @@ function collectExportConditionNames(target, names) {
     names.add(condition);
     collectExportConditionNames(candidate, names);
   }
+}
+
+function validatePackageImportTarget(target) {
+  if (target.startsWith("./")) return validatePackageExportTarget(target);
+  if (target.startsWith("../") || target.startsWith("/") || /^[a-zA-Z][a-zA-Z+.-]*:/.test(target)) {
+    return { valid: false, reason: "export-target-outside-package" };
+  }
+  return { valid: true };
 }
 
 function validatePackageExportTarget(target) {
@@ -1822,6 +2401,40 @@ function isWithinPackagePath(packagePath, candidate) {
     : candidate.startsWith(`${packagePath}/`);
 }
 
+function packageImportDetails(
+  importer,
+  importMatch,
+  requestedSpecifier,
+  activeConditions,
+  selected = null,
+  expandedTarget = null,
+  sourceResolution = null,
+  compilerContext = null,
+) {
+  const moduleSuffixes = compilerContext?.config.options.moduleSuffixes;
+  return {
+    kind: "package-import",
+    packagePath: importer.path,
+    packageName: importer.details?.name ?? null,
+    manifestPath: importer.details?.manifestPath ?? null,
+    importKey: importMatch?.key ?? null,
+    requestedSpecifier,
+    wildcard: importMatch?.wildcard ?? null,
+    activeConditions: [...activeConditions],
+    importTarget: expandedTarget,
+    importConditions: selected?.conditions ?? [],
+    importTargets: importMatch?.targets.map((target) => ({ ...target })) ?? [],
+    ...(sourceResolution && Array.isArray(moduleSuffixes)
+      ? {
+        configPath: compilerContext.path,
+        moduleSuffix: sourceResolution.moduleSuffix,
+        moduleSuffixes: [...moduleSuffixes],
+      }
+      : {}),
+    ...(sourceResolution ? { sourcePath: sourceResolution.path } : {}),
+  };
+}
+
 function packageExportDetails(packagePath, packageName, exportMatch, activeConditions, exportTarget = null, expandedTarget = null) {
   return {
     kind: "package-export",
@@ -1835,14 +2448,36 @@ function packageExportDetails(packagePath, packageName, exportMatch, activeCondi
   };
 }
 
-function packageExportAssociation(packagePath, packageName, exportMatch, exportTarget, expandedTarget, sourcePath, activeConditions) {
+function packageExportAssociation(
+  packagePath,
+  packageName,
+  exportMatch,
+  exportTarget,
+  expandedTarget,
+  sourceResolution,
+  activeConditions,
+  compilerContext,
+) {
   return {
     ...packageExportDetails(packagePath, packageName, exportMatch, activeConditions, exportTarget, expandedTarget),
-    sourcePath,
+    sourcePath: sourceResolution.path,
+    ...moduleSuffixFields(sourceResolution, compilerContext),
   };
 }
 
-function associateOutputWithSource(root, packagePath, packageName, outputPath, exportMatch, exportTarget, expandedTarget, configIndex, knownFiles, activeConditions) {
+function associateOutputWithSource(
+  root,
+  packagePath,
+  packageName,
+  outputPath,
+  exportMatch,
+  exportTarget,
+  expandedTarget,
+  configIndex,
+  knownFiles,
+  activeConditions,
+  importerCompilerContext,
+) {
   const targetContext = compilerContextForFile(`${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`, configIndex);
   const rootDir = targetContext.config.options.rootDir;
   const outDir = targetContext.config.options.outDir;
@@ -1853,8 +2488,12 @@ function associateOutputWithSource(root, packagePath, packageName, outputPath, e
   const sourceAbsolute = path.resolve(rootDir, emittedRelative);
   if (!isWithin(root, sourceAbsolute)) return null;
   const sourceBase = toRelative(root, sourceAbsolute);
-  const sourcePath = resolveKnownBase(sourceBase, knownFiles);
-  if (!sourcePath) return null;
+  const sourceResolution = resolveKnownBaseDetails(
+    sourceBase,
+    knownFiles,
+    importerCompilerContext.config.options.moduleSuffixes,
+  );
+  if (!sourceResolution) return null;
   return {
     ...packageExportDetails(packagePath, packageName, exportMatch, activeConditions, exportTarget, expandedTarget),
     kind: "rootDir-outDir",
@@ -1862,13 +2501,15 @@ function associateOutputWithSource(root, packagePath, packageName, outputPath, e
     rootDir: toRelative(root, rootDir),
     outDir: toRelative(root, outDir),
     outputPath,
-    sourcePath,
+    sourcePath: sourceResolution.path,
+    ...moduleSuffixFields(sourceResolution, importerCompilerContext),
   };
 }
 
 function associateRelativeOutputWithSource(root, fromFile, specifier, configIndex, knownFiles, packageDirectories) {
   const importerAbsolute = path.resolve(root, ...path.posix.dirname(fromFile).split("/"));
   const outputAbsolute = path.resolve(importerAbsolute, specifier);
+  const importerCompilerContext = compilerContextForFile(fromFile, configIndex);
   const configs = configIndex.configs
     .filter((config) => (
       config.complete
@@ -1881,9 +2522,13 @@ function associateRelativeOutputWithSource(root, fromFile, specifier, configInde
     const emittedRelative = path.relative(config.options.outDir, outputAbsolute);
     const sourceAbsolute = path.resolve(config.options.rootDir, emittedRelative);
     if (!isWithin(root, sourceAbsolute)) continue;
-    const sourcePath = resolveKnownBase(toRelative(root, sourceAbsolute), knownFiles);
-    if (!sourcePath) continue;
-    const packagePath = nearestPackage(sourcePath, packageDirectories);
+    const sourceResolution = resolveKnownBaseDetails(
+      toRelative(root, sourceAbsolute),
+      knownFiles,
+      importerCompilerContext.config.options.moduleSuffixes,
+    );
+    if (!sourceResolution) continue;
+    const packagePath = nearestPackage(sourceResolution.path, packageDirectories);
     return {
       kind: "rootDir-outDir",
       packagePath,
@@ -1895,7 +2540,8 @@ function associateRelativeOutputWithSource(root, fromFile, specifier, configInde
       rootDir: toRelative(root, config.options.rootDir),
       outDir: toRelative(root, config.options.outDir),
       outputPath: toRelative(root, outputAbsolute),
-      sourcePath,
+      sourcePath: sourceResolution.path,
+      ...moduleSuffixFields(sourceResolution, importerCompilerContext),
     };
   }
   return null;
@@ -1905,6 +2551,32 @@ function resolveKnownFile(specifier, fromFile, knownFiles) {
   if (!specifier.startsWith(".")) return null;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
   return resolveKnownBase(base, knownFiles);
+}
+
+function resolveKnownFileDetails(specifier, fromFile, knownFiles, moduleSuffixes) {
+  if (!specifier.startsWith(".")) return null;
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
+  return resolveKnownBaseDetails(base, knownFiles, moduleSuffixes);
+}
+
+function moduleSuffixAssociation(resolution, compilerContext) {
+  if (!Array.isArray(compilerContext.config.options.moduleSuffixes)) return null;
+  return {
+    kind: "module-suffix",
+    configPath: compilerContext.path,
+    moduleSuffix: resolution.moduleSuffix,
+    moduleSuffixes: [...compilerContext.config.options.moduleSuffixes],
+    sourcePath: resolution.path,
+  };
+}
+
+function moduleSuffixFields(resolution, compilerContext) {
+  if (!Array.isArray(compilerContext?.config.options.moduleSuffixes)) return {};
+  return {
+    moduleSuffix: resolution.moduleSuffix,
+    moduleSuffixes: [...compilerContext.config.options.moduleSuffixes],
+    moduleSuffixConfigPath: compilerContext.path,
+  };
 }
 
 function nodeEsmReferenceRequiresExplicitExtension(
@@ -1934,6 +2606,10 @@ function nodeEsmReferenceRequiresExplicitExtension(
 }
 
 function resolveKnownBase(base, knownFiles) {
+  return resolveKnownBaseDetails(base, knownFiles)?.path ?? null;
+}
+
+function resolveKnownBaseDetails(base, knownFiles, configuredModuleSuffixes) {
   const extension = path.posix.extname(base).toLowerCase();
   const candidates = [];
   if (base.endsWith(".d.ts")) {
@@ -1964,7 +2640,22 @@ function resolveKnownBase(base, knownFiles) {
   } else {
     candidates.push(base);
   }
-  return candidates.find((candidate) => knownFiles.has(candidate)) ?? null;
+  const moduleSuffixes = Array.isArray(configuredModuleSuffixes) ? configuredModuleSuffixes : [""];
+  for (const candidate of candidates) {
+    for (const moduleSuffix of moduleSuffixes) {
+      const suffixed = applyModuleSuffix(candidate, moduleSuffix);
+      if (knownFiles.has(suffixed)) return { path: suffixed, moduleSuffix };
+    }
+  }
+  return null;
+}
+
+function applyModuleSuffix(candidate, moduleSuffix) {
+  if (!moduleSuffix) return candidate;
+  const extension = candidate.match(/(?:\.d\.[cm]?ts|\.[cm]?[jt]sx?|\.json)$/i)?.[0] ?? "";
+  return extension
+    ? `${candidate.slice(0, -extension.length)}${moduleSuffix}${extension}`
+    : `${candidate}${moduleSuffix}`;
 }
 
 function aliasCandidates(specifier, config, root) {
@@ -2007,25 +2698,45 @@ function importBindingGroups(importClause) {
   if (!importClause) return [{ typeOnly: false, bindings: [] }];
   if (importClause.isTypeOnly) {
     const bindings = [];
-    if (importClause.name) bindings.push(importClause.name.text);
+    if (importClause.name) {
+      bindings.push({ name: importClause.name.text, typeOnly: true, explicitTypeOnly: true });
+    }
     if (importClause.namedBindings) {
       if (ts.isNamespaceImport(importClause.namedBindings)) {
-        bindings.push(importClause.namedBindings.name.text);
+        bindings.push({
+          name: importClause.namedBindings.name.text,
+          typeOnly: true,
+          explicitTypeOnly: true,
+        });
       } else {
-        bindings.push(...importClause.namedBindings.elements.map((element) => element.name.text));
+        bindings.push(...importClause.namedBindings.elements.map((element) => ({
+          name: element.name.text,
+          typeOnly: true,
+          explicitTypeOnly: true,
+        })));
       }
     }
     return [{ typeOnly: true, bindings }];
   }
 
-  const valueBindings = importClause.name ? [importClause.name.text] : [];
+  const valueBindings = importClause.name
+    ? [{ name: importClause.name.text, typeOnly: false, explicitTypeOnly: false }]
+    : [];
   const typeBindings = [];
   if (importClause.namedBindings) {
     if (ts.isNamespaceImport(importClause.namedBindings)) {
-      valueBindings.push(importClause.namedBindings.name.text);
+      valueBindings.push({
+        name: importClause.namedBindings.name.text,
+        typeOnly: false,
+        explicitTypeOnly: false,
+      });
     } else {
       for (const element of importClause.namedBindings.elements) {
-        (element.isTypeOnly ? typeBindings : valueBindings).push(element.name.text);
+        (element.isTypeOnly ? typeBindings : valueBindings).push({
+          name: element.name.text,
+          typeOnly: Boolean(element.isTypeOnly),
+          explicitTypeOnly: Boolean(element.isTypeOnly),
+        });
       }
     }
   }

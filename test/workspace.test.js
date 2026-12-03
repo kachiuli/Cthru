@@ -222,6 +222,136 @@ test('invalid external rule edits retain the last usable rule as stale', async (
   assert.equal(await readFile(ruleFile, 'utf8'), 'id: [invalid');
 });
 
+test('a stale last-valid rule can repair the exact malformed YAML observed on refresh', async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-repair-test-'));
+  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const repository = path.join(temporaryRoot, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
+  const workspace = createWorkspace(path.join(temporaryRoot, 'workspace'));
+  let state = await workspace.scan(repository);
+  state = await workspace.saveRule(boundaryRule, null, null, state.stateRevision);
+  const ruleFile = path.join(state.workspace, 'rules', 'server-boundary.yaml');
+  const malformed = 'id: [invalid';
+  await writeFile(ruleFile, malformed);
+  state = await workspace.reloadRules();
+
+  assert.equal(state.rules[0].raw, boundaryRule);
+  assert.equal(state.rules[0].diskRaw, malformed);
+  assert.equal(
+    workspace.query({ collection: 'rules', ruleId: 'server-boundary', limit: 1 }).items[0].diskRaw,
+    malformed
+  );
+  const malformedRevision = state.stateRevision;
+  const changedMalformed = 'id: [still-invalid';
+  await writeFile(ruleFile, changedMalformed);
+  state = await workspace.reloadRules();
+  assert.notEqual(state.stateRevision, malformedRevision);
+  assert.equal(state.rules[0].diskRaw, changedMalformed);
+  const repaired = boundaryRule.replace('title: Server boundary', 'title: Repaired server boundary');
+  state = await workspace.saveRule(
+    repaired,
+    'server-boundary.yaml',
+    changedMalformed,
+    state.stateRevision
+  );
+  assert.equal(state.rules[0].rule.title, 'Repaired server boundary');
+  assert.equal(state.rules[0].stale, false);
+  assert.deepEqual(state.ruleErrors, []);
+  assert.equal(state.rules[0].diskRaw, repaired);
+  assert.equal(await readFile(ruleFile, 'utf8'), repaired);
+});
+
+test('saving one rule rejects an unseen external edit to another rule', async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-competition-test-'));
+  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const repository = path.join(temporaryRoot, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
+  const workspace = createWorkspace(path.join(temporaryRoot, 'workspace'));
+  let state = await workspace.scan(repository);
+  const ruleA = boundaryRule.replaceAll('server-boundary', 'rule-a').replace('Server boundary', 'Rule A');
+  const ruleB = boundaryRule.replaceAll('server-boundary', 'rule-b').replace('Server boundary', 'Rule B');
+  state = await workspace.saveRule(ruleA, null, null, state.stateRevision);
+  state = await workspace.saveRule(ruleB, null, null, state.stateRevision);
+  const ruleBFile = path.join(state.workspace, 'rules', 'rule-b.yaml');
+  await writeFile(ruleBFile, ruleB.replace('title: Rule B', 'title: Rule B externally changed'));
+
+  await assert.rejects(
+    workspace.saveRule(
+      ruleA.replace('title: Rule A', 'title: Rule A edited'),
+      'rule-a.yaml',
+      ruleA,
+      state.stateRevision
+    ),
+    (error) => error.code === 'RULES_STALE'
+  );
+  assert.equal(workspace.state().rules.find((entry) => entry.name === 'rule-a.yaml').rule.title, 'Rule A');
+});
+
+test('saving one rule rolls back when another rule changes during the write', async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-write-race-test-'));
+  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const repository = path.join(temporaryRoot, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
+  let intervene = false;
+  let competingFile;
+  let competingRaw;
+  const workspace = createWorkspace(path.join(temporaryRoot, 'workspace'), {
+    afterRuleWrite: async () => {
+      if (!intervene) return;
+      intervene = false;
+      await writeFile(competingFile, competingRaw);
+    },
+  });
+  let state = await workspace.scan(repository);
+  const ruleA = boundaryRule.replaceAll('server-boundary', 'rule-a').replace('Server boundary', 'Rule A');
+  const ruleB = boundaryRule.replaceAll('server-boundary', 'rule-b').replace('Server boundary', 'Rule B');
+  state = await workspace.saveRule(ruleA, null, null, state.stateRevision);
+  state = await workspace.saveRule(ruleB, null, null, state.stateRevision);
+  const ruleAFile = path.join(state.workspace, 'rules', 'rule-a.yaml');
+  competingFile = path.join(state.workspace, 'rules', 'rule-b.yaml');
+  competingRaw = ruleB.replace('title: Rule B', 'title: Rule B changed during save');
+  intervene = true;
+
+  await assert.rejects(
+    workspace.saveRule(
+      ruleA.replace('title: Rule A', 'title: Rule A edited'),
+      'rule-a.yaml',
+      ruleA,
+      state.stateRevision
+    ),
+    (error) => error.code === 'RULES_STALE'
+  );
+  assert.equal(await readFile(ruleAFile, 'utf8'), ruleA);
+  assert.equal(await readFile(competingFile, 'utf8'), competingRaw);
+  assert.equal(workspace.state().rules.find((entry) => entry.rule.id === 'rule-a').raw, ruleA);
+});
+
+test('a failed shared-state persist rolls the rule file back to its prior content', async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-rollback-test-'));
+  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const repository = path.join(temporaryRoot, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
+  const workspace = createWorkspace(path.join(temporaryRoot, 'workspace'));
+  let state = await workspace.scan(repository);
+  state = await workspace.saveRule(boundaryRule, null, null, state.stateRevision);
+  const ruleFile = path.join(state.workspace, 'rules', 'server-boundary.yaml');
+  const analysisFile = path.join(state.workspace, 'analysis.json');
+  await rm(analysisFile);
+  await mkdir(analysisFile);
+
+  const revised = boundaryRule.replace('title: Server boundary', 'title: Must roll back');
+  await assert.rejects(
+    workspace.saveRule(revised, 'server-boundary.yaml', boundaryRule, state.stateRevision),
+    /operation not permitted|directory|rename/i
+  );
+  assert.equal(await readFile(ruleFile, 'utf8'), boundaryRule);
+  assert.equal(workspace.state().rules[0].rule.title, 'Server boundary');
+});
+
 test('unknown explicit rule selectors are rejected and retain the last usable rule', async (t) => {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-selector-test-'));
   t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));

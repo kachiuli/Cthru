@@ -296,6 +296,19 @@ export function graphConnectionsForSelection(model, selection, idx, focus) {
   );
 }
 
+function extractedEdgeType(edge) {
+  const syntax = ({
+    're-export': 're-export',
+    'dynamic-import': 'dynamic import',
+    require: 'require',
+    import: 'import',
+  })[edge.kind] ?? 'dependency';
+  if (edge.moduleLoad === 'runtime') return `runtime ${syntax}`;
+  if (edge.moduleLoad === 'erased') return edge.typeOnly ? `erased type ${syntax}` : `erased ${syntax}`;
+  if (edge.moduleLoad === 'uncertain') return `uncertain ${syntax}`;
+  return edge.typeOnly ? `type ${syntax}` : syntax;
+}
+
 export function projectGraph({
   snapshot,
   analysis = { groups: [], relationships: [] },
@@ -389,7 +402,7 @@ export function projectGraph({
       records.push({
         source,
         target,
-        type: edge.typeOnly ? 'type import' : 'import',
+        type: extractedEdgeType(edge),
         origin: 'extracted',
         members: [edge.id],
         count: 1,

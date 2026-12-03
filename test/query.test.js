@@ -181,4 +181,18 @@ check:
     state.agentAnalysis.relationships.find((record) => record.id === 'relationship:directory-boundary').stale,
     true
   );
+  const stalePage = await post(url, 'query', {
+    root: state.snapshot.root,
+    revision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    collection: 'analysis',
+    stale: true,
+    offset: 1,
+    limit: 1,
+  });
+  assert.ok(stalePage.total >= 2);
+  assert.equal(stalePage.returned, 1);
+  assert.equal(stalePage.nextOffset, stalePage.total > 2 ? 2 : null);
+  assert.equal(stalePage.items[0].stale, true);
+  assert.ok(stalePage.items[0].staleReason);
 });

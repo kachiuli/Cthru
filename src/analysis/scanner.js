@@ -2,6 +2,7 @@ import path from "node:path";
 export { MAX_TOTAL_ANALYZED_BYTES, workingTreeRevision } from "../scanner.js";
 import {
   isReadableSourcePath,
+  MAX_SOURCE_BYTES,
   readSource as readSnapshotSource,
   scan,
 } from "../scanner.js";
@@ -21,7 +22,7 @@ function stableId(kind, value) {
 }
 
 function sourceMayBeRead(file) {
-  return file.size <= 1024 * 1024 && isReadableSourcePath(file.path);
+  return file.size <= MAX_SOURCE_BYTES && isReadableSourcePath(file.path);
 }
 
 function componentPath(filePath) {
@@ -55,10 +56,10 @@ function parameterFromSource(parameter) {
   };
 }
 
-function normalizeSymbols(symbols, filePath) {
+function normalizeSymbols(symbols) {
   const symbolIds = new Map(symbols.map((symbol) => [
     symbol.id,
-    stableId("symbol", `${filePath}#${symbol.id.split("#").at(-1)}`),
+    stableId("symbol", symbol.id),
   ]));
   const symbolsById = new Map(symbols.map((symbol) => [symbol.id, symbol]));
   const qualifiedNames = new Map();
@@ -143,7 +144,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
       componentId: stableId("component", component),
       packageId: stableId("package", file.package),
       readable: sourceMayBeRead(file),
-      symbols: normalizeSymbols(file.symbols, file.path),
+      symbols: normalizeSymbols(file.symbols),
       legacyExports: file.exports,
       exports: file.exportRecords,
       edgeIds: edgesByFile.get(file.path) ?? [],
@@ -197,6 +198,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
     revision: legacySnapshot.revision,
     scannedAt: new Date().toISOString(),
     languageFamily: "JavaScript/TypeScript",
+    compiler: legacySnapshot.compiler,
     files,
     components,
     packages,
