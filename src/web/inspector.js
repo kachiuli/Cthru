@@ -40,7 +40,7 @@ const sourceButton = (ref, idx, label) => {
   const file = idx.files.get(ref.fileId);
   const start = Number(ref.startLine) || 1;
   const end = Number(ref.endLine) || start;
-  return `<button class="source-link" ${action("source", ref.fileId)} data-line="${start}" data-end="${end}">${icon("code-xml", 14)}${esc(label ?? `${file?.path ?? ref.fileId}:${start}`)}${icon("arrow-up-right", 13)}</button>`;
+  return `<button type="button" class="source-link" ${action("source", ref.fileId)} data-line="${start}" data-end="${end}">${icon("code-xml", 14)}${esc(label ?? `${file?.path ?? ref.fileId}:${start}`)}${icon("arrow-up-right", 13)}</button>`;
 };
 
 function evidenceList(evidence, idx) {
@@ -550,7 +550,7 @@ export function inspector(view, item, idx) {
     .filter((relationship) => relationship.id !== item.id)
     .map(
       (relationship) =>
-        `<button class="relationship-link" ${action("select", relationship.id, "relationship")}>${badge(words(relationship.type), "blue")}<span>${esc(relationship.operation || relationship.description)}</span>${relationship.stale ? badge("Stale", "amber") : ""}</button>`,
+        `<button type="button" class="relationship-link" ${action("select", relationship.id, "relationship")}>${badge(words(relationship.type), "blue")}<span>${esc(relationship.operation || relationship.description)}</span>${relationship.stale ? badge("Stale", "amber") : ""}</button>`,
     )
     .join("");
 
@@ -558,7 +558,7 @@ export function inspector(view, item, idx) {
     <div class="inspector-body">
       <div class="inspect-kind"><b class="tile ${item.color}">${icon(item.icon, 20)}</b><span>${esc(item.kind)}</span></div>
       <h2>${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
-      ${primaryAnalysis || `<div class="agent-empty"><span>${icon("bot", 15)} ${item.kind === "connection" || item.kind === "edge" ? "No submitted connection contract" : "No current agent role"}</span><p>Ask your coding agent to investigate this selection and submit source-backed analysis.</p>${button("Prepare agent request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>`}
+      ${primaryAnalysis || `<div class="agent-empty"><span>${icon("bot", 15)} ${item.kind === "connection" || item.kind === "edge" ? "No contract recorded yet" : "No explanation yet"}</span><p>${item.kind === "connection" || item.kind === "edge" ? "Ask your coding agent what passes between these endpoints." : "Ask your coding agent what this part does and where the source shows it."}</p>${button("Prepare agent request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>`}
       <div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}
       ${groupContent ? section(item.kind === "symbol" ? "Semantic feature membership (via file)" : "Semantic feature membership", groupContent) : ""}
       ${relationshipContent && item.kind !== "connection" ? section("Investigated connections", relationshipContent, "related-contracts") : ""}

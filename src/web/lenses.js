@@ -31,7 +31,7 @@ function references(refs, view) {
 
 function recordButton(item, title, detail, tag, stale = false) {
   if (!item) return `<div class="lens-record"><strong>${esc(title)}</strong><small>${esc(detail)} · Source node unavailable</small></div>`;
-  return `<button class="lens-record" ${action("locate", item.id, item.kind)}>
+  return `<button type="button" class="lens-record" ${action("locate", item.id, item.kind)}>
     <span class="tile ${item.color}">${icon(item.icon, 16)}</span><span><strong>${esc(title)}</strong><small>${esc(detail)}</small></span>
     <span>${tag ? badge(tag, stale ? "amber" : "slate") : ""}${stale ? badge("Needs refresh", "amber") : ""}</span>
   </button>`;
@@ -253,6 +253,6 @@ export function renderLens(view, lens, selection, idx, options = {}) {
   return `<div class="lens-context panel"><div><span class="eyebrow">Current context</span><h2>${esc(target.title)}</h2>
     <p>${files.length} inventoried context ${files.length === 1 ? "file" : "files"}${evidenceOnly ? ` · ${evidenceOnly} cited outside the selection` : ""}${contextFileIds.length > files.length ? ` · ${contextFileIds.length - files.length} unavailable` : ""}</p></div>
     <div class="lens-context-actions">${repositoryWide ? button("Use map selection", "lens-context", "focus", "button", "selection") : button("Repository-wide results", "lens-context", "maximize-2", "button", "repository")}</div></div>
-    <div class="lens-layout"><section class="panel lens-results"><header class="panel-head"><span>${icon("list-filter", 17)} ${esc(lens)} evidence</span><label class="lens-search">${icon("search", 14)}<input id="lens-search" value="${esc(options.filter ?? "")}" placeholder="Filter current context…"></label></header>${content}</section>
+    <div class="lens-layout"><section class="panel lens-results"><header class="panel-head"><span>${icon("list-filter", 17)} ${esc(lens)} evidence</span><label class="lens-search">${icon("search", 14)}<input id="lens-search" aria-label="Filter ${esc(lens)} evidence" value="${esc(options.filter ?? "")}" placeholder="Filter current context…"></label></header>${content}</section>
     <aside class="panel lens-requirements"><header class="panel-head"><span>${icon("notebook-tabs", 17)} Requirements and assessments</span></header><div class="lens-rule-body">${inherited}${rules.html || "<p>No matching requirement in this lens covers the current context.</p>"}${button("New rule", "new-rule", "plus", "button")}</div></aside></div>`;
 }

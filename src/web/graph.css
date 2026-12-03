@@ -1,0 +1,119 @@
+.graph-canvas-status {
+  position: absolute;
+  z-index: 6;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.graph-canvas-status > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid #dde0ea;
+  border-radius: 999px;
+  color: #626778;
+  background: #fffffff0;
+  box-shadow: 0 2px 8px #2527390d;
+  font: 550 11px Inter, sans-serif;
+  backdrop-filter: blur(8px);
+}
+
+.graph-canvas-status > .graph-focus-status {
+  color: #5b44b0;
+  border-color: #d8cff5;
+  background: #f3efffff;
+}
+
+.graph-viewport .arch-node,
+.graph-viewport .arch-edge {
+  transition: opacity 0.16s ease, filter 0.16s ease, box-shadow 0.16s ease;
+}
+
+.graph-viewport .arch-node.focus-muted {
+  opacity: 0.24;
+  filter: saturate(0.45);
+}
+
+.graph-viewport .arch-node.focus-muted:hover,
+.graph-viewport .arch-node.focus-muted:focus-within {
+  opacity: 0.72;
+}
+
+.graph-viewport .arch-node.focus-related {
+  opacity: 1;
+}
+
+.graph-viewport .arch-edge.focus-muted {
+  opacity: 0.09;
+}
+
+.graph-viewport .arch-edge.focus-related .edge-line {
+  stroke-width: 2.25;
+}
+
+.graph-viewport .arch-edge.focus-related text {
+  opacity: 1;
+  font-weight: 650;
+}
+
+.graph-viewport.dense .arch-edge text {
+  opacity: 0;
+}
+
+.graph-viewport.dense .arch-edge.edge-extracted .edge-line {
+  opacity: 0.56;
+}
+
+.graph-viewport.dense .arch-edge:hover text,
+.graph-viewport.dense .arch-edge.selected text,
+.graph-viewport.dense .arch-edge.focus-related text {
+  opacity: 1;
+}
+
+.graph-viewport.dense .arch-edge.edge-extracted:hover .edge-line,
+.graph-viewport.dense .arch-edge.edge-extracted.focus-related .edge-line {
+  opacity: 1;
+}
+
+.graph-viewport.dense .arch-edge.focus-muted text {
+  opacity: 0;
+}
+
+.graph-readable-hint[hidden] {
+  display: none;
+}
+
+.graph-viewport .arch-node.partial-membership::after {
+  content: none;
+}
+
+.graph-viewport .membership-note {
+  position: absolute;
+  right: 7px;
+  bottom: 4px;
+  max-width: calc(100% - 14px);
+  overflow: hidden;
+  color: #7b612c;
+  font: 550 11px Inter, sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 740px) {
+  .graph-canvas-status > span:nth-child(-n + 2) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-viewport .arch-node,
+  .graph-viewport .arch-edge {
+    transition: none;
+  }
+}

@@ -70,15 +70,18 @@ test('component cards count confirmed and unresolved findings individually, incl
   ]) {
     const subject = { ...snapshot, edges };
     const evaluation = evaluateRule(subject, rule);
-    const view = { snapshot: subject, rules: [{ name: 'boundary.yaml', rule, evaluation }] };
+    const view = { snapshot: subject, workspace: '/analysis/review', rules: [{ name: 'boundary.yaml', rule, evaluation }] };
     assert.equal(evaluation.status, status);
     assert.equal(evaluation.findings.length, confirmed + unresolved);
     const card = ruleCoverage(view, evaluation)[0];
     assert.equal(card.violations, confirmed);
     assert.equal(card.unresolved, unresolved);
     const html = renderRules(view, rule.id);
+    assert.match(html, /Rule directory<\/span><code>\/analysis\/review\/rules<\/code>/);
     assert.match(html, new RegExp(confirmed + ' confirmed violation'));
     assert.match(html, new RegExp(unresolved + ' unresolved finding'));
+    assert.match(html, new RegExp(`<span>Confirmed violations</span><strong>${confirmed}</strong>`));
+    assert.match(html, new RegExp(`<span>Unresolved evidence</span><strong>${unresolved}</strong>`));
   }
 });
 

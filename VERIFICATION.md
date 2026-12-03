@@ -1,5 +1,13 @@
 # Cthru verification
 
+## Browser readability review
+
+The review started on `08aa7a0` with the Shello workspace already open. Chrome at 1440 × 900 showed a 34-node overview with overlapping labels. On the Rules page, a long evaluation status left 71 pixels for the rule title. The revised overview opened with 14 nodes and primary labels measuring 12.6 CSS pixels at the initial map scale. Selecting a feature highlighted its 20 incident connections without moving the map. The rule title had 308 pixels and the complete evaluation status appeared below it.
+
+In Chrome, Ctrl+K opened repository search. Paging advanced from matches 1–35 to 36–70. All four Poteto lenses kept the selected feature. At a 390 × 844 mobile viewport, Map, Details and Connections shared the selected item. Returning to Map brought a selected connection endpoint into view. The investigation picker displayed file paths and line numbers and opened an individual record from the second page of a 116-member connection. The drawer, Escape, repository totals and workspace actions were exercised. The map, rules and four lenses fit a 320-pixel viewport without horizontal page overflow.
+
+On Node 24, `npm test` passed 155 tests with one Windows symlink test skipped. `npm run typecheck` and `npm run build` passed. The browser review used emulated phone dimensions in desktop Chrome.
+
 ## Investigation queue and evidence coverage
 
 The starting revision was `c854e78bdee47175047325c47f97cbdc5424fad4`. Use `cthru query investigations --selection <node-id> --limit 10` and `cthru viewer --selection <node-id> --view investigations` to inspect the same selection. After submitting an interpretation or importing evidence, reload the first page against the new state revision.

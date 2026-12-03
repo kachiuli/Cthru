@@ -30,6 +30,8 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 ## Explore the map
 
+Use **Search repository** (Ctrl+K or ⌘K) to find a feature, file or declaration. The map starts with up to 14 nodes at a readable zoom. Select a node to highlight its connections, use **Fit** for an overview, or choose **Browse hidden nodes** to open another area. On narrow screens, switch between **Map**, **Details** and **Connections** for the same selection. **Refresh** loads saved work. The menu beside it contains **Rescan source** and **Open repository**.
+
 Select a feature and open **Needs investigation** to see which dependencies, communication contracts and responsibilities still need evidence. Each item explains why it appeared and offers a source or map target and a focused request to copy to your coding agent. The queue updates from saved analysis and the current scan. To open it directly, use `node src/cli.js viewer --selection "<node-id>" --view investigations`.
 
 Start with the workspace applications and packages, then expand a directory, file, or declaration. The browser loads an overview first and requests details for the file or connection you inspect. Search can locate declarations outside the loaded area. Selecting a semantic feature takes you to its feature map. When several contracts share a connection, expand their individual records to inspect operations, evidence and freshness. Use **Neighbors** to focus on a node or connection, and **Inspect omissions** to reach areas beyond the display limit.

@@ -65,7 +65,7 @@ export function prepareInvestigationRequest(record, scope, snapshot) {
     ? ` --snapshot ${psQuoted(scope.snapshotRevision)} --state ${psQuoted(scope.stateRevision)}`
     : '';
   const commands = [
-    `cthru query investigations --selection ${psQuoted(scope.id)} --limit 20${pins}`,
+    `cthru query investigations --selection ${psQuoted(scope.id)} --limit 20${pins} --category ${psQuoted(record.category)}`,
     `cthru context ${psQuoted(record.selectionId || scope.id)}`,
     ...evidence.map((reference) => {
       const endLine = Math.min(reference.endLine, reference.startLine + 39);
@@ -76,6 +76,7 @@ export function prepareInvestigationRequest(record, scope, snapshot) {
   return `Use Cthru to investigate one bounded queue item in ${snapshot.root}.
 
 Queue item: ${record.title}
+Queue item ID: ${record.id}
 Category: ${words(record.category)}
 Reason: ${record.reason}
 Scope: ${scope.id}
@@ -99,19 +100,22 @@ function investigationCard(record, idx) {
   const target = idx.get(record.selectionKind, record.selectionId) ?? idx.getAny(record.selectionId);
   return `<article class="investigation-card" data-investigation-id="${esc(record.id)}">
     <div class="investigation-icon ${tone}">${icon(glyph, 18)}</div>
-    <div class="investigation-copy"><div class="investigation-title"><div>${badge(words(record.category), tone)}${record.priority ? `<small>${esc(words(record.priority))} priority</small>` : ''}</div><h3>${esc(record.title)}</h3></div>
-      <p>${esc(record.reason)}</p>${record.guidance ? `<p class="quiet">${esc(record.guidance)}</p>` : ''}
-      ${record.evidence?.length ? `<div class="investigation-evidence"><span>Starting evidence</span>${evidenceButtons(record, idx)}</div>` : ''}
-      <div class="investigation-actions">${target ? button('Inspect', 'investigation-locate', 'map-pin', 'button', target.id, target.kind) : ''}${button('Prepare agent request', 'investigation-agent', 'bot', 'button primary', record.id)}</div>
+    <div class="investigation-copy">
+      <div class="investigation-meta">${badge(words(record.category), tone)}${record.priority ? `<span class="investigation-priority">${icon('flag', 12)}${esc(words(record.priority))} priority</span>` : ''}</div>
+      <h3>${esc(record.title)}</h3>
+      <p class="investigation-reason">${esc(record.reason)}</p>
+      ${record.guidance ? `<div class="investigation-guidance"><span>Next step</span><p>${esc(record.guidance)}</p></div>` : ''}
+      ${record.evidence?.length ? `<div class="investigation-evidence"><span class="investigation-evidence-label">Starting evidence${record.evidence.length > 4 ? ` <small>4 of ${record.evidence.length}</small>` : ''}</span><div>${evidenceButtons(record, idx)}</div></div>` : ''}
+      <div class="investigation-actions">${target ? button('Open in map', 'investigation-locate', 'map-pin', 'button', target.id, target.kind) : ''}${button('Prepare agent request', 'investigation-agent', 'bot', 'button primary', record.id)}</div>
     </div>
   </article>`;
 }
 
 export function renderInvestigations(state, idx) {
   const title = state.scopeTitle || 'Current selection';
-  const top = `<section class="panel investigation-context"><div><span class="eyebrow">Investigation scope</span><h2>${esc(title)}</h2><p>Prioritized gaps derived from current structure, saved interpretations, rules, and evidence status.</p></div><div>${button('Return to map', 'return-map', 'network')}</div></section>`;
+  const top = `<section class="panel investigation-context"><div class="investigation-context-copy"><span class="eyebrow">Current scope</span><h2>${esc(title)}</h2></div><div>${button('Return to map', 'return-map', 'network')}</div></section>`;
   if (state.status === 'loading')
-    return `${top}<section class="panel investigation-empty"><p>Checking this area for unresolved evidence and missing explanations…</p></section>`;
+    return `${top}<section class="panel investigation-empty investigation-loading" aria-live="polite">${icon('loader-circle', 20)}<h3>Checking this scope</h3><p>Looking for unresolved evidence and missing explanations…</p></section>`;
   if (state.status === 'error')
     return `${top}<section class="panel investigation-empty"><h3>Queue unavailable</h3><p>${esc(state.error)}</p>${button('Retry', 'investigation-retry', 'refresh-cw')}</section>`;
   const result = state.response;
@@ -120,11 +124,14 @@ export function renderInvestigations(state, idx) {
   const from = result.returned ? result.offset + 1 : 0;
   const to = result.offset + result.returned;
   const remaining = Math.max(0, result.total - to);
-  const status = `${from}–${to} of ${result.total} shown · ${remaining} remaining`;
+  const status = result.total
+    ? `${from}–${to} of ${result.total} shown · ${remaining} remaining`
+    : 'No open items';
+  const activeCategory = categories.find(([id]) => id === (state.category ?? ''))?.[1] ?? 'All';
   const list = result.items.map((record) => investigationCard(record, idx)).join('');
-  return `${top}<section class="panel investigation-queue"><div class="panel-head"><div><span class="eyebrow">Needs investigation</span><h2>${result.total} ${result.total === 1 ? 'item' : 'items'}</h2></div><span class="quiet">${esc(status)}</span></div>
-    <nav class="investigation-filters" aria-label="Investigation categories">${categories.map(([id, label]) => `<button type="button" class="${(state.category ?? '') === id ? 'chosen' : ''}" aria-pressed="${(state.category ?? '') === id}" ${action('investigation-category', id)}>${esc(label)}</button>`).join('')}</nav>
-    ${list || '<div class="investigation-empty"><h3>No items meet the current queue criteria</h3><p>Review structural coverage and saved evidence directly when a broader investigation is needed.</p></div>'}
+  return `${top}<section class="panel investigation-queue" aria-labelledby="investigation-queue-title"><div class="panel-head"><div><h2 id="investigation-queue-title">${result.total} open ${result.total === 1 ? 'item' : 'items'}</h2></div><span class="quiet" role="status">${esc(status)}</span></div>
+    <div class="investigation-filter-bar"><span class="investigation-filter-label">Filter by category</span><div class="investigation-filters" role="group" aria-label="Investigation categories">${categories.map(([id, label]) => `<button type="button" class="${(state.category ?? '') === id ? 'chosen' : ''}" aria-pressed="${(state.category ?? '') === id}" ${action('investigation-category', id)}>${esc(label)}</button>`).join('')}</div></div>
+    ${list || `<div class="investigation-empty"><div class="investigation-empty-icon">${icon('list-checks', 20)}</div><h3>No matching items in this scope</h3><p>${state.category ? `The ${esc(activeCategory)} filter has no open items here. Choose another category or return to the complete queue.` : 'This scope has no queued gaps in the current workspace state.'}</p>${state.category ? button('Show all items', 'investigation-category', 'list-filter', 'button', '') : ''}</div>`}
     ${result.total ? `<div class="investigation-pagination"><span class="quiet">${esc(status)}</span><div><button type="button" class="button" ${action('investigation-page', String(Math.max(0, result.offset - result.limit)), 'previous')}${result.offset === 0 ? ' disabled' : ''}>${icon('chevron-left')}Previous</button><button type="button" class="button" ${action('investigation-page', String(result.nextOffset ?? result.offset), 'next')}${result.nextOffset === null ? ' disabled' : ''}>Next${icon('chevron-right')}</button></div></div>` : ''}
   </section>`;
 }

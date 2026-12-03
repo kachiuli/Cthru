@@ -1,4 +1,6 @@
 import './style.css';
+import './graph.css';
+import './investigations.css';
 import './lenses.css';
 import './inspector.css';
 import './rule-view.css';
@@ -44,6 +46,7 @@ const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
 const investigationPage = 'Needs investigation';
+const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
 let lensPages = {};
@@ -59,17 +62,21 @@ let connectionLimit = 8,
 let graphMode = 'structural',
   includeExternal = false,
   neighborhoodId = '',
-  graphNodeLimit = 34,
+  graphNodeLimit = defaultGraphNodes,
   graphTransform = null,
   graphController = null,
   currentGraph = null,
   lensRepositoryWide = false;
+let workbenchPane = 'map';
+let revealOnDraw = false;
+let totalsExpanded = false;
 let pendingMapFragment = '';
 let investigationScope = null;
 let investigationState = { status: 'idle', response: null, error: '', offset: 0, category: '' };
 let investigationReturn = null;
 let detailSnapshotRevision = '';
 const detailCache = new Map();
+const narrowNavigation = window.matchMedia('(max-width: 740px)');
 const resize = new ResizeObserver((entries) => {
   const width = Math.floor(entries[0].contentRect.width);
   if (width && width !== observedWidth) {
@@ -116,16 +123,18 @@ async function accept(next, reset = false, fragment = '') {
   const previousRepositoryId = view?.repositoryId;
   const previousStateRevision = view?.stateRevision;
   view = next;
-  if (
+  const snapshotChanged =
     previousSnapshotRevision !== view.snapshot?.revision ||
-    previousRepositoryId !== view.repositoryId
-  ) {
+    previousRepositoryId !== view.repositoryId;
+  const stateChanged = !snapshotChanged && previousStateRevision !== view.stateRevision;
+  if (snapshotChanged) {
+    workbenchPane = 'map';
     detailCache.clear();
     detailSnapshotRevision = view.snapshot?.revision ?? '';
     investigationScope = null;
     investigationState = { status: 'idle', response: null, error: '', offset: 0, category: '' };
     investigationReturn = null;
-  } else if (previousStateRevision !== view.stateRevision) {
+  } else if (stateChanged) {
     investigationState = { status: 'idle', response: null, error: '', offset: 0, category: investigationState.category ?? '' };
     if (investigationScope) {
       investigationScope = {
@@ -173,7 +182,7 @@ async function accept(next, reset = false, fragment = '') {
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
     includeExternal = false;
     neighborhoodId = '';
-    graphNodeLimit = 34;
+    graphNodeLimit = defaultGraphNodes;
     graphTransform = null;
     lensRepositoryWide = false;
   }
@@ -196,7 +205,7 @@ async function accept(next, reset = false, fragment = '') {
       projectedSelectionId = '';
     }
     investigationScope ??= captureInvestigationScope();
-    if (investigationScope) await loadInvestigations(0);
+    if (investigationScope) await loadInvestigations(stateChanged ? 0 : investigationState.offset ?? 0);
     else {
       page = mapPage;
       render();
@@ -234,8 +243,9 @@ function restoreMapLink(fragment) {
   focus = linkedFocus && ['repository', 'package', 'component', 'directory', 'group', 'file', 'symbol'].includes(linkedFocus.kind)
     ? linkedFocus : source ?? item ?? idx.root;
   selected = item ?? focus;
+  revealOnDraw = true;
   includeExternal = fields.get('external') === '1' || item?.record?.resolution === 'external';
-  graphNodeLimit = Math.max(34, Math.min(200, Number(fields.get('limit')) || 34));
+  graphNodeLimit = Math.max(defaultGraphNodes, Math.min(200, Number(fields.get('limit')) || defaultGraphNodes));
   neighborhoodId = fields.get('neighborhood') || (!fields.has('focus') && source ? id : '');
   activeRule = view.rules.find(entry => entry.rule.id === fields.get('rule'))?.rule.id ?? '';
   graphTransform = null;
@@ -252,7 +262,7 @@ function syncMapLink() {
     mode: graphMode,
     external: includeExternal && '1',
     neighborhood: neighborhoodId,
-    limit: graphNodeLimit > 34 && graphNodeLimit,
+    limit: graphNodeLimit > defaultGraphNodes && graphNodeLimit,
     rule: activeRule,
     view: page === investigationPage ? 'investigations' : false,
   });
@@ -261,6 +271,7 @@ function syncMapLink() {
 
 function showDialog(title, body, wide = false) {
   dialog.className = wide ? 'wide' : '';
+  dialog.setAttribute('aria-label', title);
   dialog.innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button class="icon-button" aria-label="Close dialog" ${action('close')}>${icon('x', 18)}</button></div>${body}`;
   if (!dialog.open) dialog.showModal();
 }
@@ -323,26 +334,41 @@ async function ensureItemDetails(item) {
 
 function showSearch() {
   showDialog(
-    'Search snapshot',
-    `<div class="dialog-pad"><label class="searchbox">${icon('search')}<input id="search-query" autofocus placeholder="Find a component, file, or declaration…"></label><div id="search-results"></div></div>`
+    'Search repository',
+    `<div class="dialog-pad"><label class="searchbox">${icon('search')}<input id="search-query" aria-label="Find a feature, file, or declaration" autofocus placeholder="Feature, file, or declaration…"></label><p class="search-count" id="search-count" role="status"></p><div id="search-results"></div></div>`
   );
   const input = document.querySelector('#search-query');
+  let start = 0;
+  const pageSize = 35;
+  const areas = [
+    ...(view.agentAnalysis?.groups ?? []).filter(group => group.parentId === 'repository').map(group => idx.get('group', group.id)),
+    ...idx.physicalChildren(idx.root),
+  ].filter(Boolean);
   const update = () => {
     const term = input.value.trim().toLowerCase();
-    const hits = [...idx.items.values()].filter(x => x.kind !== 'edge' && x.kind !== 'repository'
-      && [x.id, x.title, x.record.path, x.file?.path, x.role?.title].some(value => value?.toLowerCase().includes(term)));
+    const hits = term ? [...idx.items.values()].filter(x => x.kind !== 'edge' && x.kind !== 'repository'
+      && [x.id, x.title, x.record.path, x.file?.path, x.role?.title].some(value => value?.toLowerCase().includes(term))) : areas;
     const exact = x => [x.id, x.record.path, x.title].some(value => value?.toLowerCase() === term);
     if (term) hits.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+    const end = Math.min(hits.length, start + pageSize);
+    document.querySelector('#search-count').textContent = hits.length ? `${term ? 'Matches' : 'Top-level areas'} · ${start + 1}–${end} of ${hits.length.toLocaleString()}` : 'No matches. Try a name, file path, or node ID.';
     document.querySelector('#search-results').innerHTML =
       hits
-        .slice(0, 35)
+        .slice(start, end)
         .map(
           (x) =>
             `<button class="record" ${action('locate', x.id, x.kind)}>${icon(x.icon)}<span><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.record.path || x.file?.path || x.id)}</small></span></button>`
         )
-        .join('') || '<p>No matches.</p>';
+        .join('') + (hits.length > pageSize ? `<div class="search-paging"><button class="button" type="button" data-shift="-1" ${start ? '' : 'disabled'}>Previous</button><button class="button" type="button" data-shift="1" ${end < hits.length ? '' : 'disabled'}>Next</button></div>` : '');
   };
-  input.addEventListener('input', update);
+  document.querySelector('#search-results').addEventListener('click', event => {
+    const shift = event.target.closest('[data-shift]')?.dataset.shift;
+    if (!shift) return;
+    start += Number(shift) * pageSize;
+    update();
+    document.querySelector('#search-results .record')?.focus();
+  });
+  input.addEventListener('input', () => { start = 0; update(); });
   update();
   input.focus();
 }
@@ -381,7 +407,7 @@ function restoreInvestigationMapContext(scope) {
   graphMode = scope.mapMode ?? graphMode;
   includeExternal = scope.mapExternal ?? includeExternal;
   neighborhoodId = scope.mapNeighborhoodId ?? '';
-  graphNodeLimit = scope.mapNodeLimit ?? 34;
+  graphNodeLimit = scope.mapNodeLimit ?? defaultGraphNodes;
   focus = idx.get(scope.mapFocusKind, scope.mapFocusId) ?? idx.getAny(scope.mapFocusId) ?? idx.root;
   currentGraph = projectCurrentGraph();
   selected = idx.get(scope.mapSelectionKind, scope.mapSelectionId) ??
@@ -410,17 +436,34 @@ function captureInvestigationScope() {
 function showInvestigationScopeChoice() {
   const choices = investigationChoices(selected, idx, currentGraph);
   const source = idx.getAny(selected?.record?.source);
-  const records = choices.slice(0, 20).map((choice) =>
-    `<button type="button" class="record" ${action('investigation-scope', choice.id, choice.kind)}>${icon(choice.icon || 'arrow-right-left', 16)}<span><strong>${esc(choice.title)}</strong><small>${esc(choice.subtitle || choice.kind)} · one underlying record</small></span></button>`
-  ).join('');
   const sourceChoice = source
     ? `<button type="button" class="record" ${action('investigation-scope', source.id, source.kind)}>${icon(source.icon, 16)}<span><strong>${esc(source.title)}</strong><small>Source area · includes all visible connection members in context</small></span></button>`
     : '';
   showDialog(
     'Choose investigation scope',
-    `<div class="dialog-pad"><p>This canvas connection bundles ${choices.length} underlying records. Choose one record, or investigate the source area that contains the bundle.</p>${sourceChoice}${records}${choices.length > 20 ? `<p class="quiet">${choices.length - 20} additional members remain available through the source-area queue and connection inspector.</p>` : ''}</div>`,
+    `<div class="dialog-pad"><p>This connection groups ${choices.length} records. Choose a source location or investigate the whole source area.</p>${sourceChoice}<div id="scope-choices"></div></div>`,
     true
   );
+  const list = dialog.querySelector('#scope-choices');
+  const size = 20;
+  const showChoices = start => {
+    const end = Math.min(start + size, choices.length);
+    list.innerHTML = `<p class="search-count" role="status">Records ${start + 1}–${end} of ${choices.length}</p>` + choices.slice(start, end).map(choice => {
+      const citation = choice.record.evidence?.[0];
+      const file = choice.file ?? idx.files.get(citation?.fileId);
+      const line = choice.record.line ?? choice.record.startLine ?? citation?.startLine;
+      const location = file?.path ? `${file.path}${line ? `:${line}` : ''}` : '';
+      return `<button type="button" class="record" ${action('investigation-scope', choice.id, choice.kind)}>${icon(choice.icon || 'arrow-right-left', 16)}<span><strong>${esc(choice.title)}</strong><small>${esc([choice.subtitle || choice.kind, location].filter(Boolean).join(' · '))}</small></span></button>`;
+    }).join('') + (choices.length > size ? `<div class="search-paging"><button class="button" type="button" data-start="${start - size}" ${start ? '' : 'disabled'}>Previous</button><button class="button" type="button" data-start="${end}" ${end < choices.length ? '' : 'disabled'}>Next</button></div>` : '');
+  };
+  list.addEventListener('click', event => {
+    const button = event.target.closest('[data-start]');
+    if (button) {
+      showChoices(Number(button.dataset.start));
+      list.querySelector('.record')?.focus();
+    }
+  });
+  showChoices(0);
 }
 
 async function openInvestigationQueue() {
@@ -496,7 +539,7 @@ function showOmittedNodes() {
   const omitted = currentGraph?.omittedNodes ?? [];
   showDialog(
     'Areas omitted by the display limit',
-    `<div class="dialog-pad"><p>The map keeps a bounded number of nodes visible. Filter every omitted area by its full path or stable ID, then open it directly.</p><label class="searchbox">${icon('search')}<input id="omitted-filter" autofocus placeholder="Filter omitted paths and IDs…"></label><div id="omitted-results"></div><div id="omitted-pagination" class="dialog-actions"></div><div class="dialog-actions">${button('Search full snapshot', 'search', 'search')}${omitted.length ? button(`Reveal next ${Math.min(50, omitted.length)}`, 'show-omitted', 'eye', 'button primary') : ''}</div></div>`,
+    `<div class="dialog-pad"><p>The map keeps a bounded number of nodes visible. Filter every omitted area by its full path or stable ID, then open it directly.</p><label class="searchbox">${icon('search')}<input id="omitted-filter" autofocus placeholder="Filter omitted paths and IDs…"></label><div id="omitted-results"></div><div id="omitted-pagination" class="dialog-actions"></div><div class="dialog-actions">${button('Search full snapshot', 'search', 'search')}${omitted.length && graphNodeLimit < 200 ? button(`Reveal next ${Math.min(200 - graphNodeLimit, defaultGraphNodes, omitted.length)}`, 'show-omitted', 'eye', 'button primary') : ''}</div></div>`,
     true
   );
   const input = document.querySelector('#omitted-filter');
@@ -583,9 +626,11 @@ function locate(item, drill) {
       : parents.at(-2) || idx.root;
   selected = item;
   page = mapPage;
+  workbenchPane = 'map';
+  revealOnDraw = true;
   connectionLimit = 8;
   neighborhoodId = '';
-  graphNodeLimit = 34;
+  graphNodeLimit = defaultGraphNodes;
   graphTransform = null;
   render();
   const map = document.querySelector('#map-window');
@@ -599,9 +644,28 @@ async function act(el) {
     if (dialog.open) dialog.close();
     return;
   }
-  if (a === 'open') return openPath();
   if (a === 'mobile') {
-    app.classList.toggle('nav-open');
+    setNavigation(!app.classList.contains('nav-open'));
+    return;
+  }
+  if (app.classList.contains('nav-open')) setNavigation(false);
+  if (a === 'open') return openPath();
+  if (a === 'workbench-pane') {
+    workbenchPane = id;
+    const workbench = document.querySelector('.workbench');
+    workbench.dataset.pane = id;
+    for (const control of workbench.querySelectorAll('[data-action="workbench-pane"]')) {
+      control.setAttribute('aria-pressed', String(control.dataset.id === id));
+    }
+    if (id === 'map') {
+      revealOnDraw = true;
+      drawGraph();
+    }
+    return;
+  }
+  if (a === 'toggle-totals') {
+    totalsExpanded = !totalsExpanded;
+    el.setAttribute('aria-expanded', String(totalsExpanded));
     return;
   }
   if (a === 'agent' || a === 'agent-request') return showAgentRequest(item);
@@ -619,12 +683,13 @@ async function act(el) {
       if (!(cats.includes(page) && cats.includes(id))) filter = '';
       page = id;
       offset = 0;
-      app.classList.remove('nav-open');
       if (id === investigationPage) {
         await openInvestigationQueue();
       } else {
         render();
       }
+      document.querySelector('main h1')?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
       break;
     case 'copy-agent': {
       const text = document.querySelector('#agent-request-text')?.value;
@@ -696,8 +761,16 @@ async function act(el) {
         pendingMapFragment = '';
         if (prefersSemanticMode(item, idx)) graphMode = 'semantic';
         selected = item;
+        revealOnDraw = Boolean(el.closest('.connections'));
+        const fromList = revealOnDraw && window.matchMedia('(max-width: 1000px)').matches;
+        if (fromList) workbenchPane = 'details';
         connectionLimit = 8;
         render();
+        if (fromList) {
+          const details = document.querySelector('[data-action="workbench-pane"][data-id="details"]');
+          details.focus({ preventScroll: true });
+          details.scrollIntoView({ block: 'nearest' });
+        }
       }
       break;
     case 'locate':
@@ -709,7 +782,7 @@ async function act(el) {
       break;
     case 'graph-mode':
       graphMode = id;
-      graphNodeLimit = 34;
+      graphNodeLimit = defaultGraphNodes;
       graphTransform = null;
       render();
       break;
@@ -733,12 +806,12 @@ async function act(el) {
       break;
     case 'toggle-external':
       includeExternal = !includeExternal;
-      graphNodeLimit = 34;
+      graphNodeLimit = defaultGraphNodes;
       graphTransform = null;
       render();
       break;
     case 'show-omitted':
-      graphNodeLimit = Math.min(200, graphNodeLimit + 50);
+      graphNodeLimit = Math.min(200, graphNodeLimit + defaultGraphNodes);
       if (dialog.open) dialog.close();
       graphTransform = null;
       render();
@@ -813,7 +886,7 @@ async function act(el) {
       break;
     case 'clear-scope':
       activeRule = '';
-      graphNodeLimit = 34;
+      graphNodeLimit = defaultGraphNodes;
       render();
       break;
     case 'edit-rule':
@@ -864,11 +937,64 @@ async function act(el) {
     }
   }
 }
+function setNavigation(open) {
+  const sidebar = document.querySelector('#workspace-nav');
+  const toggle = document.querySelector('.mobile-menu');
+  if (!sidebar || !toggle) return;
+  open = narrowNavigation.matches && open;
+  app.classList.toggle('nav-open', open);
+  document.querySelector('.main-shell').inert = open;
+  toggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    sidebar.setAttribute('role', 'dialog');
+    sidebar.setAttribute('aria-modal', 'true');
+    sidebar.querySelector('.nav-close').focus();
+  } else {
+    sidebar.removeAttribute('role');
+    sidebar.removeAttribute('aria-modal');
+    if (narrowNavigation.matches) toggle.focus();
+  }
+}
+narrowNavigation.addEventListener('change', () => setNavigation(false));
+document.addEventListener('keydown', event => {
+  if (dialog.open) return;
+  if (app.classList.contains('nav-open')) {
+    if (event.key === 'Escape') setNavigation(false);
+    if (event.key === 'Tab') {
+      const buttons = [...document.querySelectorAll('#workspace-nav button:not(:disabled)')];
+      const first = buttons[0], last = buttons.at(-1);
+      if ((event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
+    return;
+  }
+  if (view?.snapshot && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    showSearch();
+  } else if (event.key === 'Escape') {
+    const menu = document.querySelector('.workspace-menu[open]');
+    if (menu) {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+  }
+});
 document.addEventListener('click', (event) => {
   const el = event.target.closest('[data-action]');
+  const menu = document.querySelector('.workspace-menu[open]');
+  if (menu && (el || !menu.contains(event.target))) menu.open = false;
   if (!el) return;
   event.preventDefault();
-  act(el).catch((error) => notice(error.message));
+  const keyboard = event.detail === 0 && document.activeElement === el;
+  act(el).then(() => {
+    if (keyboard && !el.isConnected && !dialog.open && document.activeElement === document.body) {
+      const selector = ['action', 'id', 'kind'].map(key => `[data-${key}="${CSS.escape(el.dataset[key] ?? '')}"]`).join('');
+      const replacement = [...app.querySelectorAll(selector)].find(button => button.offsetWidth);
+      replacement?.focus({ preventScroll: true });
+    }
+  }).catch((error) => notice(error.message));
 });
 document.addEventListener('dblclick', (event) => {
   const el = event.target.closest('.arch-node');
@@ -938,8 +1064,8 @@ request('browser-state')
     app.innerHTML = '<p class="startup">' + esc(error.message) + '</p>';
   });
 
-function nav(label, glyph, id, count) {
-  return `<button class="nav-item ${page === label ? 'active' : ''}" ${action('page', label)}>
+function nav(label, glyph, count) {
+  return `<button class="nav-item ${page === label ? 'active' : ''}" ${page === label ? 'aria-current="page"' : ''} ${action('page', label)}>
     ${icon(glyph, 17)}<span>${esc(label)}</span>${count != null ? `<small>${count}</small>` : ''}</button>`;
 }
 
@@ -954,27 +1080,42 @@ function staleExplanations() {
   return `<details class="warning-details"><summary>${stale.length} cached explanation(s) need refresh</summary>${links.join('')}</details>`;
 }
 
+function workspaceNotices(s) {
+  const rejected = view.validationErrors ?? [];
+  const warnings = s?.warnings ?? [];
+  const stale = staleExplanations();
+  if (!rejected.length && !warnings.length && !stale) return '';
+  const labels = [
+    warnings.length ? `${warnings.length} scanner notice${warnings.length === 1 ? '' : 's'}` : '',
+    rejected.length ? `${rejected.length} rejected update${rejected.length === 1 ? '' : 's'}` : '',
+    stale ? 'Cached explanations need refresh' : '',
+  ].filter(Boolean);
+  return `<details class="workspace-notices"><summary>${icon('info', 15)}<span>${esc(labels.join(' · '))}</span>${icon('chevron-down', 15)}</summary><div>
+    ${warnings.map(x => `<p><strong>Scanner</strong> ${esc(x.path || '')} ${esc(x.message ?? x)}</p>`).join('')}
+    ${rejected.slice(-3).map(e => `<p><strong>Rejected update</strong> ${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}
+    ${stale}</div></details>`;
+}
+
 function render() {
   resize.disconnect();
   const s = view.snapshot;
   const navOpen = app.classList.contains('nav-open');
   app.className = navOpen ? 'shell nav-open' : 'shell';
   const stamp = s ? revision(s.revision) : '';
-  app.innerHTML = `<aside class="sidebar">
-    <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong></div>
+  app.innerHTML = `<aside class="sidebar" id="workspace-nav" aria-label="Workspace navigation" ${navOpen ? 'role="dialog" aria-modal="true"' : ''}>
+    <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong><button class="icon-button nav-close" aria-label="Close navigation" ${action('mobile')}>${icon('x', 20)}</button></div>
     <div class="side-inner"><div class="nav-label">Repository</div>
     <button class="repo-switch" ${action('open')}><span class="repo-icon">${icon('folder-git-2', 18)}</span><strong>${esc(s?.name || 'Open repository')}</strong>${icon('chevrons-up-down', 14)}</button>
-    <div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(investigationPage, 'list-todo', null, investigationState.response?.total)}${nav('Rules', 'notebook-tabs', null, view.rules?.length || 0)}
-    <div class="nav-label views-label">Poteto views</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</div>
-    <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 17)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
-    <div class="main-shell"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" aria-label="Toggle navigation" ${action('mobile')}>${icon('menu')}</button>${icon('panels-top-left', 16)}<span>Workspace</span><b>/</b><strong>${esc(s?.name || 'Repositories')}</strong></div><span class="local-status"><i></i> Local workspace</span></header>
-    <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s && page === mapPage ? button('Needs investigation', 'page', 'list-todo', 'button', investigationPage) : ''}${s ? button('Refresh', 'refresh', 'refresh-cw') + button('Rescan source', 'rescan', 'scan-line') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
+    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
+    <div class="nav-label views-label">Poteto lenses</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</nav></div>
+    <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 18)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
+    <button class="nav-scrim" tabindex="-1" aria-label="Dismiss navigation" ${action('mobile')}></button>
+    <div class="main-shell" ${navOpen ? 'inert' : ''}><header class="topbar"><div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>Local workspace</span>${icon('chevron-right', 13)}<strong>${esc(s?.name || 'Repositories')}</strong></div>${s ? `<button type="button" class="workspace-search" aria-label="Search repository" aria-keyshortcuts="Control+k Meta+k" ${action('search')}>${icon('search', 16)}<span>Search repository</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>` : ''}</header>
+    <main><div class="page-head"><div><h1 tabindex="-1">${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Refresh', 'refresh', 'refresh-cw') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Rescan source', 'rescan', 'scan-line')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
-    ${view.validationErrors?.length ? `<details class="warning-details"><summary>Recent rejected agent updates (${view.validationErrors.length})</summary>${view.validationErrors.slice(-3).map((e) => `<p>${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}</details>` : ''}
-    ${staleExplanations()}
-    ${s?.warnings?.length ? `<details class="warning-details"><summary>${s.warnings.length} scanner notice(s)</summary>${s.warnings.map((x) => `<p>${esc(x.path || '')} ${esc(x.message ?? x)}</p>`).join('')}</details>` : ''}
+    ${workspaceNotices(s)}
     ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
@@ -1033,10 +1174,11 @@ function projectCurrentGraph() {
 }
 
 function mapContent(s) {
-  const crumbs = architectureAncestry(focus)
+  const architecturePath = architectureAncestry(focus);
+  const crumbs = architecturePath
     .map(
       (item, position) =>
-        `${position ? icon('chevron-right', 12) : ''}<button ${action('drill-graph', item.id, item.kind)}>${esc(item.title)}</button>`
+        `${position ? icon('chevron-right', 12) : ''}<button title="${esc(item.title)}" ${position === architecturePath.length - 1 ? 'aria-current="location"' : ''} ${action('drill-graph', item.id, item.kind)}>${esc(item.title)}</button>`
     )
     .join('');
   const scope = view.rules.find((entry) => entry.rule.id === activeRule);
@@ -1061,7 +1203,7 @@ function mapContent(s) {
       (!['repository', 'edge', 'relationship', 'connection'].includes(selected?.kind) &&
         selectedOwners.length === 1)
   );
-  const neighborhoodControl = `<button type="button" class="subtle-button ${neighborhoodId ? 'chosen' : ''}" ${action('focus-neighborhood')}${neighborhoodAvailable ? '' : ' disabled title="Select a visible node or connection first"'}>${icon('focus')}${neighborhoodId ? 'Show all' : 'Neighbors'}</button>`;
+  const neighborhoodControl = `<button type="button" class="subtle-button ${neighborhoodId ? 'chosen' : ''}" aria-pressed="${Boolean(neighborhoodId)}" ${action('focus-neighborhood')}${neighborhoodAvailable ? ' title="Show dependencies and dependants of the selection"' : ' disabled title="Select a visible node or connection first"'}>${icon('focus')}${neighborhoodId ? 'Show all' : 'Neighbors'}</button>`;
   const summary = [
     currentGraph.omittedScopeFileIds.length
       ? `${currentGraph.omittedScopeFileIds.length} scoped files omitted by the ${graphNodeLimit}-node display limit`
@@ -1079,13 +1221,16 @@ function mapContent(s) {
   ]
     .filter(Boolean)
     .join(' · ');
-  return `<div class="metrics">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Directed relationships', (s.importReferenceCount ?? s.edges.length) + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
+  return `<button type="button" class="metrics-toggle" aria-controls="repo-totals" aria-expanded="${totalsExpanded}" ${action('toggle-totals')}>${icon('chart-no-axes-column', 16)}<strong>Repository totals</strong><span>${s.files.length.toLocaleString()} files</span>${icon('chevron-down', 14)}</button>
+    <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Directed relationships', (s.importReferenceCount ?? s.edges.length) + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
-    <div class="workbench"><div class="map-column"><section class="panel map-panel"><header class="panel-head"><span>${icon('workflow', 17)} Directed architecture</span><div class="switcher"><button ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structural</button><button ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Semantic</button></div></header>
-    <div class="map-toolbar"><div class="crumbs">${icon('layers', 14)}${crumbs}</div><div class="graph-tools">${button(includeExternal ? 'Hide external' : 'External', 'toggle-external', 'package-open', includeExternal ? 'subtle-button chosen' : 'subtle-button')}${neighborhoodControl}${button('', 'graph-fit', 'scan', 'icon-button')}${button('', 'search', 'search', 'icon-button')}</div></div>
+    <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
+    <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
+    <div class="map-toolbar"><span class="map-hint">Select a node or connection</span><div class="graph-tools"><button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
     <div id="map-window" aria-label="Directed architecture graph"></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}</div></div></section>
-    ${summary ? `<div class="graph-summary"><span>${icon('info', 14)} ${esc(summary)}</span>${currentGraph.hiddenNodes ? button('Inspect omissions', 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Reveal ${Math.min(50, currentGraph.hiddenNodes)} more`, 'show-omitted', 'eye', 'subtle-button') : ''}</div>` : ''}${connections(s)}</div>${inspector(view, selected, idx)}</div>`;
+    <div class="map-context-actions">${currentGraph.hiddenNodes ? button(`Browse hidden nodes (${currentGraph.hiddenNodes})`, 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Show ${Math.min(200 - graphNodeLimit, defaultGraphNodes, currentGraph.hiddenNodes)} more`, 'show-omitted', 'plus', 'subtle-button') : ''}</div>
+    ${summary ? `<details class="map-coverage"><summary>Map coverage and limits</summary><p>${esc(summary)}</p></details>` : ''}</div>${connections()}</div>${inspector(view, selected, idx)}</div>`;
 }
 
 function connections() {
@@ -1109,7 +1254,7 @@ function connections() {
 
 function drawGraph() {
   const host = document.querySelector('#map-window');
-  if (!host || !currentGraph) return;
+  if (!host?.clientWidth || !currentGraph) return;
   graphController = mountArchitectureGraph(host, currentGraph, {
     selectedId: graphSelectionId(currentGraph, selected, idx),
     transform: graphTransform,
@@ -1117,4 +1262,8 @@ function drawGraph() {
       graphTransform = next;
     },
   });
+  if (revealOnDraw) {
+    graphController.revealSelection();
+    revealOnDraw = false;
+  }
 }

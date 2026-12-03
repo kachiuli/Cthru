@@ -1,33 +1,43 @@
 .agent-role,
 .agent-contract,
 .agent-empty {
-  margin: 15px 0 18px;
-  padding: 13px;
+  margin: 17px 0 20px;
+  padding: 16px;
   border: 1px solid #dcd7f1;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #f6f3ff, #fff);
+  border-radius: 12px;
+  background: linear-gradient(145deg, #f7f5ff 0%, #fff 72%);
+  box-shadow: 0 4px 16px #4b3a8b0a;
 }
 .agent-role.stale,
 .agent-contract.stale,
 .agent-assessment.stale {
   border-color: #e6cb91;
   background: #fffaf0;
+  box-shadow: inset 3px 0 #d49b32;
 }
 .agent-role .fact-label {
   margin: 0;
 }
 .agent-role h3,
 .agent-contract h3 {
-  margin: 10px 0 5px;
-  font-size: 16px;
+  margin: 12px 0 6px;
+  font-size: 17px;
+  line-height: 1.35;
+  letter-spacing: -0.025em;
 }
 .agent-role .detail-section,
 .agent-contract .detail-section {
   border-color: #e5e1f1;
 }
 .role-responsibility {
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.65;
   color: #44465a;
+}
+.agent-empty {
+  border-style: dashed;
+  background: #faf9fe;
+  box-shadow: none;
 }
 .agent-empty > span {
   display: flex;
@@ -38,18 +48,31 @@
   font-weight: 650;
 }
 .agent-empty p {
-  margin: 7px 0;
+  margin: 8px 0 12px;
 }
 .contract-route {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 0;
+  padding: 10px 12px;
+  margin: 10px 0 4px;
+  border: 1px solid #e5e2f0;
+  border-radius: 8px;
+  background: #fbfafe;
 }
 .evidence-links {
   display: grid;
-  gap: 2px;
+  gap: 6px;
+}
+.evidence-links .source-link {
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: #f7f6fb;
+}
+.evidence-links .source-link:hover {
+  background: #efecfa;
 }
 .relationship-link {
   display: grid;
@@ -57,20 +80,25 @@
   align-items: center;
   gap: 7px;
   width: 100%;
-  padding: 7px 0;
+  padding: 9px 6px;
   text-align: left;
   border-top: 1px solid #ececf2;
+}
+.relationship-link:hover,
+.relationship-link:focus-visible {
+  background: #f7f5fc;
 }
 .relationship-link:first-child {
   border-top: 0;
 }
 .relationship-link span:nth-child(2) {
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 .agent-assessment {
   margin-top: 8px;
-  padding: 8px 9px;
+  padding: 11px 12px;
   border: 1px solid #ddd8f1;
   border-radius: 7px;
   background: #faf9fe;
@@ -78,7 +106,7 @@
 .agent-assessment > strong {
   display: block;
   margin: 7px 0 3px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .agent-assessment p {
   margin: 3px 0;
@@ -94,4 +122,25 @@
   cursor: pointer;
   line-height: 1.8;
   overflow-wrap: anywhere;
+  padding: 3px 2px;
+  border-radius: 5px;
+}
+.contract-member summary:hover {
+  background: #f4f2fa;
+}
+.inspector-body > .fact-label {
+  margin-top: 23px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #e7e8f0;
+}
+.inspector-body > .detail-section > h4 {
+  color: #515569;
+  font-size: 11px;
+}
+@media (max-width: 740px) {
+  .agent-role,
+  .agent-contract,
+  .agent-empty {
+    padding: 14px;
+  }
 }

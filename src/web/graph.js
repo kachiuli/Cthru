@@ -714,23 +714,28 @@ export function layoutDirectedGraph(model) {
     list.push(node);
     layers.set(layer, list);
   }
-  const cardWidth = 180;
+  const cardWidth = 196;
   const cardHeight = 86;
   const colGap = 80;
   const laneGap = 26;
   const rowGap = 30;
   const margin = 38;
   const maxRowsPerLane = 8;
+  const targetLayerAspect = 1.85;
   const orderedLayers = [...layers].sort((a, b) => a[0] - b[0]);
   const metrics = new Map();
   let maxRows = 1;
   for (const [layer, list] of orderedLayers) {
     list.sort((a, b) => a.title.localeCompare(b.title));
-    const laneCount = Math.max(1, Math.ceil(list.length / maxRowsPerLane));
-    const rows = Math.max(1, Math.min(maxRowsPerLane, list.length));
+    const rows = Math.max(
+      1,
+      Math.min(maxRowsPerLane, Math.ceil(Math.sqrt(list.length / targetLayerAspect)))
+    );
+    const laneCount = Math.max(1, Math.ceil(list.length / rows));
     maxRows = Math.max(maxRows, rows);
     metrics.set(layer, {
       laneCount,
+      rows,
       width: laneCount * cardWidth + (laneCount - 1) * laneGap,
     });
   }
@@ -739,9 +744,9 @@ export function layoutDirectedGraph(model) {
   for (const [layer, list] of orderedLayers) {
     const metric = metrics.get(layer);
     list.forEach((node, i) => {
-      const lane = Math.floor(i / maxRowsPerLane);
-      const row = i % maxRowsPerLane;
-      const laneLength = Math.min(maxRowsPerLane, list.length - lane * maxRowsPerLane);
+      const lane = Math.floor(i / metric.rows);
+      const row = i % metric.rows;
+      const laneLength = Math.min(metric.rows, list.length - lane * metric.rows);
       const offset = ((maxRows - laneLength) * (cardHeight + rowGap)) / 2;
       positions.set(node.id, {
         x: cursorX + lane * (cardWidth + laneGap),
@@ -783,6 +788,33 @@ export function fitGraphTransform(layout, viewport, { padding = 32, maxScale = 1
     y: (height - bounds.height * scale) / 2 - bounds.minY * scale,
     scale,
     fitted: true,
+  };
+}
+
+export function initialGraphTransform(
+  layout,
+  viewport,
+  { padding = 32, maxScale = 1.15, readableScale = 0.9 } = {}
+) {
+  const fitted = fitGraphTransform(layout, viewport, { padding, maxScale });
+  if (fitted.scale >= readableScale) return { ...fitted, clipped: false };
+  const width = Math.max(1, Number(viewport?.width) || 1);
+  const height = Math.max(1, Number(viewport?.height) || 1);
+  const bounds = layout.bounds ?? {
+    minX: 0,
+    minY: 0,
+    width: layout.width,
+    height: layout.height,
+  };
+  const inset = padding / 2;
+  const renderedHeight = bounds.height * readableScale;
+  return {
+    x: inset - bounds.minX * readableScale,
+    y: (renderedHeight <= height - padding ? (height - renderedHeight) / 2 : inset) -
+      bounds.minY * readableScale,
+    scale: readableScale,
+    fitted: false,
+    clipped: true,
   };
 }
 
@@ -846,6 +878,42 @@ function edgeAccessibleLabel(edge, model, displayLabel) {
   return details.join('. ');
 }
 
+const compactLabel = (label, limit = 54) =>
+  label.length <= limit ? label : `${label.slice(0, limit - 1).trimEnd()}…`;
+
+function graphFocus(model, selectedId) {
+  if (!selectedId) return { active: false, edgeIds: new Set(), nodeIds: new Set() };
+  const selectedEdge = model.edges.find(
+    (edge) => edge.id === selectedId || edge.members?.includes(selectedId)
+  );
+  if (selectedEdge) {
+    return {
+      active: true,
+      edgeIds: new Set([selectedEdge.id]),
+      nodeIds: new Set([selectedEdge.source, selectedEdge.target]),
+    };
+  }
+  if (!model.nodes.some((node) => node.id === selectedId))
+    return { active: false, edgeIds: new Set(), nodeIds: new Set() };
+  const edges = model.edges.filter(
+    (edge) => edge.source === selectedId || edge.target === selectedId
+  );
+  return {
+    active: true,
+    edgeIds: new Set(edges.map((edge) => edge.id)),
+    nodeIds: new Set([selectedId, ...edges.flatMap((edge) => [edge.source, edge.target])]),
+  };
+}
+
+function selectionNodeIds(model, selectionId) {
+  if (!selectionId) return [];
+  const selectedEdge = model.edges.find(
+    (edge) => edge.id === selectionId || edge.members?.includes(selectionId)
+  );
+  if (selectedEdge) return [selectedEdge.source, selectedEdge.target];
+  return model.nodes.some((node) => node.id === selectionId) ? [selectionId] : [];
+}
+
 /** Build deterministic SVG routes separately from DOM mounting so renderer behavior is testable. */
 export function edgeRenderRecords(model, layout) {
   const lanes = parallelLanes(model.edges);
@@ -886,7 +954,8 @@ export function edgeRenderRecords(model, layout) {
       ];
     }
     const label = edgeDisplayLabel(edge);
-    const labelWidth = Math.max(24, label.length * 5.4);
+    const visualLabel = compactLabel(label);
+    const labelWidth = Math.max(24, visualLabel.length * 5.4);
     const labelMinX = textAnchor === 'start' ? labelPoint.x : labelPoint.x - labelWidth / 2;
     const labelMaxX = textAnchor === 'start' ? labelPoint.x + labelWidth : labelPoint.x + labelWidth / 2;
     const xs = routePoints.map((point) => point.x);
@@ -902,6 +971,7 @@ export function edgeRenderRecords(model, layout) {
         edge,
         path,
         label,
+        visualLabel,
         ariaLabel: edgeAccessibleLabel(edge, model, label),
         labelX: labelPoint.x,
         labelY: labelPoint.y - 7,
@@ -923,11 +993,14 @@ export function graphRenderBounds(layout, edgeRecords, padding = 10) {
 }
 
 export function graphTextSummary(model) {
+  const presentations = nodePresentations(model);
   return {
     nodes: model.nodes.map((node) => ({
       id: node.id,
-      title: node.item?.role?.title || node.title,
-      subtitle: node.contextOnly ? `${node.subtitle} · dependency context` : node.subtitle,
+      title: presentations.get(node.id).title,
+      subtitle: node.contextOnly
+        ? [presentations.get(node.id).subtitle, 'dependency context'].filter(Boolean).join(' · ')
+        : presentations.get(node.id).subtitle,
     })),
     connections: model.edges.map((edge) => ({
       id: edge.id,
@@ -939,7 +1012,7 @@ export function graphTextSummary(model) {
   };
 }
 
-function nodeClass(node, selectedId) {
+function nodeClass(node, selectedId, focus) {
   const states = Object.keys(node.overlay?.counts ?? {});
   return [
     'arch-node',
@@ -947,11 +1020,37 @@ function nodeClass(node, selectedId) {
     node.boundaryAnchor ? 'boundary-anchor' : '',
     node.partial ? 'partial-membership' : '',
     node.id === selectedId ? 'selected' : '',
+    focus.active && focus.nodeIds.has(node.id) ? 'focus-related' : '',
+    focus.active && !focus.nodeIds.has(node.id) ? 'focus-muted' : '',
     node.overlay?.state ? `rule-primary-${node.overlay.state}` : '',
     ...states.map((state) => `rule-${state}`),
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+function nodePresentations(model) {
+  const packageBasenames = new Map();
+  for (const node of model.nodes) {
+    if (node.kind !== 'package') continue;
+    const basename = node.title.split('/').at(-1);
+    packageBasenames.set(basename, (packageBasenames.get(basename) ?? 0) + 1);
+  }
+  return new Map(
+    model.nodes.map((node) => {
+      const roleTitle = node.item?.role?.title?.trim();
+      const basename = node.kind === 'package' ? node.title.split('/').at(-1) : '';
+      const shortPackage = basename && packageBasenames.get(basename) === 1 ? basename : node.title;
+      const symbolRole = node.kind === 'symbol' && roleTitle;
+      const title = symbolRole ? roleTitle : node.kind === 'package' ? shortPackage : node.title;
+      const subtitle = symbolRole
+        ? node.title
+        : roleTitle && roleTitle !== node.title
+          ? roleTitle
+          : node.subtitle;
+      return [node.id, { title, subtitle, fullTitle: node.title, roleTitle }];
+    })
+  );
 }
 
 export function mountArchitectureGraph(host, model, options = {}) {
@@ -964,17 +1063,21 @@ export function mountArchitectureGraph(host, model, options = {}) {
     showTextSummary = !interactive,
   } = options;
   const layout = layoutDirectedGraph(model);
+  const focus = graphFocus(model, selectedId);
+  const presentations = nodePresentations(model);
   const edgeRecords = edgeRenderRecords(model, layout);
   const renderLayout = {
     ...layout,
     bounds: graphRenderBounds(layout, edgeRecords),
   };
   const edges = edgeRecords
-    .map(({ edge, path, label, ariaLabel, labelX, labelY, textAnchor, parallelCount }) => {
+    .map(({ edge, path, label, visualLabel, ariaLabel, labelX, labelY, textAnchor, parallelCount }) => {
       const classes = [
         'arch-edge',
         `edge-${edge.origin}`,
         edge.id === selectedId || edge.members?.includes(selectedId) ? 'selected' : '',
+        focus.active && focus.edgeIds.has(edge.id) ? 'focus-related' : '',
+        focus.active && !focus.edgeIds.has(edge.id) ? 'focus-muted' : '',
         edge.stale ? 'stale' : '',
         edge.mixedSemantics || edge.mixedOperation || edge.mixedBasis || edge.mixedStale ? 'mixed' : '',
         parallelCount > 1 ? 'parallel' : '',
@@ -982,17 +1085,17 @@ export function mountArchitectureGraph(host, model, options = {}) {
       ]
         .filter(Boolean)
         .join(' ');
-      return `<g class="${classes}" role="img" aria-label="${esc(ariaLabel)}"><title>${esc(ariaLabel)}</title><path class="edge-line" d="${path}" marker-end="url(#arrow-${edge.origin})"></path>${interactive ? `<path class="edge-hit" d="${path}" ${action('select-graph', edge.id, 'connection')}></path>` : ''}<text x="${labelX}" y="${labelY}" style="text-anchor:${textAnchor}">${esc(label)}</text></g>`;
+      return `<g class="${classes}" role="img" aria-label="${esc(ariaLabel)}"><title>${esc(ariaLabel)}</title><path class="edge-line" d="${path}" marker-end="url(#arrow-${edge.origin})"></path>${interactive ? `<path class="edge-hit" d="${path}" ${action('select-graph', edge.id, 'connection')}></path>` : ''}<text x="${labelX}" y="${labelY}" style="text-anchor:${textAnchor}"><title>${esc(label)}</title>${esc(visualLabel)}</text></g>`;
     })
     .join('');
   const nodes = model.nodes
     .map((node) => {
       const pos = layout.positions.get(node.id);
+      const presentation = presentations.get(node.id);
       const expand =
         interactive &&
         !node.boundaryAnchor &&
         ['group', 'component', 'package', 'directory', 'file', 'symbol'].includes(node.kind);
-      const role = node.item?.role;
       const coverage = node.overlay?.coverage
         ? `<span class="coverage">${esc(node.overlay.coverage)} governed</span>`
         : '';
@@ -1017,8 +1120,21 @@ export function mountArchitectureGraph(host, model, options = {}) {
         .filter(([, count]) => count)
         .map(([state, count]) => `${count} ${markerNames[state][0]}`)
         .join(', ');
-      const aria = [role?.title || node.title, node.subtitle, breakdown].filter(Boolean).join('. ');
-      return `<article class="${nodeClass(node, selectedId)}" style="left:${pos.x}px;top:${pos.y}px;width:${pos.width}px;height:${pos.height}px" data-node-id="${esc(node.id)}"${breakdown ? ` title="${esc(breakdown)}"` : ''}><button class="node-select" aria-label="${esc(aria)}" title="${esc(role?.title || node.title)}" ${interactive ? action('select-graph', node.id, node.kind) : 'disabled'}><span class="tile ${node.color}">${icon(node.icon, 18)}</span><span class="node-copy"><strong>${esc(role?.title || node.title)}</strong><small>${esc(node.contextOnly ? `${node.subtitle} · dependency context` : node.subtitle)}</small></span></button>${markers ? `<span class="rule-markers" aria-hidden="true">${markers}</span>` : ''}${coverage}${expand ? `<button class="node-expand" aria-label="Expand ${esc(node.title)}" title="Expand" ${action('drill-graph', node.id, node.kind)}>${icon('maximize-2', 13)}</button>` : ''}</article>`;
+      const displayedSubtitle = node.contextOnly
+        ? [presentation.subtitle, 'dependency context'].filter(Boolean).join(' · ')
+        : presentation.subtitle;
+      const aria = [presentation.roleTitle, presentation.fullTitle, displayedSubtitle, breakdown]
+        .filter(Boolean)
+        .filter((value, index, values) => values.indexOf(value) === index)
+        .join('. ');
+      const title = [presentation.fullTitle, presentation.roleTitle]
+        .filter(Boolean)
+        .filter((value, index, values) => values.indexOf(value) === index)
+        .join(' · ');
+      const membership = node.partial
+        ? '<span class="membership-note" title="Some files are grouped elsewhere at this level">Some files elsewhere</span>'
+        : '';
+      return `<article class="${nodeClass(node, selectedId, focus)}" style="left:${pos.x}px;top:${pos.y}px;width:${pos.width}px;height:${pos.height}px" data-node-id="${esc(node.id)}"${breakdown ? ` title="${esc(breakdown)}"` : ''}><button class="node-select" aria-label="${esc(aria)}" title="${esc(title)}" ${interactive ? action('select-graph', node.id, node.kind) : 'disabled'}><span class="tile ${node.color}">${icon(node.icon, 18)}</span><span class="node-copy"><strong>${esc(presentation.title)}</strong><small>${esc(displayedSubtitle)}</small></span></button>${markers ? `<span class="rule-markers" aria-hidden="true">${markers}</span>` : ''}${membership}${coverage}${expand ? `<button class="node-expand" aria-label="Expand ${esc(node.title)}" title="Expand" ${action('drill-graph', node.id, node.kind)}>${icon('maximize-2', 13)}</button>` : ''}</article>`;
     })
     .join('');
   const summary = graphTextSummary(model);
@@ -1052,9 +1168,17 @@ export function mountArchitectureGraph(host, model, options = {}) {
           })
           .join('')}</ul></div></details>`
       : '';
-  host.innerHTML = `${localTools}<div class="graph-viewport ${interactive ? '' : 'preview'} ${navigable ? 'navigable' : ''}" ${navigable ? 'tabindex="0"' : ''} aria-label="Directed architecture graph. ${summary.nodes.length} nodes and ${summary.connections.length} connections."><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" role="img" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div>${boundaryOverflow}${textSummary}</div>`;
+  const densityClass = model.edges.length > 12 ? 'dense' : '';
+  const focusStatus = focus.active
+    ? `<span class="graph-focus-status">${icon('focus', 12)} ${focus.edgeIds.size} connected ${focus.edgeIds.size === 1 ? 'relationship' : 'relationships'}</span>`
+    : '';
+  const graphStatus = interactive
+    ? `<div class="graph-canvas-status" aria-hidden="true"><span>${summary.nodes.length} nodes</span><span>${summary.connections.length} connections</span>${focusStatus}<span class="graph-readable-hint" hidden>Pan to explore · Fit shows all</span></div>`
+    : '';
+  host.innerHTML = `${localTools}<div class="graph-viewport ${interactive ? '' : 'preview'} ${navigable ? 'navigable' : ''} ${densityClass}" ${navigable ? 'tabindex="0"' : ''} aria-label="Directed architecture graph. ${summary.nodes.length} nodes and ${summary.connections.length} connections. Drag to pan, use the mouse wheel or plus and minus keys to zoom, and press Home to fit."><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" role="img" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div>${graphStatus}${boundaryOverflow}${textSummary}</div>`;
   const viewport = host.querySelector('.graph-viewport');
   const stage = host.querySelector('.graph-stage');
+  const readableHint = host.querySelector('.graph-readable-hint');
   const state = {
     x: Number(transform?.x) || 0,
     y: Number(transform?.y) || 0,
@@ -1063,6 +1187,15 @@ export function mountArchitectureGraph(host, model, options = {}) {
   };
   const apply = () => {
     stage.style.transform = `translate(${state.x}px,${state.y}px) scale(${state.scale})`;
+    const box = viewportBox();
+    const bounds = renderLayout.bounds;
+    const clipped =
+      state.x + bounds.minX * state.scale < -1 ||
+      state.y + bounds.minY * state.scale < -1 ||
+      state.x + bounds.maxX * state.scale > box.width + 1 ||
+      state.y + bounds.maxY * state.scale > box.height + 1;
+    if (clipped) readableHint?.removeAttribute?.('hidden');
+    else readableHint?.setAttribute?.('hidden', '');
     onTransform({ ...state });
   };
   const viewportBox = () => {
@@ -1076,6 +1209,11 @@ export function mountArchitectureGraph(host, model, options = {}) {
   };
   const fit = () => {
     Object.assign(state, fitGraphTransform(renderLayout, viewportBox()));
+    apply();
+  };
+  const readableStart = () => {
+    const next = initialGraphTransform(renderLayout, viewportBox());
+    Object.assign(state, next);
     apply();
   };
   const zoom = (delta, origin = null) => {
@@ -1095,7 +1233,77 @@ export function mountArchitectureGraph(host, model, options = {}) {
     state.fitted = false;
     apply();
   };
-  if (!transform || transform.fitted) fit();
+  const revealSelection = (
+    selectionId = selectedId,
+    { padding = 28, readableScale = 0.9 } = {}
+  ) => {
+    const positions = selectionNodeIds(model, selectionId)
+      .map((id) => ({ id, position: renderLayout.positions.get(id) }))
+      .filter(({ position }) => position);
+    if (!positions.length) return false;
+    const box = viewportBox();
+    const inset = Math.max(0, padding / 2);
+    const transformed = ({ position }) => ({
+      left: state.x + position.x * state.scale,
+      top: state.y + position.y * state.scale,
+      right: state.x + (position.x + position.width) * state.scale,
+      bottom: state.y + (position.y + position.height) * state.scale,
+    });
+    const visible = positions.every((entry) => {
+      const rect = transformed(entry);
+      return (
+        rect.left >= inset &&
+        rect.top >= inset &&
+        rect.right <= box.width - inset &&
+        rect.bottom <= box.height - inset
+      );
+    });
+    if (visible) return false;
+
+    const scale = Math.max(state.scale, readableScale);
+    const targetBounds = (entries) => ({
+      minX: Math.min(...entries.map(({ position }) => position.x)),
+      minY: Math.min(...entries.map(({ position }) => position.y)),
+      maxX: Math.max(...entries.map(({ position }) => position.x + position.width)),
+      maxY: Math.max(...entries.map(({ position }) => position.y + position.height)),
+    });
+    let targets = positions;
+    let bounds = targetBounds(targets);
+    const availableWidth = Math.max(1, box.width - padding);
+    const availableHeight = Math.max(1, box.height - padding);
+    const fitsTogether =
+      (bounds.maxX - bounds.minX) * scale <= availableWidth &&
+      (bounds.maxY - bounds.minY) * scale <= availableHeight;
+    if (!fitsTogether && targets.length > 1) {
+      const graphCenter = {
+        x: (box.width / 2 - state.x) / state.scale,
+        y: (box.height / 2 - state.y) / state.scale,
+      };
+      targets = [
+        [...targets].sort((a, b) => {
+          const center = ({ position }) => ({
+            x: position.x + position.width / 2,
+            y: position.y + position.height / 2,
+          });
+          const ac = center(a);
+          const bc = center(b);
+          return (
+            Math.hypot(ac.x - graphCenter.x, ac.y - graphCenter.y) -
+            Math.hypot(bc.x - graphCenter.x, bc.y - graphCenter.y)
+          );
+        })[0],
+      ];
+      bounds = targetBounds(targets);
+    }
+    state.scale = scale;
+    state.x = box.width / 2 - ((bounds.minX + bounds.maxX) / 2) * scale;
+    state.y = box.height / 2 - ((bounds.minY + bounds.maxY) / 2) * scale;
+    state.fitted = false;
+    apply();
+    return true;
+  };
+  if (!transform) interactive ? readableStart() : fit();
+  else if (transform.fitted) fit();
   else apply();
   if (navigable) {
     viewport.addEventListener(
@@ -1160,7 +1368,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
       }
     });
   }
-  return { fit, zoom, pan, state, model, layout: renderLayout };
+  return { fit, zoom, pan, revealSelection, state, model, layout: renderLayout };
 }
 
 export function renderRulePreviewGraph(host, snapshot, evaluation, idx, options = {}) {

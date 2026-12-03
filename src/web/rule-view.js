@@ -43,10 +43,11 @@ const list = (values) =>
     ? `<ul>${values.map((value) => `<li>${esc(value)}</li>`).join("")}</ul>`
     : '<p class="quiet">None</p>';
 
-function workspaceRulePath(workspace, name) {
-  if (!workspace || !name) return name ?? "";
+function workspaceRulePath(workspace, name = "") {
+  if (!workspace) return name;
   const separator = workspace.includes("\\") ? "\\" : "/";
-  return `${workspace.replace(/[\\/]$/, "")}${separator}rules${separator}${name}`;
+  const directory = `${workspace.replace(/[\\/]$/, "")}${separator}rules`;
+  return name ? `${directory}${separator}${name}` : directory;
 }
 
 const indexesByView = new WeakMap();
@@ -74,7 +75,7 @@ const fileMap = (view) => viewIndexes(view).files;
 const componentMap = (view) => viewIndexes(view).components;
 
 function locate(label, id, kind, detail = "") {
-  return `<button class="source-link" ${action("locate", id, kind)}>${icon(kind === "edge" ? "git-pull-request" : kind === "component" ? "folder" : "file-code-2", 14)}<span>${esc(label)}</span>${detail ? `<small>${esc(detail)}</small>` : ""}</button>`;
+  return `<button type="button" class="source-link" ${action("locate", id, kind)}>${icon(kind === "edge" ? "git-pull-request" : kind === "component" ? "folder" : "file-code-2", 14)}<span>${esc(label)}</span>${detail ? `<small>${esc(detail)}</small>` : ""}</button>`;
 }
 
 function categoryBadges(categories = []) {
@@ -187,7 +188,7 @@ function renderCoverage(view, evaluation) {
       ? `<span class="${item.violations ? "coverage-violation" : ""}">${item.violations} confirmed violation${item.violations === 1 ? "" : "s"}</span>
          <span class="${item.unresolved ? "coverage-unresolved" : ""}">${item.unresolved} unresolved finding${item.unresolved === 1 ? "" : "s"}</span>`
       : "";
-    return `<button class="coverage-card ${item.state}" ${action("locate", item.id, item.kind)}>
+    return `<button type="button" class="coverage-card ${item.state}" ${action("locate", item.id, item.kind)}>
       <strong>${esc(item.label)}</strong><span>${badge(item.kind === "group" ? "Semantic group" : "Component", item.kind === "group" ? "violet" : "blue")}${badge(words(item.state), item.state === "full" ? "green" : item.state === "partial" ? "amber" : "slate")}${item.stale ? badge("Group needs refresh", "amber") : ""}</span>
       <span>${item.included} of ${item.total} files included${item.excluded ? ` · ${item.excluded} excluded` : ""}</span>${findings}</button>`;
   }).join("")}</div>`;
@@ -291,9 +292,12 @@ function renderRuleDetail(view, entry) {
   const excluded =
     evaluation.scope?.filter((item) => item.status === "excluded") ?? [];
   const path = workspaceRulePath(view.workspace, entry.name);
+  const confirmed = (evaluation.findings ?? []).filter((finding) => finding.status === "violation-found").length;
+  const unresolved = (evaluation.findings ?? []).filter((finding) => finding.status === "unresolved").length;
   return `<section class="panel rule-detail">
     <header class="panel-head"><div><span class="eyebrow">${esc(rule.id)}</span><h2>${esc(rule.title)}</h2></div><div class="panel-actions">${button("Show scope on map", "scope-map", "map", "button", rule.id, "rule")}${button("Edit rule", "edit-rule", "pencil", "button primary", rule.id, "rule")}</div></header>
     <div class="rule-copy"><p>${esc(rule.requirement)}</p><div class="category-list">${categoryBadges(rule.categories)}${entry.stale ? badge("Last valid version", "amber") : ""}</div></div>
+    <div class="rule-overview" aria-label="Rule evaluation summary"><div><span>Governed files</span><strong>${applied.length}</strong></div><div><span>Excluded</span><strong>${excluded.length}</strong></div><div class="${confirmed ? "danger" : ""}"><span>Confirmed violations</span><strong>${confirmed}</strong></div><div class="${unresolved ? "warning" : ""}"><span>Unresolved evidence</span><strong>${unresolved}</strong></div></div>
     <dl class="kv"><div><dt>Rationale</dt><dd>${esc(rule.rationale)}</dd></div><div><dt>Workspace file</dt><dd><code>${esc(path)}</code></dd></div><div><dt>Scope includes</dt><dd>${list(rule.include)}</dd></div><div><dt>Scope excludes</dt><dd>${list(rule.exclude)}</dd></div><div><dt>Structural check</dt><dd>${rule.check ? `${badge(words(rule.check.kind), "blue")}${list(rule.check.targets)}` : '<span class="quiet">No supported check. Scope still applies and evaluation is labelled Not evaluated.</span>'}</dd></div></dl>
     <section><h3>Scope result ${badge(evaluation.statusLabel ?? statusText(evaluation.status), statusTone(evaluation.status))}</h3><p class="quiet">Scope determines the files governed by the rule. Dependency targets remain context and do not enter scope automatically.</p>${renderScopeEntries(view, [...applied, ...excluded])}</section>
     <section><h3>Coverage by component</h3><p class="quiet">Partial coverage means only some members of the component are governed.</p>${renderCoverage(view, evaluation)}</section>
@@ -319,7 +323,7 @@ export function renderRules(view, selectedRuleId) {
               .map((entry) => {
                 const rule = entry.rule;
                 const current = selected?.rule.id === rule.id;
-                return `<button class="rule-row${current ? " selected" : ""}" ${action("rule", rule.id, "rule")} aria-pressed="${current}"><span><strong>${esc(rule.title)}</strong><small>${esc(rule.id)}</small></span><span>${badge(entry.evaluation.statusLabel ?? statusText(entry.evaluation.status), statusTone(entry.evaluation.status))}</span><span class="category-list">${categoryBadges(rule.categories)}</span></button>`;
+                return `<button type="button" class="rule-row${current ? " selected" : ""}" ${action("rule", rule.id, "rule")} aria-pressed="${current}"><span><strong>${esc(rule.title)}</strong><small>${esc(rule.id)}</small></span><span>${badge(entry.evaluation.statusLabel ?? statusText(entry.evaluation.status), statusTone(entry.evaluation.status))}</span><span class="category-list">${categoryBadges(rule.categories)}</span></button>`;
               })
               .join("")
           : '<div class="empty"><p>No authored rules yet.</p><p class="quiet">Create one here or add a YAML file to the workspace rules directory, then use Refresh.</p></div>'

@@ -73,5 +73,20 @@ test('renders matched, displayed and remaining queue counts with navigable actio
   assert.match(html, /data-action="source"/);
   assert.match(html, /data-action="investigation-agent"/);
   assert.match(html, /data-action="investigation-category"/);
+  assert.match(html, /role="group" aria-label="Investigation categories"/);
+  assert.match(html, /Next step/);
+  assert.match(html, /Open in map/);
   assert.match(html, /Prepare agent request/);
+});
+
+test('a filtered empty queue explains the filter and provides a route back to all items', () => {
+  const html = renderInvestigations({
+    status: 'ready', scopeTitle: 'Client', category: 'contract', response: {
+      total: 0, returned: 0, offset: 0, limit: 20, nextOffset: null, items: [],
+    },
+  }, idx);
+  assert.match(html, /No matching items in this scope/);
+  assert.match(html, /The Contracts filter has no open items here/);
+  assert.match(html, /Show all items/);
+  assert.match(html, /data-action="investigation-category" data-id=""/);
 });
