@@ -9,13 +9,14 @@ import {
   freezeVerificationRecords,
   verificationRecordIsStale,
 } from '../verification-record.js';
-import { scanSettings, scannerOptions } from './scan-settings.js';
+import { effectiveScanSettings, scanSettings, scannerOptions } from './scan-settings.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { parseRule, evaluateRule, analyzeRuleRelationships, validateRuleSelectors } from './rules.js';
 import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
-import { loadPotetoProject } from './poteto-project.js';
+import { loadPotetoProject, readProjectProfile } from './poteto-project.js';
+import { readPotetoBaseline } from './poteto-check.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -287,10 +288,12 @@ export function createWorkspace(
     await mkdir(ruleDir, { recursive: true });
     if (path.relative(ruleDir, await realpath(ruleDir)) !== '') throw new Error('Invalid rules directory.');
     const previous = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
-    const settings = scanSettings(requestedSettings, previous?.snapshot?.scanSettings);
+    const header = await readProjectProfile(canonical);
+    const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
     const startedAt = performance.now();
     const snapshot = await scanRepository(canonical, scannerOptions(settings));
     snapshot.scanSettings = settings;
+    snapshot.scanSettingsSource = sources;
     snapshot.scanElapsedMs = Math.round(performance.now() - startedAt);
     const readFailure = snapshot.warnings.find((warning) =>
       ['directory-read-error', 'read-error', 'stat-error'].includes(warning.code)
@@ -308,6 +311,8 @@ export function createWorkspace(
       previous?.rules,
       previous?.potetoProject
     );
+    if (potetoProject.present !== header.present || potetoProject.profileRaw !== header.profileRaw)
+      throw new Error('The project profile changed during the scan. Rescan the checkout.');
     const sameStructuralState =
       previous?.snapshot?.revision === snapshot.revision &&
       digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale])) ===
@@ -371,6 +376,16 @@ export function createWorkspace(
       // Repository-owned Poteto definitions contribute to the working-tree identity.
       // Rescan so their rules and the structural snapshot always describe one revision.
       return scan(current.snapshot.root);
+    }
+    if (potetoProject.profile) {
+      try {
+        const baseline = current.snapshot.files.find(file => file.path === '.poteto/baseline.json');
+        await readPotetoBaseline(current.snapshot.root, baseline?.hash ?? null);
+      } catch (error) {
+        if (error.code === 'RULES_STALE') return scan(current.snapshot.root);
+        // Maintenance reports baseline format errors. Other lenses can still use this snapshot.
+        if (error.code !== 'POTETO_BASELINE') throw error;
+      }
     }
     if (digest(definitions(rules)) !== digest(definitions(current.rules)) ||
         digest(ruleErrors) !== digest(current.ruleErrors)) {

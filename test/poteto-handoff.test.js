@@ -40,7 +40,8 @@ test('a second checkout receives the same policy before editing and the browser 
   assert.match(await readFile(path.join(original,'AGENTS.md'),'utf8'), /Keep existing instructions/);
   await file(original, '.poteto/rules/web-storage.yaml', await readFile(example, 'utf8'));
   const profilePath = path.join(original, '.poteto/project.yaml');
-  await writeFile(profilePath, (await readFile(profilePath, 'utf8')).replace(/ci: advisory\b/, 'ci: all'));
+  await writeFile(profilePath, (await readFile(profilePath, 'utf8')).replace(/ci: advisory\b/, 'ci: all') +
+    '\nscan:\n  budgetMiB: 96\n  scope: ["apps/**", "packages/**"]\n');
   // A new rule changes the generated instructions' policy fingerprint.
   const update = await cmd(original, 'init', '--format', 'patch');
   if (update.stdout) {
@@ -56,6 +57,15 @@ test('a second checkout receives the same policy before editing and the browser 
   const second = JSON.parse((await cmd(clone, ...args)).stdout);
   assert.equal(first.projectId, second.projectId);
   assert.deepEqual(first.matches, second.matches);
+  assert.deepEqual(first.scanSettings, {budgetMiB:96,scope:['apps/**','packages/**']});
+  assert.deepEqual(second.scanSettings, first.scanSettings);
+  assert.deepEqual(first.scanSettingsSource, {budgetMiB:'project',scope:'project'});
+  const batch = JSON.parse((await cmd(clone, ...args, '--path', 'apps/web/test/excluded.js')).stdout);
+  assert.deepEqual(batch.results[0].matches, second.matches);
+  assert.equal(batch.results[1].excluded[0].ruleId, 'web-storage');
+  const override = JSON.parse((await cmd(clone, 'check', '--budget-mib', '48')).stdout);
+  assert.deepEqual(override.scanSettingsSource, {budgetMiB:'override',scope:'project'});
+  assert.deepEqual(override.scanSettings, {budgetMiB:48,scope:first.scanSettings.scope});
   assert.match(second.matches[0].instruction, /storage service/);
   assert.equal(JSON.parse((await cmd(clone, 'sync', '--check')).stdout).ok, true);
   await file(clone, prospective, "import {value} from '../../packages/storage/internal/read.js';\nexport {value};\n");
@@ -63,6 +73,8 @@ test('a second checkout receives the same policy before editing and the browser 
   const workspace = createWorkspace(workspaceDir);
   await workspace.initialize(clone);
   const state = workspace.state();
+  assert.deepEqual(state.snapshot.scanSettings, first.scanSettings);
+  assert.deepEqual(state.snapshot.scanSettingsSource, first.scanSettingsSource);
   assert.equal(state.rules[0].evaluation.findings[0].status, 'violation-found');
   const server = createApp(workspace);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -77,9 +89,40 @@ test('a second checkout receives the same policy before editing and the browser 
   };
   const delivery = await post('poteto-delivery', { path:prospective, task:'implement', ruleId:'web-storage' });
   assert.equal(delivery.instruction, second.matches[0].instruction);
+  assert.equal(delivery.governed, true);
+  assert.deepEqual(delivery.configuredAgents, ['codex']);
+  assert.equal(delivery.taskGuidance, second.matches[0].instruction);
+  const noTaskGuidance = await post('poteto-delivery', { path:prospective, task:'test', ruleId:'web-storage' });
+  assert.equal(noTaskGuidance.governed, true);
+  assert.equal(noTaskGuidance.taskGuidance, null);
+  assert.deepEqual(noTaskGuidance.configuredAgents, ['codex']);
+  const excludedDelivery = await post('poteto-delivery', {
+    path:'apps/web/test/prospective-reader.js', task:'implement', ruleId:'web-storage',
+  });
+  assert.equal(excludedDelivery.governed, false);
+  assert.equal(excludedDelivery.scopeLabel, 'Explicitly excluded');
+  assert.equal(excludedDelivery.taskGuidance, null);
+  const maintenance = await post('poteto-maintenance', { limit: 20, offset: 0 });
+  assert.equal(maintenance.status, 'failed');
+  assert.equal(maintenance.exitCode, 4);
+  assert.equal(maintenance.introduced.total, 1);
+  assert.equal(maintenance.conflicts.total, 0);
+  assert.equal(maintenance.sync.ok, true);
   const raw = state.rules[0].raw;
   const exported = await post('poteto-rule-patch',{ruleId:'web-storage',previousRaw:raw,raw:raw.replace('through the service','through the documented service')});
   await writeFile(patchFile, exported.patch);
   await git(clone,'apply','--check',patchFile);
   assert.equal(await readFile(path.join(clone,'.poteto/rules/web-storage.yaml'),'utf8'), raw);
+  await file(clone, '.poteto/baseline.json', (await cmd(clone, 'baseline', '--format', 'raw')).stdout);
+  const stale = await fetch(`http://127.0.0.1:${server.address().port}/api/poteto-maintenance`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({root:clone,revision:state.snapshot.revision,stateRevision:state.stateRevision}),
+  });
+  assert.equal(stale.status, 409);
+  const refreshed = await workspace.reloadRules();
+  const afterBaseline = await post('poteto-maintenance', {
+    revision: refreshed.snapshot.revision, stateRevision: refreshed.stateRevision,
+  });
+  assert.equal(afterBaseline.existing.total, 1);
+  assert.equal(afterBaseline.introduced.total, 0);
 });

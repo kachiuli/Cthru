@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   instructionsForPath,
+  instructionsForPaths,
   loadPotetoProject,
   parsePotetoProfile,
   PotetoProjectError,
@@ -98,6 +99,31 @@ command: npm test
       error.errors.some((message) => /Unsupported agent/.test(message)) &&
       error.errors.some((message) => /Unknown profile field/.test(message))
   );
+});
+
+test('project scan settings validate partial overrides and retain the team scope', () => {
+  const base = 'schemaVersion: 1\nprojectId: team\n';
+  assert.deepEqual(parsePotetoProfile(base + 'scan: { scope: ["src/**"] }').scan, {scope:['src/**']});
+  for (const value of ['{budgetMiB: 513}', '{scope: ["../outside"]}', '[]', '{}', '{unknown: true}', '{scope: null}']) {
+    assert.throws(() => parsePotetoProfile(base + 'scan: ' + value), PotetoProjectError);
+  }
+});
+
+test('instruction batches agree with singles and flag conflicts on new paths only where both rules apply', () => {
+  const forbid = parseRule(ruleText.replace('apps/storage/**', 'docs/**'));
+  const allow = { ...forbid, id: 'allow-storage', check: {kind:'allow-import',targets:['docs/**']},
+    exclude: ['**/*.test.ts', '**/separate.ts'] };
+  const paths = ['apps/web/current.ts', 'apps/web/prospective.ts', 'apps/web/new.test.ts', 'apps/web/separate.ts'];
+  const entries = [{rule:allow}, {rule:forbid}];
+  const batch = instructionsForPaths(snapshot, entries, paths, 'implement');
+  assert.deepEqual(batch, paths.map(file => instructionsForPath(snapshot, entries, file, 'implement')));
+  assert.deepEqual(batch[0].conflicts[0].sourceFileIds, ['file:web']);
+  assert.deepEqual(batch[1].conflicts[0].sourceFileIds, []);
+  assert.deepEqual(batch[1].conflicts[0].targetFileIds, ['file:guide']);
+  assert.deepEqual(batch[1].matches[1].conflictingRuleIds, ['allow-storage']);
+  assert.equal(batch[2].conflicts.length, 0);
+  assert.equal(batch[3].conflicts.length, 0);
+  assert.throws(() => instructionsForPaths(snapshot, entries, Array(33).fill(paths[0]), 'review'), /32/);
 });
 
 test('path instructions validate paths even without rules and keep stale rules advisory', () => {

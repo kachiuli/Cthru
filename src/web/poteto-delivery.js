@@ -2,6 +2,21 @@ import { esc } from './items.js';
 
 const taskNames = { implement: 'Implementation', review: 'Code review', test: 'Testing' };
 
+export function renderDeliveryResult(result, task) {
+  const configuredAgents = result.configuredAgents ?? result.agents ?? [];
+  const taskGuidance = result.taskGuidance ?? result.instruction ?? null;
+  const conflicts = result.conflicts ?? [];
+  return `<h3>${esc(result.scopeLabel)}</h3><p>${esc(result.reason)}</p><dl class="kv">
+    <div><dt>Rule scope</dt><dd>${result.governed ? 'This path is governed.' : esc(result.scopeLabel)}</dd></div>
+    <div><dt>${esc(taskNames[result.task ?? task])} guidance</dt><dd>${esc(taskGuidance || 'No extra guidance is configured for this task. The rule scope and supported checks still apply.')}</dd></div>
+    <div><dt>Configured coding-agent adapters</dt><dd>${esc(configuredAgents.join(', ') || (result.localPreview ? 'Local workspace preview' : 'None configured'))}</dd></div>
+    <div><dt>Static analysis</dt><dd>${esc(result.checkDescription)}</dd></div>
+    <div><dt>CI policy</dt><dd>${esc(result.ciDescription)}</dd></div>
+    <div><dt>Authority sources</dt><dd>${result.authority.length ? result.authority.map(item => `<code>${esc(item)}</code>`).join('<br>') : 'None declared'}</dd></div></dl>
+    ${conflicts.length ? `<div class="notice delivery-conflicts"><strong>Conflicting requirements</strong>${conflicts.map(conflict => `<p>${esc(conflict.message)}</p>`).join('')}</div>` : ''}
+    ${result.sync ? `<p class="quiet">${esc(result.sync)}</p>` : ''}`;
+}
+
 export function openDeliveryPreview({ view, entry, dialog, showDialog, request }) {
   const first = entry.evaluation.scope.find(item => item.status === 'applies') ?? entry.evaluation.scope[0];
   const defaultPath = view.snapshot.files.find(file => file.id === first?.fileId)?.path ?? '';
@@ -23,13 +38,7 @@ export function openDeliveryPreview({ view, entry, dialog, showDialog, request }
       const result = await request('poteto-delivery', { path, task: form.elements.task.value,
         ruleId: entry.rule.id, stateRevision: view.stateRevision });
       if (requested !== generation) return;
-      output.innerHTML = `<h3>${esc(result.scopeLabel)}</h3><p>${esc(result.reason)}</p><dl class="kv">
-        <div><dt>Agent instruction</dt><dd>${esc(result.instruction || 'No instruction delivered for this task.')}</dd></div>
-        <div><dt>Recipients for this task</dt><dd>${esc(result.agents.join(', ') || (result.localPreview ? 'Local workspace preview' : 'None'))}</dd></div>
-        <div><dt>Static analysis</dt><dd>${esc(result.checkDescription)}</dd></div>
-        <div><dt>CI policy</dt><dd>${esc(result.ciDescription)}</dd></div>
-        <div><dt>Authority sources</dt><dd>${result.authority.length ? result.authority.map(item => `<code>${esc(item)}</code>`).join('<br>') : 'None declared'}</dd></div></dl>
-        ${result.sync ? `<p class="quiet">${esc(result.sync)}</p>` : ''}`;
+      output.innerHTML = renderDeliveryResult(result, form.elements.task.value);
     } catch (error) {
       if (requested === generation) output.textContent = error.message;
     }

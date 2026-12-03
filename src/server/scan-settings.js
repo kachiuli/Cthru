@@ -16,3 +16,11 @@ export function scanSettings(input = {}, previous = {}) {
 export function scannerOptions(settings) {
   return { maxTotalAnalyzedBytes: settings.budgetMiB * 1048576, scope: settings.scope };
 }
+
+export function effectiveScanSettings(request = {}, project, previous) {
+  const fallback = project.present ? project.profile?.scan : previous;
+  const settings = scanSettings(request, fallback);
+  const source = (key) => request[key] !== undefined ? 'override'
+    : fallback?.[key] !== undefined ? (project.present ? 'project' : 'workspace') : 'default';
+  return { settings, sources: { budgetMiB: source('budgetMiB'), scope: source('scope') } };
+}

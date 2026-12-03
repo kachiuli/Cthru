@@ -66,6 +66,7 @@ const READABLE_TEXT_NAMES = new Set([
 
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_CONFIG_DEPTH = 5;
+const boundedResolutionHosts = new WeakMap();
 
 const BUILT_INS = new Set([
   ...builtinModules,
@@ -602,8 +603,11 @@ async function findPackageDirectories(entries, warnings) {
         manifestPath: entry.relative,
         workspaceDeclared: directory === "." || !workspace.present || matchesWorkspace(directory, workspace.patterns),
         workspacePatterns: workspace.patterns,
-        entryPoints: [parsed.types, parsed.module, parsed.main, typeof parsed.exports === "string" ? parsed.exports : null]
-          .filter((value) => typeof value === "string"),
+        legacyEntries: {
+          types: typeof (parsed.types ?? parsed.typings) === "string" ? (parsed.types ?? parsed.typings) : null,
+          module: typeof parsed.module === "string" ? parsed.module : null,
+          main: typeof parsed.main === "string" ? parsed.main : null,
+        },
         publicExports: normalizePackageExports(parsed.exports),
         packageImports: normalizePackageImports(parsed.imports),
         dependencyDeclarations: collectDependencyDeclarations(parsed),
@@ -620,7 +624,7 @@ async function findPackageDirectories(entries, warnings) {
     packages.set(".", {
       workspaceDeclared: true,
       workspacePatterns: workspace.patterns,
-      entryPoints: [],
+      legacyEntries: { types: null, module: null, main: null },
       publicExports: null,
       packageImports: null,
       dependencyDeclarations: new Map(),
@@ -1697,6 +1701,18 @@ function resolveReference(
         association: moduleSuffixAssociation(target, compilerContext),
       };
     }
+    const typescriptTarget = Array.isArray(compilerContext.config.options.rootDirs)
+      ? resolveConfiguredModule(specifier, fromFile, root, compilerContext, knownFiles)
+      : null;
+    if (typescriptTarget) {
+      return {
+        to: typescriptTarget.path,
+        status: "resolved",
+        resolutionKind: "typescript-config",
+        configContext,
+        association: typescriptResolutionAssociation(typescriptTarget, compilerContext, root),
+      };
+    }
     const outputAssociation = associateRelativeOutputWithSource(
       root,
       fromFile,
@@ -1781,6 +1797,26 @@ function resolveReference(
     }
   }
 
+  const moduleResolution = moduleResolutionName(compilerOptions.moduleResolution);
+  if (moduleResolution === "classic") {
+    const typescriptTarget = resolveConfiguredModule(
+      specifier,
+      fromFile,
+      root,
+      compilerContext,
+      knownFiles,
+    );
+    if (typescriptTarget) {
+      return {
+        to: typescriptTarget.path,
+        status: "resolved",
+        resolutionKind: "typescript-config",
+        configContext,
+        association: typescriptResolutionAssociation(typescriptTarget, compilerContext, root),
+      };
+    }
+  }
+
   const workspaceResolution = resolveWorkspacePackage(
     specifier,
     fromFile,
@@ -1839,6 +1875,15 @@ function resolveReference(
       resolutionKind: compilerContext.status === "missing" ? "missing-config" : "config-incomplete",
       configContext,
       reason: compilerContext.status === "missing" ? "no-importer-config" : "importer-config-incomplete",
+    };
+  }
+  if (!["node10", "node16", "nodenext", "bundler"].includes(moduleResolution)) {
+    return {
+      to: null,
+      status: "unresolved",
+      resolutionKind: "config-incomplete",
+      configContext: { ...configContext, complete: false },
+      reason: `unsupported-module-resolution:${moduleResolution}`,
     };
   }
   return { to: null, status: "external", resolutionKind: "external", configContext };
@@ -2233,12 +2278,22 @@ function resolveWorkspacePackage(
       };
     }
 
-    const bases = subpath
-      ? [`${prefix}${subpath}`]
-      : [...(details.entryPoints ?? []).map((entry) => path.posix.normalize(`${prefix}${entry.replace(/^\.\//, "")}`)), `${prefix}index`];
-    for (const base of bases) {
-      const candidate = resolveKnownBaseDetails(
+    const entries = subpath
+      ? [{ field: "subpath", target: subpath }]
+      : legacyPackageEntries(
+        details,
+        typeOnly,
+        referenceKind,
+        fromFile,
+        importerCompilerContext,
+        packageDirectories,
+      );
+    if (!subpath) entries.push({ field: "index", target: "index" });
+    for (const entry of entries) {
+      const base = path.posix.normalize(`${prefix}${entry.target.replace(/^\.\//, "")}`);
+      const candidate = resolveLegacyPackageTarget(
         base,
+        entry.field,
         knownFiles,
         importerCompilerContext.config.options.moduleSuffixes,
       );
@@ -2253,15 +2308,130 @@ function resolveWorkspacePackage(
             packagePath,
             packageName: details.name,
             publicSubpath: subpath ? `./${subpath}` : ".",
+            entryField: entry.field,
+            declaredTarget: entry.target,
             sourcePath: candidate.path,
             ...moduleSuffixFields(candidate, importerCompilerContext),
           },
         };
       }
+      if (!subpath && entry.field !== "index") {
+        const sourceAssociation = associateLegacyEntryWithSource(
+          root,
+          packagePath,
+          details.name,
+          base,
+          entry,
+          configIndex,
+          knownFiles,
+          importerCompilerContext,
+        );
+        if (sourceAssociation) {
+          return {
+            to: sourceAssociation.sourcePath,
+            status: "resolved",
+            resolutionKind: "source-output",
+            workspaceDeclaration,
+            association: sourceAssociation,
+          };
+        }
+      }
     }
     return { to: null, status: "unresolved", resolutionKind: "workspace-unresolved", reason: "workspace-target-missing", workspaceDeclaration };
   }
   return null;
+}
+
+function legacyPackageEntries(
+  details,
+  typeOnly,
+  referenceKind,
+  fromFile,
+  compilerContext,
+  packageDirectories,
+) {
+  const entries = details.legacyEntries ?? {};
+  const add = (result, field) => {
+    if (typeof entries[field] === "string" && !result.some((entry) => entry.field === field)) {
+      result.push({ field, target: entries[field] });
+    }
+  };
+  const result = [];
+  if (typeOnly) add(result, "types");
+  const moduleResolution = moduleResolutionName(compilerContext.config.options.moduleResolution);
+  const format = importerModuleFormat(
+    fromFile,
+    moduleResolution,
+    compilerContext.config.options.module,
+    packageDirectories,
+  );
+  const mode = emittedReferenceMode(
+    referenceKind,
+    moduleResolution,
+    compilerContext.config.options.module,
+    format.format,
+  ).mode;
+  if (moduleResolution === "bundler" && mode === "import") {
+    add(result, "module");
+    add(result, "main");
+  } else {
+    add(result, "main");
+  }
+  return result;
+}
+
+function resolveLegacyPackageTarget(base, field, knownFiles, moduleSuffixes) {
+  if (field !== "types" && knownFiles.has(base)) return { path: base, moduleSuffix: "" };
+  const resolved = resolveKnownBaseDetails(base, knownFiles, moduleSuffixes);
+  if (field !== "types" && resolved && isDeclarationPath(resolved.path)) return null;
+  return resolved;
+}
+
+function isDeclarationPath(filePath) {
+  return /\.d\.[cm]?ts$/i.test(filePath);
+}
+
+function associateLegacyEntryWithSource(
+  root,
+  packagePath,
+  packageName,
+  outputPath,
+  entry,
+  configIndex,
+  knownFiles,
+  importerCompilerContext,
+) {
+  const targetContext = compilerContextForFile(
+    `${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`,
+    configIndex,
+  );
+  const rootDir = targetContext.config.options.rootDir;
+  const outDir = targetContext.config.options.outDir;
+  if (!targetContext.complete || !rootDir || !outDir) return null;
+  const outputAbsolute = path.resolve(root, ...outputPath.split("/"));
+  if (!isWithin(outDir, outputAbsolute)) return null;
+  const sourceAbsolute = path.resolve(rootDir, path.relative(outDir, outputAbsolute));
+  if (!isWithin(root, sourceAbsolute)) return null;
+  const sourceResolution = resolveKnownBaseDetails(
+    toRelative(root, sourceAbsolute),
+    knownFiles,
+    importerCompilerContext.config.options.moduleSuffixes,
+  );
+  if (!sourceResolution) return null;
+  return {
+    kind: "rootDir-outDir",
+    packagePath,
+    packageName,
+    publicSubpath: ".",
+    entryField: entry.field,
+    declaredTarget: entry.target,
+    configPath: targetContext.path,
+    rootDir: toRelative(root, rootDir),
+    outDir: toRelative(root, outDir),
+    outputPath,
+    sourcePath: sourceResolution.path,
+    ...moduleSuffixFields(sourceResolution, importerCompilerContext),
+  };
 }
 
 function packageDetailsForFile(filePath, packageDirectories) {
@@ -2755,6 +2925,67 @@ function associateRelativeOutputWithSource(root, fromFile, specifier, configInde
     };
   }
   return null;
+}
+
+function resolveConfiguredModule(specifier, fromFile, root, compilerContext, knownFiles) {
+  if (!compilerContext.complete) return null;
+  const host = boundedResolutionHost(root, knownFiles);
+  const containingFile = path.resolve(root, ...fromFile.split("/"));
+  const resolved = ts.resolveModuleName(
+    specifier,
+    containingFile,
+    compilerContext.config.options,
+    host,
+  ).resolvedModule;
+  if (!resolved || !isWithin(root, resolved.resolvedFileName)) return null;
+  const relative = toRelative(root, resolved.resolvedFileName);
+  return knownFiles.has(relative)
+    ? { path: relative, extension: resolved.extension, externalLibraryImport: resolved.isExternalLibraryImport }
+    : null;
+}
+
+function boundedResolutionHost(root, knownFiles) {
+  const cached = boundedResolutionHosts.get(knownFiles);
+  if (cached?.root === root) return cached.host;
+  const directories = new Set([root]);
+  for (const relative of knownFiles.keys()) {
+    let directory = path.dirname(path.resolve(root, ...relative.split("/")));
+    while (isWithin(root, directory)) {
+      directories.add(directory);
+      if (directory === root) break;
+      directory = path.dirname(directory);
+    }
+  }
+  const host = {
+    fileExists(filename) {
+      return isWithin(root, filename) && knownFiles.has(toRelative(root, filename));
+    },
+    readFile() {
+      return undefined;
+    },
+    directoryExists(directory) {
+      return isWithin(root, directory) && directories.has(path.resolve(directory));
+    },
+    getCurrentDirectory() {
+      return root;
+    },
+    realpath(filename) {
+      return filename;
+    },
+    useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+  };
+  boundedResolutionHosts.set(knownFiles, { root, host });
+  return host;
+}
+
+function typescriptResolutionAssociation(resolution, compilerContext, root) {
+  return {
+    kind: "typescript-config-resolution",
+    configPath: compilerContext.path,
+    moduleResolution: moduleResolutionName(compilerContext.config.options.moduleResolution),
+    rootDirs: (compilerContext.config.options.rootDirs ?? []).map((directory) => toRelative(root, directory)),
+    sourcePath: resolution.path,
+  };
 }
 
 function resolveKnownFile(specifier, fromFile, knownFiles) {

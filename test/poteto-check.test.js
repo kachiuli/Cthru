@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,6 +102,61 @@ check: { kind: allow-import, targets: [src/internal/**] }
   assert.equal(result.coverage.guidanceOnlyRules, 2);
 });
 
+test('headless checks expose contradictory rules and enforced profiles reject the policy', () => {
+  const permission = parseRule(`
+id: allow-internal
+title: Permit internal imports
+requirement: Application files may import internal implementation files.
+categories: [Static analysis]
+scope: { include: [src/*.js] }
+rationale: This is an explicit exception.
+check: { kind: allow-import, targets: [src/internal/**] }
+`);
+  const result = potetoCheck({
+    snapshot: subject([]),
+    rules: [boundary, permission],
+    project: { projectId: 'demo', ci: 'all' },
+  });
+  assert.equal(result.status, 'policy-conflict');
+  assert.equal(result.policyValid, false);
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.conflicts.total, 1);
+  assert.deepEqual(result.conflicts.items[0].ruleIds, ['internal-boundary', 'allow-internal']);
+  assert.deepEqual(result.conflicts.items[0].sourceFileIds.sort(), ['file:app', 'file:other']);
+  assert.deepEqual(result.conflicts.items[0].targetFileIds, ['file:target']);
+});
+
+test('review rejects an enforced contradictory profile even without source changes', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-conflict-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, 'src', 'app.js'), 'export const app = 1;\n');
+  await writeFile(path.join(root, 'src', 'internal', 'target.js'), 'export const target = 1;\n');
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'baseline'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  const permission = parseRule(`
+id: allow-internal
+title: Permit internal imports
+requirement: Application files may import internal implementation files.
+categories: [Static analysis]
+scope: { include: [src/*.js] }
+rationale: This is an explicit exception.
+check: { kind: allow-import, targets: [src/internal/**] }
+`);
+  const snapshot = await scanRepository(root);
+  const review = await potetoReview(
+    { root, snapshot, rules: [boundary, permission], project: { projectId: 'demo', ci: 'all' } },
+    { since: head.trim() }
+  );
+  assert.equal(review.status, 'policy-conflict');
+  assert.equal(review.exitCode, 2);
+  assert.equal(review.conflicts.total, 1);
+});
+
 test('lost baseline coverage stays uncertain when inventory is truncated', () => {
   const base = { snapshot: subject([violation]), rules: [boundary], project: { projectId: 'demo' } };
   const baseline = capturePotetoBaseline(base);
@@ -108,6 +164,16 @@ test('lost baseline coverage stays uncertain when inventory is truncated', () =>
   assert.equal(result.resolved.total, 0);
   assert.equal(result.uncertain.total, 1);
   assert.equal(result.status, 'incomplete');
+
+  const excluded = subject([]);
+  excluded.files = excluded.files.map((file) =>
+    file.id === 'file:app' ? { ...file, supported: false, analysisStatus: 'excluded' } : file
+  );
+  excluded.coverage = { ...excluded.coverage, parsedFiles: 2, excludedFiles: 1 };
+  const scoped = potetoCheck({ ...base, snapshot: excluded, baseline, project: { projectId: 'demo', ci: 'new' } });
+  assert.equal(scoped.resolved.total, 0);
+  assert.equal(scoped.uncertain.total, 1);
+  assert.match(scoped.uncertain.items[0].reason, /not-evaluated/i);
 });
 
 test('baseline reader is bounded and validates schema', async (t) => {
@@ -117,8 +183,45 @@ test('baseline reader is bounded and validates schema', async (t) => {
   await mkdir(path.join(root, '.poteto'));
   await writeFile(path.join(root, '.poteto', 'baseline.json'), JSON.stringify({ schemaVersion: 1, profileId: 'demo', findings: [] }));
   assert.equal((await readPotetoBaseline(root)).profileId, 'demo');
+  const raw = await readFile(path.join(root, '.poteto', 'baseline.json'));
+  const hash = `sha256:${createHash('sha256').update(raw).digest('hex')}`;
+  assert.equal((await readPotetoBaseline(root, hash)).profileId, 'demo');
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), JSON.stringify({ schemaVersion: 1, profileId: 'other', findings: [] }));
+  await assert.rejects(() => readPotetoBaseline(root, hash), (error) => error.code === 'RULES_STALE' && error.status === 409);
+  await assert.rejects(
+    () => readPotetoBaseline(root, null),
+    (error) => error.code === 'RULES_STALE' && error.status === 409
+  );
   await writeFile(path.join(root, '.poteto', 'baseline.json'), '{"schemaVersion":2}');
   await assert.rejects(() => readPotetoBaseline(root), (error) => error instanceof PotetoCheckError && error.code === 'POTETO_BASELINE');
+});
+
+test('captured baselines remain bounded and cannot waive another project findings', async (t) => {
+  const edges = Array.from({ length: 2_200 }, (_, index) => ({
+    ...violation,
+    id: `edge:app-target:${index}`,
+    line: index + 1,
+  }));
+  const context = { snapshot: subject(edges), rules: [boundary], project: { projectId: 'demo', ci: 'new' } };
+  const baseline = capturePotetoBaseline(context);
+  const raw = JSON.stringify(baseline, null, 2) + '\n';
+  assert.ok(Buffer.byteLength(raw) < 1024 * 1024);
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-large-baseline-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.poteto'));
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), raw);
+  const reopened = await readPotetoBaseline(root);
+  assert.equal(reopened.findings.length, 2_200);
+  const accepted = potetoCheck({ ...context, baseline: reopened });
+  assert.equal(accepted.existing.total, 2_200);
+  assert.throws(
+    () => potetoCheck({ ...context, project: { projectId: 'different', ci: 'new' }, baseline }),
+    /different profile/i
+  );
+  assert.throws(
+    () => potetoCheck({ ...context, baseline: { ...baseline, profileId: null } }),
+    /no project identity/i
+  );
 });
 
 test('review includes renames, untracked files, configuration impact, rules, and selections', async (t) => {
@@ -160,6 +263,71 @@ test('review includes renames, untracked files, configuration impact, rules, and
   assert.equal(review.confirmed.items[0].selectionId, 'edge:app-target');
   assert.equal(review.staleEvidence.total, 0);
   assert.equal((await readFile(path.join(root, 'src', 'new.js'), 'utf8')), 'export const next = 2;\n');
+});
+
+test('review stays incomplete when an affected governed file is outside the parsing scope', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-scoped-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, 'src', 'app.js'), 'export const app = 1;\n');
+  await writeFile(path.join(root, 'src', 'internal', 'target.js'), 'export const target = 1;\n');
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'baseline'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/target.js';\n");
+  const snapshot = await scanRepository(root, { scope: ['src/internal/**'] });
+  snapshot.scanSettings = { budgetMiB: 30, scope: ['src/internal/**'] };
+  const context = { root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'all' } };
+  const check = potetoCheck(context);
+  assert.equal(check.status, 'incomplete');
+  assert.equal(check.exitCode, 2);
+  assert.equal(check.incompleteSubjects.total, 1);
+  assert.equal(check.incompleteSubjects.items[0].sourcePath, 'src/app.js');
+  const review = await potetoReview(context, { since: head.trim() });
+  assert.equal(review.status, 'incomplete');
+  assert.equal(review.exitCode, 2);
+  assert.equal(review.incompleteSubjects.total, 1);
+  assert.equal(review.sourceFindingChanges.status, 'incomplete');
+  assert.match(review.sourceFindingChanges.reasons.join(' '), /affected governed subjects/i);
+});
+
+test('review filters accepted debt by affected path and keeps departed governed debt uncertain', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-departed-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/target.js';\n");
+  await writeFile(path.join(root, 'src', 'other.js'), 'export const other = 1;\n');
+  await writeFile(path.join(root, 'src', 'internal', 'target.js'), 'export const target = 1;\n');
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'baseline'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  const initial = await scanRepository(root);
+  const baseline = capturePotetoBaseline({ snapshot: initial, rules: [boundary], project: { projectId: 'demo' } });
+  await writeFile(path.join(root, 'src', 'other.js'), 'export const other = 2;\n');
+  let snapshot = await scanRepository(root);
+  let review = await potetoReview(
+    { root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'new' }, baseline },
+    { since: head.trim() }
+  );
+  assert.equal(review.existing.total, 0);
+  assert.equal(review.uncertain.total, 0);
+
+  await rm(path.join(root, 'src', 'app.js'));
+  snapshot = await scanRepository(root);
+  review = await potetoReview(
+    { root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'new' }, baseline },
+    { since: head.trim() }
+  );
+  assert.equal(review.uncertain.total, 1);
+  assert.equal(review.uncertain.items[0].sourcePath, 'src/app.js');
+  assert.equal(review.status, 'incomplete');
+  assert.equal(review.exitCode, 2);
 });
 
 test('review compares base and current source findings without invoking configured filters', async (t) => {
@@ -240,8 +408,12 @@ test('review surfaces a new resolved target even when its importer is unchanged'
   const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
   await writeFile(path.join(root, 'src', 'internal', 'new.js'), 'export const value = 1;\n');
   const snapshot = await scanRepository(root);
-  const review = await potetoReview({ root, snapshot, rules: [boundary], project: { projectId: 'demo' } }, { since: head.trim() });
+  const review = await potetoReview({ root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'all' } }, { since: head.trim() });
   assert.equal(review.sourceFindingChanges.counts.added, 1);
   assert.equal(review.sourceFindingChanges.added.items[0].sourcePath, 'src/app.js');
   assert.equal(review.sourceFindingChanges.added.items[0].targetPath, 'src/internal/new.js');
+  assert.equal(review.confirmed.total, 1);
+  assert.equal(review.affected.items.some((item) => item.path === 'src/app.js'), true);
+  assert.equal(review.status, 'failed');
+  assert.equal(review.exitCode, 4);
 });

@@ -1,6 +1,7 @@
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
+import { scanSettings } from './scan-settings.js';
 
 import {
   evaluateRule,
@@ -8,6 +9,7 @@ import {
   parseRule,
   POTETO_TASKS,
   createRulePathResolver,
+  createPathConflictResolver,
   validateRuleSelectors,
 } from './rules.js';
 
@@ -25,48 +27,38 @@ export class PotetoProjectError extends Error {
   }
 }
 
-/** Read a repository-owned Poteto profile and its authoritative rule definitions. */
-export async function loadPotetoProject(root, snapshot, previous = null) {
+/** Read scan policy before parsing the checkout. Invalid profiles stay visible to the viewer. */
+export async function readProjectProfile(root) {
   const canonicalRoot = await realpath(path.resolve(root));
   const profilePath = path.join(canonicalRoot, '.poteto', 'project.yaml');
-  const rulesPath = path.join(canonicalRoot, '.poteto', 'rules');
-  let profileRaw;
+  let profileRaw = null;
   try {
     await assertLocalFile(canonicalRoot, profilePath, PROFILE_BYTES, 'Poteto profile');
     profileRaw = await readFile(profilePath, 'utf8');
+    return { present: true, profilePath, profileRaw, profile: parsePotetoProfile(profileRaw), errors: [] };
   } catch (error) {
-    if (error.code !== 'ENOENT') {
-      return recoverPrevious({
-        previous,
-        profilePath,
-        rulesPath,
-        profileRaw: null,
-        errors: [error.message],
-      });
-    }
-    profileRaw = null;
+    const absent = error.code === 'ENOENT';
+    return { present: !absent, profilePath, profileRaw, profile: null, errors: absent ? [] : messages(error) };
   }
-  if (profileRaw === null) {
-    return { present: false, profile: null, profilePath, rulesPath, profileRaw: null, rules: [], errors: [] };
-  }
+}
 
-  let profile;
-  const errors = [];
+/** Read a repository-owned Poteto profile and its authoritative rule definitions. */
+export async function loadPotetoProject(root, snapshot, previous = null) {
+  const header = await readProjectProfile(root);
+  const { profilePath, profileRaw, profile, errors } = header;
+  const canonicalRoot = path.dirname(path.dirname(profilePath));
+  const rulesPath = path.join(canonicalRoot, '.poteto', 'rules');
+  if (!header.present) return { ...header, rulesPath, rules: [] };
+  if (!profile) return recoverPrevious({ previous, profilePath, rulesPath, profileRaw, errors });
   let authoritiesValid = true;
-  try {
-    profile = parsePotetoProfile(profileRaw);
-    for (const authority of profile.authority) {
-      const filename = path.join(canonicalRoot, ...authority.split('/'));
-      try {
-        await assertAuthorityFile(canonicalRoot, filename, authority);
-      } catch (error) {
-        authoritiesValid = false;
-        errors.push(error.message);
-      }
+  for (const authority of profile.authority) {
+    const filename = path.join(canonicalRoot, ...authority.split('/'));
+    try {
+      await assertAuthorityFile(canonicalRoot, filename, authority);
+    } catch (error) {
+      authoritiesValid = false;
+      errors.push(error.message);
     }
-  } catch (error) {
-    errors.push(...messages(error));
-    return recoverPrevious({ previous, profilePath, rulesPath, profileRaw, errors });
   }
 
   const previousRules = previous?.rules ?? [];
@@ -154,8 +146,22 @@ export function parsePotetoProfile(text) {
   for (const agent of agents) if (!AGENTS.has(agent)) errors.push(`Unsupported agent adapter "${agent}".`);
   const ci = value.ci ?? 'advisory';
   if (!CI_MODES.has(ci)) errors.push('ci must be advisory, new, or all.');
+  let scan;
+  if (value.scan !== undefined) {
+    if (!record(value.scan) || !Object.keys(value.scan).length ||
+        Object.keys(value.scan).some(key => !['budgetMiB', 'scope'].includes(key) || value.scan[key] == null)) {
+      errors.push('scan must specify a budgetMiB or scope.');
+    } else {
+      try {
+        const normalized = scanSettings(value.scan);
+        scan = Object.fromEntries(Object.keys(value.scan).sort().map(key => [key, normalized[key]]));
+      } catch (error) {
+        errors.push(error.message);
+      }
+    }
+  }
   const unknown = Object.keys(value).filter(
-    (field) => !['schemaVersion', 'projectId', 'authority', 'agents', 'ci'].includes(field)
+    (field) => !['schemaVersion', 'projectId', 'authority', 'agents', 'ci', 'scan'].includes(field)
   );
   for (const field of unknown) errors.push(`Unknown profile field "${field}".`);
   if (errors.length) throw new PotetoProjectError(errors);
@@ -165,21 +171,43 @@ export function parsePotetoProfile(text) {
     authority: [...new Set(authority)],
     agents: [...new Set(agents)],
     ci,
+    ...(scan && { scan }),
   };
 }
 
 /** Return task-specific rule delivery for an existing or prospective path. */
 export function instructionsForPath(snapshot, ruleEntries, requestedPath, task) {
+  return instructionsForPaths(snapshot, ruleEntries, [requestedPath], task)[0];
+}
+
+export const MAX_INSTRUCTION_PATHS = 32;
+
+export function instructionsForPaths(snapshot, ruleEntries, requestedPaths, task) {
   if (!POTETO_TASKS.includes(task)) {
     throw new PotetoProjectError([`task must be one of ${POTETO_TASKS.join(', ')}.`]);
   }
-  const selectedPath = normalizeRulePath(requestedPath);
+  if (!Array.isArray(requestedPaths) || !requestedPaths.length || requestedPaths.length > MAX_INSTRUCTION_PATHS)
+    throw new PotetoProjectError([`Request 1 to ${MAX_INSTRUCTION_PATHS} paths per batch.`]);
+  const paths = [...new Set(requestedPaths.map(normalizeRulePath))];
   const resolve = createRulePathResolver(snapshot);
-  const result = { path: selectedPath, task, matches: [], excluded: [], uncertain: [], skippedTask: [] };
+  const resolveConflicts = createPathConflictResolver(snapshot,
+    ruleEntries.filter(entry => !entry.stale).map(entry => entry.rule ?? entry));
+  return paths.map(path => resolveInstructions(ruleEntries, path, task, resolve, resolveConflicts));
+}
+
+function resolveInstructions(ruleEntries, selectedPath, task, resolve, resolveConflicts) {
+  const result = { path: selectedPath, task, matches: [], excluded: [], uncertain: [], skippedTask: [], conflicts: [] };
+  const applicable = new Set();
+  let fileId;
   for (const entry of ruleEntries) {
     const scope = resolve(entry.rule ?? entry, selectedPath);
     const rule = entry.rule ?? entry;
     const stale = Boolean(entry.stale);
+    if (scope.status === 'not-applicable') continue;
+    if (scope.status === 'applies' && !stale) {
+      applicable.add(rule.id);
+      fileId = scope.existingFileId;
+    }
     const item = {
       ruleId: rule.id,
       title: rule.title,
@@ -197,6 +225,11 @@ export function instructionsForPath(snapshot, ruleEntries, requestedPath, task) 
     else if (scope.status === 'uncertain') result.uncertain.push(item);
     else if (scope.status === 'applies' && item.instruction) result.matches.push(item);
     else if (scope.status === 'applies') result.skippedTask.push(item);
+  }
+  result.conflicts = resolveConflicts(applicable, fileId);
+  for (const item of [...result.matches, ...result.skippedTask]) {
+    item.conflictingRuleIds = result.conflicts.flatMap(conflict => conflict.ruleIds.includes(item.ruleId)
+      ? conflict.ruleIds.filter(id => id !== item.ruleId) : []);
   }
   return result;
 }

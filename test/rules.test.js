@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderRulePreview, renderRules, ruleCoverage } from '../src/web/rule-view.js';
+import { renderProjectMaintenance, renderRulePreview, renderRules, ruleCoverage } from '../src/web/rule-view.js';
+import { renderDeliveryResult } from '../src/web/poteto-delivery.js';
 
 import {
   RuleValidationError,
@@ -83,6 +84,103 @@ test('component cards count confirmed and unresolved findings individually, incl
     assert.match(html, new RegExp(`<span>Confirmed violations</span><strong>${confirmed}</strong>`));
     assert.match(html, new RegExp(`<span>Unresolved evidence</span><strong>${unresolved}</strong>`));
   }
+});
+
+test('project maintenance separates reviewed debt, new findings, uncertainty, and profile delivery', () => {
+  const rule = parseRule(ruleText);
+  const evaluation = evaluateRule(snapshot, rule);
+  const view = {
+    snapshot,
+    workspace: '/analysis/review',
+    potetoProject: { profile: {
+      projectId: 'example-app',
+      agents: ['codex', 'claude'],
+      ci: 'new',
+      authority: ['README.md'],
+    } },
+    rules: [{ name: 'boundary.yaml', source: 'project', projectPath: '.poteto/rules/boundary.yaml', rule, evaluation }],
+  };
+  const finding = {
+    id: 'finding:new', ruleId: rule.id, fileId: 'file:server', sourcePath: 'src/server/app.js',
+    selectionId: 'edge:value', selectionKind: 'edge', message: 'New direct import.',
+  };
+  const response = {
+    status: 'failed',
+    exitCode: 4,
+    stateRevision: 'state:one',
+    snapshotRevision: snapshot.revision,
+    scanSettings: { budgetMiB: 96, scope: ['src/**'] },
+    scanSettingsSource: { budgetMiB: 'project', scope: 'project' },
+    counts: { existing: 1, introduced: 2, resolved: 1, uncertain: 1, unresolved: 1 },
+    confirmed: { items: [finding], total: 1 },
+    existing: { items: [{ ...finding, id: 'finding:existing', message: 'Accepted finding.' }], total: 1 },
+    introduced: { items: [finding], total: 2, offset: 0, limit: 1, nextOffset: 1 },
+    resolved: { items: [{ ...finding, id: 'finding:resolved', message: 'Resolved finding.' }], total: 1 },
+    uncertain: { items: [{ id: 'finding:uncertain', ruleId: rule.id, sourcePath: 'src/removed.js', reason: 'Rule definition changed.' }], total: 1 },
+    unresolved: { items: [{ ...finding, id: 'finding:unresolved', message: 'Target unavailable.' }], total: 1 },
+    incompleteSubjects: { items: [], total: 0 },
+    conflicts: { items: [{ ruleIds: [rule.id, 'allow-server'], message: 'Requirements contradict.' }], total: 1 },
+    sync: { ok: false, files: [{ path: 'AGENTS.md' }] },
+  };
+  const html = renderProjectMaintenance(view, { status: 'ready', response });
+  assert.match(html, /example-app/);
+  assert.match(html, /Codex/);
+  assert.match(html, /Gate failed/);
+  assert.match(html, /Accepted findings<\/span><strong>1/);
+  assert.match(html, /New findings<\/span><strong>2/);
+  assert.match(html, /Requirements contradict/);
+  assert.match(html, /Agent projections need synchronization/);
+  assert.match(html, /96 MiB/);
+  assert.match(html, /src\/\*\*/);
+  assert.match(html, /data-action="locate" data-id="edge:value" data-kind="edge"/);
+  assert.match(html, /data-action="rule" data-id="server-analysis-boundary" data-kind="rule"/);
+  assert.match(html, /data-action="maintenance-page" data-id="1"/);
+
+  const later = structuredClone(response);
+  later.status = 'policy-conflict';
+  later.introduced = { items: [], total: 2, offset: 1, limit: 1, nextOffset: null };
+  const laterHtml = renderProjectMaintenance(view, { status: 'ready', response: later, offset: 1 });
+  assert.match(laterHtml, /Conflicting requirements/);
+  assert.match(laterHtml, /No results from this category on the current page/);
+  assert.match(laterHtml, /Previous results/);
+
+  const retired = structuredClone(later);
+  retired.uncertain = { items: [{ id: 'finding:retired', ruleId: 'retired-rule', sourcePath: 'src/gone.js', reason: 'No current subject.' }], total: 1 };
+  const retiredHtml = renderProjectMaintenance(view, { status: 'ready', response: retired, offset: 1 });
+  assert.match(retiredHtml, /The subject and rule are absent from the current map/);
+  assert.doesNotMatch(retiredHtml, /data-id="retired-rule"/);
+});
+
+test('delivery preview keeps governed scope and configured agents visible without task prose', () => {
+  const html = renderDeliveryResult({
+    scopeLabel: 'Governed path',
+    governed: true,
+    reason: 'Included by src/**.',
+    configuredAgents: ['codex'],
+    taskGuidance: null,
+    task: 'review',
+    checkDescription: 'Cthru checks direct imports.',
+    ciDescription: 'Gate new findings',
+    authority: ['docs/architecture.md'],
+    conflicts: [{ message: 'Allow and forbid rules overlap.' }],
+  }, 'review');
+  assert.match(html, /This path is governed/);
+  assert.match(html, /Code review guidance/);
+  assert.match(html, /No extra guidance is configured/);
+  assert.match(html, /Configured coding-agent adapters<\/dt><dd>codex/);
+  assert.match(html, /Conflicting requirements/);
+  assert.match(html, /Allow and forbid rules overlap/);
+});
+
+test('empty repository-owned profile points to the project rule directory', () => {
+  const html = renderRules({
+    snapshot,
+    workspace: '/analysis/review',
+    potetoProject: { profile: { projectId: 'empty', agents: ['codex'], ci: 'advisory', authority: [] } },
+    rules: [],
+  }, '', { status: 'idle' });
+  assert.match(html, /Add a reviewed YAML rule under \.poteto\/rules\//);
+  assert.doesNotMatch(html, /add a YAML file to the workspace rules directory/);
 });
 
 test('parses the compact rule schema and normalizes its fields', () => {

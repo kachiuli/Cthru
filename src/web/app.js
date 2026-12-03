@@ -76,6 +76,8 @@ let pendingMapFragment = '';
 let investigationScope = null;
 let investigationState = { status: 'idle', response: null, error: '', offset: 0, category: '' };
 let investigationReturn = null;
+let ruleMaintenance = { status: 'idle', response: null, error: '', offset: 0 };
+let ruleMaintenanceGeneration = 0;
 let detailSnapshotRevision = '';
 const detailCache = new Map();
 const narrowNavigation = window.matchMedia('(max-width: 740px)');
@@ -129,6 +131,10 @@ async function accept(next, reset = false, fragment = '') {
     previousSnapshotRevision !== view.snapshot?.revision ||
     previousRepositoryId !== view.repositoryId;
   const stateChanged = !snapshotChanged && previousStateRevision !== view.stateRevision;
+  if (snapshotChanged || stateChanged) {
+    ruleMaintenanceGeneration++;
+    ruleMaintenance = { status: 'idle', response: null, error: '', offset: 0 };
+  }
   if (snapshotChanged) {
     workbenchPane = 'map';
     detailCache.clear();
@@ -216,7 +222,34 @@ async function accept(next, reset = false, fragment = '') {
     }
   } else {
     render();
+    if (page === 'Rules' && (snapshotChanged || stateChanged) && view.potetoProject?.profile)
+      await loadRuleMaintenance(0);
   }
+}
+
+async function loadRuleMaintenance(requestedOffset = 0) {
+  const generation = ++ruleMaintenanceGeneration;
+  if (!view?.potetoProject?.profile) {
+    ruleMaintenance = { status: 'unavailable', response: null, error: '', offset: 0 };
+    render();
+    return;
+  }
+  const requestedRevision = view.stateRevision;
+  ruleMaintenance = { status: 'loading', response: ruleMaintenance.response, error: '', offset: requestedOffset };
+  render();
+  try {
+    const response = await request('poteto-maintenance', {
+      stateRevision: requestedRevision,
+      offset: requestedOffset,
+      limit: 200,
+    });
+    if (generation !== ruleMaintenanceGeneration || view.stateRevision !== requestedRevision) return;
+    ruleMaintenance = { status: 'ready', response, error: '', offset: requestedOffset };
+  } catch (error) {
+    if (generation !== ruleMaintenanceGeneration || view.stateRevision !== requestedRevision) return;
+    ruleMaintenance = { status: 'error', response: null, error: error.message, offset: requestedOffset };
+  }
+  render();
 }
 
 function restoreMapLink(fragment) {
@@ -703,6 +736,9 @@ async function act(el) {
       offset = 0;
       if (id === investigationPage) {
         await openInvestigationQueue();
+      } else if (id === 'Rules') {
+        render();
+        await loadRuleMaintenance();
       } else {
         render();
       }
@@ -924,6 +960,7 @@ async function act(el) {
       activeRule = id;
       if (dialog.open) dialog.close();
       render();
+      if (ruleMaintenance.status === 'idle') await loadRuleMaintenance();
       break;
     case 'scope-map':
       page = mapPage;
@@ -940,6 +977,9 @@ async function act(el) {
       if (entry) await openDeliveryPreview({ view, entry, dialog, showDialog, request });
       break;
     }
+    case 'maintenance-page':
+      if (!el.disabled) await loadRuleMaintenance(Number(id));
+      break;
     case 'edit-rule':
     case 'new-rule':
     case 'example-rule':
@@ -1165,9 +1205,9 @@ function render() {
     <main><div class="page-head"><div><h1 tabindex="-1">${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Refresh', 'refresh', 'refresh-cw') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Rescan source', 'rescan', 'scan-line')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
-    ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
+    ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${workspaceNotices(s)}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');

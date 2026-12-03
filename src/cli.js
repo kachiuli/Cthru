@@ -213,6 +213,7 @@ function summary(metadata, url) {
     resolutionSummary: metadata.resolutionSummary,
     coverage: metadata.coverage,
     scanSettings: metadata.scanSettings,
+    scanSettingsSource: metadata.scanSettingsSource,
     scanElapsedMs: metadata.scanElapsedMs,
     analysis: metadata.analysis,
     rules: metadata.rules,

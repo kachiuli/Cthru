@@ -1,4 +1,5 @@
 import { action, badge, button, cats, esc, icon, moduleLoadLabel, words } from "./items.js";
+import { maintenancePresentation } from "./poteto-maintenance.ts";
 
 const DEFAULT_RULE = `id: new-rule
 title: Describe this requirement
@@ -20,6 +21,11 @@ rationale: Explain why this requirement matters.
 
 const statusTone = (status) =>
   ({
+    failed: "red",
+    "policy-conflict": "red",
+    findings: "amber",
+    incomplete: "amber",
+    clear: "green",
     "violation-found": "red",
     "no-violation-found": "green",
     "not-evaluated": "slate",
@@ -30,6 +36,11 @@ const statusTone = (status) =>
 
 const statusText = (status) =>
   ({
+    failed: "Gate failed",
+    "policy-conflict": "Conflicting requirements",
+    findings: "Findings reported",
+    incomplete: "Evaluation incomplete",
+    clear: "No confirmed violations",
     "violation-found": "Violation found",
     "no-violation-found": "No violation found within the evaluated scope",
     "not-evaluated": "Not evaluated",
@@ -334,12 +345,81 @@ function renderRuleDetail(view, entry) {
   </section>`;
 }
 
-export function renderRules(view, selectedRuleId) {
+const maintenanceItems = (collection) => collection?.items ?? [];
+const maintenanceTotal = (collection) => collection?.total ?? maintenanceItems(collection).length;
+
+function renderMaintenanceFindings(view, title, collection, tone, empty) {
+  const items = maintenanceItems(collection);
+  const total = maintenanceTotal(collection);
+  if (!items.length) return `<div class="maintenance-list empty-result"><h4>${esc(title)}</h4><p class="quiet">${esc(total ? "No results from this category on the current page." : empty)}</p></div>`;
+  return `<div class="maintenance-list"><h4>${esc(title)} ${badge(String(total), tone)}</h4>${items.map((finding) => {
+    const file = finding.fileId ? fileMap(view).get(finding.fileId) :
+      [...fileMap(view).values()].find((candidate) => candidate.path === finding.sourcePath);
+    const selectionId = finding.selectionId ?? finding.edgeId ?? file?.id;
+    const selectionKind = finding.selectionKind ?? (finding.edgeId ? "edge" : file ? "file" : null);
+    const ruleAvailable = (view.rules ?? []).some((entry) => entry.rule.id === finding.ruleId);
+    const label = finding.sourcePath ?? file?.path ?? selectionId ?? finding.ruleId ?? "Unavailable subject";
+    const detail = finding.message ?? finding.reason ?? finding.status ?? "";
+    if (selectionId && selectionKind)
+      return `<button type="button" class="maintenance-finding" ${action("locate", selectionId, selectionKind)}><span>${esc(label)}</span><small>${esc(detail)}</small></button>`;
+    if (ruleAvailable)
+      return `<button type="button" class="maintenance-finding" ${action("rule", finding.ruleId, "rule")}><span>${esc(label)}</span><small>${esc(detail)} · Open the governing rule</small></button>`;
+    return `<div class="maintenance-finding unavailable"><span>${esc(label)}</span><small>${esc(detail)} · The subject and rule are absent from the current map.</small></div>`;
+  }).join("")}${total > items.length ? `<p class="quiet">Showing ${items.length} of ${total}. Use the browser result paging below to reach later records.</p>` : ""}</div>`;
+}
+
+function renderAuthority(view, authorities = []) {
+  if (!authorities.length) return '<span class="quiet">None declared</span>';
+  const byPath = new Map((view.snapshot?.files ?? []).map((file) => [file.path, file]));
+  return authorities.map((authority) => {
+    const file = byPath.get(authority);
+    return file ? locate(authority, file.id, "file") : `<code>${esc(authority)}</code>`;
+  }).join("");
+}
+
+export function renderProjectMaintenance(view, maintenance = { status: "idle" }) {
+  const profile = view.potetoProject?.profile;
+  if (!profile) return "";
+  const result = maintenance.response ? maintenancePresentation(maintenance.response) : null;
+  const sync = result?.sync;
+  const scanSettings = result?.scanSettings ?? profile.scan;
+  const status = result?.status ?? (maintenance.status === "loading" ? "loading" : "not-evaluated");
+  const syncLabel = maintenance.status === "loading"
+    ? "Checking agent projections…"
+    : sync?.ok === true
+      ? "Agent projections current"
+      : sync?.ok === false
+        ? "Agent projections need synchronization"
+        : "Projection status unavailable";
+  const profileCard = `<section class="panel poteto-profile"><header class="panel-head"><div><span class="eyebrow">Team Poteto profile</span><h2>${esc(profile.projectId)}</h2></div>${badge(statusText(status), statusTone(status))}</header>
+    <dl class="kv"><div><dt>CI policy</dt><dd>${badge(words(profile.ci), profile.ci === "advisory" ? "slate" : "blue")}</dd></div><div><dt>Coding-agent adapters</dt><dd>${profile.agents?.length ? profile.agents.map((agent) => badge(words(agent), "violet")).join(" ") : '<span class="quiet">None configured</span>'}</dd></div><div><dt>Authority</dt><dd class="profile-authority">${renderAuthority(view, profile.authority)}</dd></div><div><dt>Projection status</dt><dd>${esc(syncLabel)}${sync?.files?.length ? `<br><small>${esc(sync.files.map((file) => file.path ?? file).join(", "))}</small>` : ""}</dd></div>${scanSettings ? `<div><dt>Scan budget</dt><dd>${esc(scanSettings.budgetMiB)} MiB${result?.scanSettingsSource?.budgetMiB ? ` · ${esc(words(result.scanSettingsSource.budgetMiB))}` : ""}</dd></div><div><dt>Source scope</dt><dd>${scanSettings.scope.map((item) => `<code>${esc(item)}</code>`).join(" ")}${result?.scanSettingsSource?.scope ? ` <small>· ${esc(words(result.scanSettingsSource.scope))}</small>` : ""}</dd></div>` : ""}</dl>
+    ${maintenance.status === "error" ? `<div class="notice">${badge("Maintenance unavailable", "amber")}<p>${esc(maintenance.error)}</p></div>` : ""}</section>`;
+  if (!result) return profileCard;
+  const counts = result.counts ?? {};
+  const conflicts = result.conflicts ?? { items: [], total: 0 };
+  const conflictItems = maintenanceItems(conflicts);
+  const pages = [result.existing, result.introduced, result.resolved, result.uncertain,
+    result.unresolved, result.incompleteSubjects, result.conflicts];
+  const nextOffsets = pages.map((page) => page.nextOffset).filter(Number.isSafeInteger);
+  const nextOffset = nextOffsets.length ? Math.min(...nextOffsets) : null;
+  const offset = pages.find((page) => Number.isSafeInteger(page.offset))?.offset ?? maintenance.offset ?? 0;
+  const limit = pages.find((page) => Number.isSafeInteger(page.limit))?.limit ?? 200;
+  const pageActions = offset || nextOffset !== null
+    ? `<div class="maintenance-pagination"><button type="button" class="button" ${action("maintenance-page", String(Math.max(0, offset - limit)))} ${offset ? "" : "disabled"}>Previous results</button><span>Result offset ${offset.toLocaleString()}</span><button type="button" class="button" ${action("maintenance-page", String(nextOffset ?? offset))} ${nextOffset === null ? "disabled" : ""}>Next results</button></div>`
+    : "";
+  return `${profileCard}<section class="panel maintenance-panel"><header class="panel-head"><div><span class="eyebrow">Project-wide maintenance</span><h2>Current gate and reviewed debt</h2><p class="quiet">These classifications use the same project snapshot and baseline as the headless check.</p></div>${badge(statusText(result.status), statusTone(result.status))}</header>
+    <div class="rule-overview maintenance-overview"><div><span>Accepted findings</span><strong>${Number(counts.existing ?? maintenanceTotal(result.existing) ?? 0)}</strong></div><div class="${Number(counts.introduced ?? 0) ? "danger" : ""}"><span>New findings</span><strong>${Number(counts.introduced ?? maintenanceTotal(result.introduced) ?? 0)}</strong></div><div><span>Resolved debt</span><strong>${Number(counts.resolved ?? maintenanceTotal(result.resolved) ?? 0)}</strong></div><div class="${Number(counts.uncertain ?? 0) ? "warning" : ""}"><span>Uncertain debt</span><strong>${Number(counts.uncertain ?? maintenanceTotal(result.uncertain) ?? 0)}</strong></div><div class="${Number(counts.unresolved ?? 0) ? "warning" : ""}"><span>Unresolved evidence</span><strong>${Number(counts.unresolved ?? maintenanceTotal(result.unresolved) ?? 0)}</strong></div><div class="${maintenanceTotal(conflicts) ? "danger" : ""}"><span>Rule conflicts</span><strong>${maintenanceTotal(conflicts)}</strong></div></div>
+    ${conflictItems.length ? `<div class="maintenance-conflicts">${conflictItems.map((conflict) => `<div class="notice">${badge("Policy conflict", "red")}<p>${esc(conflict.message)}</p><p>${(conflict.ruleIds ?? []).map((id) => `<button type="button" class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(" ")}</p></div>`).join("")}</div>` : ""}
+    <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
+}
+
+export function renderRules(view, selectedRuleId, maintenance = { status: "idle" }) {
   const entries = view.rules ?? [];
   const selected =
     entries.find((entry) => entry.rule.id === selectedRuleId) ?? entries[0];
   const errors = view.ruleErrors ?? [];
   return `<div class="rules-view">
+    <div class="rules-maintenance">${renderProjectMaintenance(view, maintenance)}</div>
     <section class="panel rule-list"><header class="panel-head"><div><h2>Requirements</h2><p class="quiet">${view.potetoProject?.profile ? 'Project profile · ' + esc(view.potetoProject.profile.projectId) : 'Local workspace rules'}</p></div><div class="panel-actions">${button("Use example", "example-rule", "file-plus-2")}${button("New rule", "new-rule", "plus", "button primary")}</div></header>
       ${errors.length ? `<div class="notice">${badge("Refresh issue", "amber")}<ul>${errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul><p>The last usable rule remains visible. Correct the workspace file, then use Refresh.</p></div>` : ""}
       <div class="rule-rows">${
@@ -351,7 +431,7 @@ export function renderRules(view, selectedRuleId) {
                 return `<button type="button" class="rule-row${current ? " selected" : ""}" ${action("rule", rule.id, "rule")} aria-pressed="${current}"><span><strong>${esc(rule.title)}</strong><small>${esc(rule.id)}</small></span><span>${badge(entry.evaluation.statusLabel ?? statusText(entry.evaluation.status), statusTone(entry.evaluation.status))}</span><span class="category-list">${categoryBadges(rule.categories)}</span></button>`;
               })
               .join("")
-          : '<div class="empty"><p>No authored rules yet.</p><p class="quiet">Create one here or add a YAML file to the workspace rules directory, then use Refresh.</p></div>'
+          : `<div class="empty"><p>No authored rules yet.</p><p class="quiet">${view.potetoProject?.profile ? 'Add a reviewed YAML rule under .poteto/rules/, then use Refresh.' : 'Create one here or add a YAML file to the workspace rules directory, then use Refresh.'}</p></div>`
       }</div>
       ${view.workspace ? `<footer><span class="quiet">${view.potetoProject?.profile ? 'Project rule directory' : 'Rule directory'}</span><code>${esc(view.potetoProject?.profile ? '.poteto/rules/' : workspaceRulePath(view.workspace, ""))}</code></footer>` : ""}
     </section>

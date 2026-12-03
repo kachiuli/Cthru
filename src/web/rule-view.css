@@ -4,6 +4,46 @@
   gap: 18px;
   align-items: start;
 }
+.rules-maintenance {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(250px, 0.7fr) minmax(0, 1.3fr);
+  gap: 16px;
+}
+.rules-maintenance:empty { display: none; }
+.poteto-profile,
+.maintenance-panel { min-width: 0; }
+.poteto-profile .kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 14px;
+  margin: 0;
+}
+.poteto-profile .kv > div {
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  margin: -1px 0 0 -1px;
+}
+.poteto-profile .kv dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.poteto-profile .kv dd { margin: 6px 0 0; overflow-wrap: anywhere; }
+.profile-authority { display: grid; gap: 5px; }
+.profile-authority .source-link { padding: 0; }
+.maintenance-panel .panel-head p { margin: 4px 0 0; }
+.maintenance-overview { grid-template-columns: repeat(6, minmax(105px, 1fr)); }
+.maintenance-conflicts { display: grid; gap: 8px; padding: 0 20px 14px; }
+.maintenance-conflicts .notice { padding: 10px 12px; }
+.maintenance-conflicts p { margin: 5px 0 0; }
+.maintenance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0 20px 20px; }
+.maintenance-list { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.maintenance-list h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
+.maintenance-list.empty-result { background: #fafbfc; }
+.maintenance-finding { display: grid; width: 100%; padding: 8px 0; border-top: 1px solid #ececf2; text-align: left; }
+.maintenance-finding span { overflow-wrap: anywhere; font-size: 12px; font-weight: 620; }
+.maintenance-finding small { margin-top: 3px; overflow-wrap: anywhere; color: var(--muted); line-height: 1.4; }
+.maintenance-finding.unavailable { opacity: .78; }
+.maintenance-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 20px 20px; }
+.maintenance-pagination span { color: var(--muted); font-size: 12px; }
 .rule-list {
   position: sticky;
   top: 16px;
@@ -572,6 +612,8 @@
   font-weight: 400;
 }
 @media (max-width: 1050px) {
+  .rules-maintenance { grid-template-columns: 1fr; }
+  .maintenance-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rules-view {
     grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
   }
@@ -592,6 +634,7 @@
   .rules-view {
     grid-template-columns: 1fr;
   }
+  .maintenance-grid { grid-template-columns: 1fr; }
   .rule-list {
     position: static;
     max-height: none;
@@ -620,6 +663,8 @@
   }
 }
 @media (max-width: 560px) {
+  .poteto-profile .kv,
+  .maintenance-overview { grid-template-columns: 1fr 1fr; }
   dialog.wide {
     width: 96vw;
     max-height: 94dvh;

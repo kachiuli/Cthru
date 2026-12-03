@@ -1,5 +1,26 @@
 # Cthru verification
 
+## Poteto policy consistency and workspace resolution
+
+Cthru 0.2.1 was tested on the modified checkout based on `f672fc58b4172a5652afff09c5239eb82c823b32`, on Windows with Node 24.18.1. Scanner version `workspace-scan-v9` identifies the updated resolver.
+
+`npm test` passed 206 of 207 tests, with one Windows symlink skip and zero failures. `npm run typecheck` and `npm run build` passed. `npm audit` reported zero known advisories. After `npm pack`, a fresh offline consumer installed the 0.2.1 tarball and retrieved instructions for both a prospective and an excluded file. Its installed viewer served the HTML, JavaScript, stylesheet, icon, example rule and health endpoint over loopback HTTP.
+
+| Case | Observed after correction |
+| --- | --- |
+| Legacy workspace package with a runtime entry and declarations | A NodeNext value import selected the executable entry and triggered the boundary check. An erased type import selected the declaration. Under verbatim emit the additional runtime load kept its own executable target. Node ignored a bundler-only entry, and a declaration-only runtime target remained unresolved. |
+| Unbuilt packages and compiler resolution | An exact `rootDir`/`outDir` mapping associated the legacy output with source. Virtual-root and Classic sibling fixtures matched TypeScript resolution. Unknown targets under unsupported resolution stayed incomplete. |
+| Governed file outside the parsing scope | The real CLI returned `incomplete`, exit 2, from both `check` and `review --since HEAD`. Both named the changed file. Rechecking with full scope found the prohibited import and returned exit 4. |
+| Policy contradictions and adoption | Adding an opposing allow rule produced the same disputed rule IDs and target in the browser, check and task guidance. Enforced CI returned exit 2. Promoting a local ID into a filename owned by a different rule was rejected before emitting a patch. |
+| Reviewed debt | The 2,200-finding regression captured and reloaded a compact baseline below 1 MiB. Foreign or unidentified project debt could not waive a new finding. A changed baseline caused a pinned maintenance request to return 409. Refresh rescanned and displayed the newly accepted debt. |
+| Relationship-bound guidance | The expanded regression initially failed on the first refresh of an unchanged relationship. The corrected subject lookup kept its link current. Changing an additional citation used only by the relationship made both records stale, and valid resubmission restored freshness. |
+
+**Browser and agent handoff.** An isolated, real headless Chrome session showed one accepted finding, one new finding, one resolved debt item, one uncertain debt item and one unresolved finding, matching the CLI. Selecting the new finding opened its exact import edge. A prospective source path was governed but had no extra testing guidance. An excluded test path retained the reason for exclusion. After an external rule edit, Refresh loaded the contradictory requirements in both the existing rule detail and the project maintenance panel. A two-checkout fixture verified identical team scan settings and prospective instructions, an explicit budget override, and single versus batched lookup results.
+
+A larger Chrome fixture reached all 201 distinct new findings across two result pages and navigated back to the first page. Both the CLI and browser retained their single accepted finding and unresolved item.
+
+**Read-only Shello check.** Shello was clean at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2`. The host-agent CLI requested review guidance by path without model credentials. Three review paths in one invocation took 21.711 seconds, including one 20.714-second scan. The earlier review measured 18.41 seconds for a single path in a separate run. Batching amortizes the scan across paths. An independent v9 scan took 20.526 seconds. With scope `**` and 96 MiB, 4,139 files were inventoried, 2,293 parsed, 1,846 unsupported, and zero excluded or skipped. There were 13,049 resolved internal references, 39 unresolved literals and 84 computed references. The corrected package-entry and compiler cases were exercised by public fixtures. Shello's scan counts stayed the same.
+
 ## Sharing Poteto rules across checkouts
 
 The release checks used the proposed tracked changes on top of `ffa8275992c13a0c032fdec513b0309fd1778110` on Windows with Node 24.18.1. Two unrelated local edits were excluded from the test checkout. `npm test` passed 190 of 191 tests, with one Windows symlink skip and zero failures. `npm run typecheck` and `npm run build` passed. After `npm pack`, a fresh offline installation of the 0.2.0 tarball retrieved the scoped rule and served the viewer HTML, JavaScript, CSS, search icon and example rule over loopback HTTP. The public fixtures contain synthetic applications and rules.

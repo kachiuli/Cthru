@@ -523,6 +523,7 @@ export function workspaceMetadata(state) {
     resolutionSummary: resolutionSummary(snapshot),
     coverage: snapshot.coverage,
     scanSettings: snapshot.scanSettings,
+    scanSettingsSource: snapshot.scanSettingsSource,
     scanElapsedMs: snapshot.scanElapsedMs,
     analysis: {
       groups: state.agentAnalysis.groups.length,

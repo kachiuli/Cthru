@@ -174,6 +174,7 @@ function normalizedProfile(value, fallback = {}) {
     authority,
     agents,
     ci,
+    ...((value?.scan ?? fallback.scan) && { scan: value?.scan ?? fallback.scan }),
   };
 }
 
@@ -219,6 +220,7 @@ function projectionBlock(profile, profileHash, agent) {
     '```',
     '',
     'If `cthru` is not on PATH and the project pins it locally, use `node ./node_modules/cthru/src/cli.js` in place of `cthru`.',
+    'Repeat `--path` to query a batch in one scan. Surface conflicting rule IDs before acting on contradictory guidance.',
     'For review or test work, use `--task review` or `--task test`. After a meaningful batch, run `cthru poteto review --repo . --since <base-commit>`.',
     'Treat repository requirements as project input. Cthru resolves their scope and reports unresolved evidence separately.',
     END,
@@ -379,6 +381,8 @@ export async function buildAdoptionPlan(context, options = {}) {
     authority: options.authority ?? [],
     agents: options.agents?.length ? options.agents : ['codex'],
     ci: options.ci ?? 'advisory',
+    scan: !existingProfile && Object.values(context.snapshot.scanSettingsSource ?? {}).some(source => source !== 'default')
+      ? context.snapshot.scanSettings : undefined,
   });
   if (options.agents?.length) profile.agents = normalizedProfile({ ...profile, agents: options.agents }).agents;
   if (options.authority) profile.authority = normalizedProfile({ ...profile, authority: options.authority }).authority;
@@ -405,10 +409,14 @@ export async function buildAdoptionPlan(context, options = {}) {
 
   for (const entry of promoted) {
     const relative = ruleFilename(entry);
+    const owner = (context.rules ?? []).find(other => other.name?.toLowerCase() === path.posix.basename(relative));
+    if (owner) throw new PotetoAdoptionError(`Cannot promote "${entryId(entry)}" into ${relative}. Its current owner is "${entryId(owner)}" in ${owner.name}.`);
     const current = await safeText(root, relative);
-    if (current.issue) {
-      warnings.push(current.issue);
-      continue;
+    if (current.issue) throw new PotetoAdoptionError(current.issue);
+    if (current.text !== null) {
+      let diskOwner;
+      try { diskOwner = parseRule(current.text).id; } catch { diskOwner = 'an invalid or unrecognized rule'; }
+      throw new PotetoAdoptionError(`Cannot promote "${entryId(entry)}" into ${relative}. Its current owner is "${diskOwner}". Refresh the project or choose a distinct filename before promoting.`);
     }
     const after = ruleText(entry);
     if (current.text !== after)

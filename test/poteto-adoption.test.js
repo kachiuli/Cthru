@@ -211,3 +211,17 @@ test('portable IDs remain stable, inferred numeric names become valid, and stale
   assert.equal(preserved.profile.projectId, 'team.core_v1');
   assert.equal(preserved.files.some(file => file.kind === 'profile'), false);
 });
+
+test('promoting a local ID cannot replace the rule already stored under that filename', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-owner-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.poteto', 'rules'), { recursive: true });
+  await writeFile(path.join(root, '.poteto', 'project.yaml'), 'schemaVersion: 1\nprojectId: owner\n');
+  const target = path.join(root, '.poteto', 'rules', 'web-storage.yaml');
+  const original = ruleRaw.replace('id: web-storage', 'id: original-boundary');
+  await writeFile(target, original);
+  const current = await context(root, [{ raw: ruleRaw, rule: parseRule(ruleRaw) }]);
+  await assert.rejects(buildAdoptionPlan(current, { promote: ['web-storage'] }), error =>
+    error.message.includes('original-boundary') && error.message.includes('web-storage.yaml'));
+  assert.equal(await readFile(target, 'utf8'), original);
+});

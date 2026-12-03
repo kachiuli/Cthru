@@ -9,7 +9,7 @@ import { createWorkspace } from './workspace.js';
 import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
-import { deliveryPreview, projectRulePatch } from './poteto-program.js';
+import { deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const iconDirectory = path.join(path.dirname(createRequire(import.meta.url).resolve('lucide-static/package.json')), 'icons');
@@ -166,6 +166,8 @@ export function createApp(workspace, initialError = '') {
                 : workspace.preview(data.raw, data.name);
             case '/api/poteto-delivery':
               return deliveryPreview(workspace.state(), data);
+            case '/api/poteto-maintenance':
+              return projectMaintenance(workspace.state(), data);
             case '/api/poteto-rule-patch':
               return projectRulePatch(workspace.state(), data);
             case '/api/rules':

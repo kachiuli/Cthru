@@ -68,7 +68,7 @@ git apply $patch
 Each accepted requirement lives in `.poteto/rules/<name>.yaml`. Its categories specify relevant Poteto lenses. Its optional `instructions` map gives guidance for `implement`, `review`, and `test`. Its `check` defines what Cthru can evaluate mechanically. Set `authority` in the project profile to the repository-relative paths of accepted guidance documents. Rules use the same path and package selectors as the browser. A project may begin with zero rules. [Example team rule](examples/poteto-web-storage.yaml)
 
 ```sh
-cthru poteto instructions --repo . --path apps/web/new-screen.ts --task implement
+cthru poteto instructions --repo . --task implement --path apps/web/new-screen.ts --path apps/web/test/new-screen.test.ts
 cthru poteto review --repo . --since HEAD
 cthru poteto check --repo .
 cthru poteto sync --repo . --check
@@ -76,11 +76,23 @@ cthru poteto sync --repo . --check
 
 These commands scan the named checkout independently of the browser service. Use `--budget-mib 96` for a larger repository. A new file can receive instructions before it exists. In the browser, open **Rules → Who receives this rule?** and enter the same path and task. **Prepare project patch** exports a proposed change to a project-owned rule. Workspace-only rules retain their local editor.
 
-The profile's `ci` setting supports `advisory`, `all`, or `new`. CI can call `cthru poteto check --repo .` from an existing lint job. For a reviewed debt baseline, inspect `cthru poteto baseline --repo . --format raw`, save the approved UTF-8 JSON as `.poteto/baseline.json`, and commit it. With `new`, a confirmed finding outside that baseline fails the gate. Exit 4 signals a failed gate, and exit 2 signals invalid input or an incomplete required check.
+Repeat `--path` for up to 32 paths to retrieve task instructions with a single scan. To use a common scope and budget in fresh clones, add the following optional fields to `.poteto/project.yaml`.
+
+```yaml
+scan:
+  budgetMiB: 96
+  scope: ["apps/**", "packages/**"]
+```
+
+Explicit command options take precedence for that invocation. An adopted project uses its declared settings and fills any omitted setting with the scanner default (30 MiB and `**`). Workspace-only projects retain their saved scan settings. Responses identify the source of each effective value in `scanSettingsSource`.
+
+The profile's `ci` setting supports `advisory`, `all`, or `new`. CI can call `cthru poteto check --repo .` from an existing lint job. For a reviewed debt baseline, inspect `cthru poteto baseline --repo . --format raw`, save the approved UTF-8 JSON as `.poteto/baseline.json`, and commit it. Capture validates the encoded size against the same 1 MiB limit as the reader. Regenerate and review any legacy baseline that lacks a project ID before using it for a gate.
+
+In **Rules**, project maintenance shows accepted findings, new findings, resolved debt, uncertainty and conflicts. With `ci: new`, a confirmed finding outside the accepted baseline fails the gate. Exit 4 signals a confirmed gate failure. Exit 2 signals invalid input, a contradictory enforced policy or an incomplete required check. A governed source outside the parsing scope stays visible as unevaluated. A stale checkout during evaluation requires a retry.
 
 Use `review --since <commit>` to see what a batch of edits changed. Its `sourceFindingChanges` compares the rules and source at that commit with the current working tree, including untracked source files. It reports added, retained, removed and uncertain findings. An unavailable historical comparison gives a reason. The separate baseline counts show which findings the team previously accepted. After editing a project rule, use `init` to prepare a synchronization patch and `sync --check` to verify the agent instructions.
 
-To pin the tool for teammates or CI, run `npm ci` and `npm pack --pack-destination <existing-directory>` in the Cthru checkout. Install the resulting `cthru-0.2.0.tgz` as a development dependency from a team-accessible location and commit the consumer lockfile. The package includes the built viewer. From that consumer use `npm exec --offline -- cthru poteto help`, or invoke the pinned CLI directly with `node node_modules/cthru/src/cli.js`.
+To pin the tool for teammates or CI, run `npm ci` and `npm pack --pack-destination <existing-directory>` in the Cthru checkout. Install the resulting versioned tarball as a development dependency from a team-accessible location and commit the consumer lockfile. The package includes the built viewer. From that consumer use `npm exec --offline -- cthru poteto help`, or invoke the pinned CLI directly with `node node_modules/cthru/src/cli.js`.
 
 ## Rules and storage
 
@@ -101,6 +113,8 @@ The scanner covers JS, JSX, TS, TSX, and modern module extensions. It inventorie
 For a larger repository, use `node src/cli.js scan "C:\code\subject" --budget-mib 96`. The JSON result reports parsed, excluded, unsupported and skipped files, elapsed scan time and dependency resolution coverage. Optional repeated `--scope` globs select source to parse while retaining the file inventory. Scan settings persist with the checkout.
 
 Workspace manifests and per-project TypeScript settings supply package boundaries, inherited aliases and public exports. When a public export points at an unbuilt output, the inspector shows the declared target and any source association supported by `rootDir` and `outDir`. Review missing configuration, unresolved internal references and computed imports before drawing conclusions about dependencies.
+
+For workspace packages using legacy manifest fields, Cthru distinguishes declaration entries from executable entries. Importer configuration governs resolution through virtual TypeScript roots (`rootDirs`) and Classic sibling imports. The map reports uncertainty when the available source cannot establish a target.
 
 Resolution also follows the importing project's ordered `moduleSuffixes` and the nearest package's exact and single-wildcard `imports` entries such as `#core`. Unavailable targets remain visible in dependency coverage.
 

@@ -442,29 +442,37 @@ export function analyzeRuleRelationships(snapshot, rules) {
       if (fileIds.length > 0) {
         overlaps.push({ ruleIds: [a.rule.id, b.rule.id], fileIds });
       }
-      const oppositeImportRequirements = new Set([a.rule.check?.kind, b.rule.check?.kind]);
-      if (
-        fileIds.length > 0
-        && oppositeImportRequirements.has('forbid-import')
-        && oppositeImportRequirements.has('allow-import')
-      ) {
-        const leftTargets = resolveTargetFileIds(index, a.rule.check);
-        const rightTargets = resolveTargetFileIds(index, b.rule.check);
-        const targetFileIds = [...leftTargets].filter((fileId) => rightTargets.has(fileId));
-        const externalTargets = overlappingExternalTargets(snapshot, a.rule.check, b.rule.check);
-        if (targetFileIds.length > 0 || externalTargets.length > 0) {
-          conflicts.push({
-            ruleIds: [a.rule.id, b.rule.id],
-            sourceFileIds: fileIds,
-            targetFileIds,
-            externalTargets,
-            message: `Rules "${a.rule.id}" and "${b.rule.id}" both forbid and allow the same direct import boundary.`,
-          });
-        }
-      }
+      const conflict = fileIds.length && importConflict(index, a.rule, b.rule);
+      if (conflict) conflicts.push({ ...conflict, sourceFileIds: fileIds });
     }
   }
   return { overlaps, conflicts };
+}
+
+function importConflict(index, left, right) {
+  const kinds = [left.check?.kind, right.check?.kind];
+  if (!kinds.includes('allow-import') || !kinds.includes('forbid-import')) return null;
+  const leftTargets = resolveTargetFileIds(index, left.check);
+  const rightTargets = resolveTargetFileIds(index, right.check);
+  const targetFileIds = [...leftTargets].filter(id => rightTargets.has(id));
+  const externalTargets = overlappingExternalTargets(index.snapshot, left.check, right.check);
+  if (!targetFileIds.length && !externalTargets.length) return null;
+  return { ruleIds: [left.id, right.id], targetFileIds, externalTargets,
+    message: `Rules "${left.id}" and "${right.id}" both forbid and allow the same direct import boundary.` };
+}
+
+// The caller resolves subject membership, including for files that do not exist yet.
+export function createPathConflictResolver(snapshot, rules) {
+  const index = createSnapshotIndex(snapshot);
+  const pairs = [];
+  for (let left = 0; left < rules.length; left++) {
+    for (const right of rules.slice(left + 1)) {
+      const conflict = importConflict(index, rules[left], right);
+      if (conflict) pairs.push(conflict);
+    }
+  }
+  return (applicable, fileId) => pairs.filter(pair => pair.ruleIds.every(id => applicable.has(id)))
+    .map(pair => ({ ...pair, sourceFileIds: fileId ? [fileId] : [] }));
 }
 
 export class RuleValidationError extends Error {

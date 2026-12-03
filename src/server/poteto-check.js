@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { evaluateRule } from './rules.js';
+import { analyzeRuleRelationships, evaluateRule } from './rules.js';
 import { scanRepository } from '../analysis/scanner.js';
 import { loadPotetoProject } from './poteto-project.js';
 
@@ -43,15 +43,29 @@ function evaluatePoteto(context, options) {
   });
   const confirmed = [];
   const unresolved = [];
+  const incompleteSubjects = [];
   for (const { rule, evaluation } of entries) {
     for (const finding of evaluation.findings ?? []) {
       const item = findingRecord(rule, finding, context.snapshot);
       if (finding.status === 'violation-found') confirmed.push(item);
       else if (finding.status === 'unresolved') unresolved.push(item);
     }
+    if (rule.check?.kind === 'forbid-import') {
+      for (const subject of evaluation.evaluations ?? []) {
+        if (!['not-evaluated', 'unresolved'].includes(subject.status)) continue;
+        incompleteSubjects.push(subjectEvaluationRecord(rule, subject, context.snapshot));
+      }
+    }
   }
   confirmed.sort(compareFinding);
   unresolved.sort(compareFinding);
+  incompleteSubjects.sort(compareSubjectEvaluation);
+
+  const relationships = analyzeRuleRelationships(
+    context.snapshot,
+    entries.map((entry) => entry.rule)
+  );
+  const conflicts = relationships.conflicts.map(conflictRecord).sort(compareConflict);
 
   const baseline = normalizeBaseline(context.baseline ?? null, profileId);
   const currentIds = new Set(confirmed.map((item) => item.id));
@@ -66,11 +80,16 @@ function evaluatePoteto(context, options) {
   for (const item of baseline.findings) {
     if (currentIds.has(item.id)) continue;
     const related = unresolved.filter((candidate) => candidate.ruleId === item.ruleId && candidate.sourcePath === item.sourcePath);
+    const incompleteSubject = incompleteSubjects.find(
+      (candidate) => candidate.ruleId === item.ruleId && candidate.sourcePath === item.sourcePath
+    );
     const entry = entriesByRule.get(item.ruleId);
     const file = filesByPath.get(item.sourcePath);
     const scope = entry?.evaluation.scope?.find((subject) => subject.fileId === file?.id);
     const uncertainReason = related.length
       ? 'The governed source has unresolved structural evidence in the current snapshot.'
+      : incompleteSubject
+        ? `The governed source is ${incompleteSubject.status}: ${incompleteSubject.reason}`
       : !entry
         ? 'The baseline rule is absent from the active profile.'
         : !item.ruleFingerprint
@@ -86,20 +105,45 @@ function evaluatePoteto(context, options) {
               : scope?.status !== 'applies'
                 ? 'The source no longer belongs to the current rule scope.'
                 : null;
-    if (uncertainReason) uncertain.push({ ...item, reason: uncertainReason, unresolvedFindingIds: related.map((candidate) => candidate.id) });
-    else resolved.push(item);
+    const debt = {
+      ...item,
+      fileId: file?.id ?? null,
+      selectionId: file?.id ?? null,
+      selectionKind: file ? 'file' : null,
+    };
+    if (uncertainReason) uncertain.push({ ...debt, reason: uncertainReason, unresolvedFindingIds: related.map((candidate) => candidate.id) });
+    else resolved.push(debt);
   }
 
   const policy = normalizePolicy(options.failOn ?? profile.ci?.policy ?? profile.ci ?? 'advisory');
   const enforced = options.enforce === true || policy !== 'advisory';
   const gateFailed = enforced && (policy === 'all' ? confirmed.length > 0 : policy === 'new' && introduced.length > 0);
   const checkedEntries = entries.filter(({ rule }) => rule.check?.kind === 'forbid-import');
-  const incomplete = coverageIncomplete || unresolved.length > 0 || checkedEntries.some(({ evaluation }) =>
-    evaluation.status === 'unresolved' ||
-    evaluation.evaluations?.some((item) => ['unresolved', 'not-evaluated'].includes(item.status))
-  );
+  const policyConflict = conflicts.length > 0;
+  const incomplete = coverageIncomplete || unresolved.length > 0 || incompleteSubjects.length > 0 || uncertain.length > 0;
   const stale = staleRecords(context.agentAnalysis);
-  const collections = { confirmed, unresolved, existing, introduced, resolved, uncertain, staleEvidence: stale };
+  const collections = {
+    confirmed,
+    unresolved,
+    existing,
+    introduced,
+    resolved,
+    uncertain,
+    incompleteSubjects,
+    conflicts,
+    staleEvidence: stale,
+  };
+  const status = policyConflict
+    ? 'policy-conflict'
+    : gateFailed
+      ? 'failed'
+      : incomplete
+        ? 'incomplete'
+        : !checkedEntries.length
+          ? 'not-evaluated'
+          : confirmed.length
+            ? 'findings'
+            : 'clear';
   return {
     schemaVersion: 1,
     profileId,
@@ -107,8 +151,9 @@ function evaluatePoteto(context, options) {
     policy,
     enforced,
     gateFailed,
-    status: gateFailed ? 'failed' : incomplete ? 'incomplete' : !checkedEntries.length ? 'not-evaluated' : confirmed.length ? 'findings' : 'clear',
-    exitCode: gateFailed ? 4 : enforced && incomplete ? 2 : 0,
+    status,
+    exitCode: enforced && policyConflict ? 2 : gateFailed ? 4 : enforced && incomplete ? 2 : 0,
+    policyValid: !policyConflict,
     baseline: {
       present: context.baseline !== null && context.baseline !== undefined,
       findings: baseline.findings.length,
@@ -131,39 +176,63 @@ function publicCheck(result, offset, limit) {
 }
 
 /** Read the optional reviewed baseline without following links outside the subject. */
-export async function readPotetoBaseline(root) {
+export async function readPotetoBaseline(root, expectedHash = undefined) {
   const repositoryRoot = await realpath(path.resolve(root));
   const filename = path.join(repositoryRoot, '.poteto', 'baseline.json');
   let info;
   try {
     info = await lstat(filename);
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (error.code === 'ENOENT') {
+      if (expectedHash !== undefined && expectedHash !== null) throw baselineChanged();
+      return null;
+    }
     throw new PotetoCheckError(`Could not inspect Poteto baseline: ${error.message}`, 'POTETO_BASELINE');
   }
+  if (expectedHash === null) throw baselineChanged();
+  if (expectedHash !== undefined && (typeof expectedHash !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(expectedHash)))
+    throw new PotetoCheckError('Expected baseline hash is invalid.', 'POTETO_BASELINE');
   if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BASELINE_BYTES)
     throw new PotetoCheckError('Poteto baseline must be a regular JSON file no larger than 1 MiB.', 'POTETO_BASELINE');
   const resolved = await realpath(filename);
   if (!inside(repositoryRoot, resolved)) throw new PotetoCheckError('Poteto baseline resolves outside the repository.', 'POTETO_BASELINE');
+  const bytes = await readFile(resolved);
+  const hash = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  if (expectedHash !== undefined && hash !== expectedHash) throw baselineChanged();
   let value;
   try {
-    value = JSON.parse(await readFile(resolved, 'utf8'));
+    value = JSON.parse(bytes.toString('utf8'));
   } catch (error) {
     throw new PotetoCheckError(`Poteto baseline is invalid JSON: ${error.message}`, 'POTETO_BASELINE');
   }
   return normalizeBaseline(value, null);
 }
 
+function baselineChanged() {
+  return Object.assign(
+    new PotetoCheckError('Poteto baseline changed. Refresh before using this maintenance result.', 'RULES_STALE'),
+    { status: 409 }
+  );
+}
+
 /** Return reproducible baseline content; the caller decides whether to write it. */
 export function capturePotetoBaseline(context) {
   validateContext(context);
   const profile = context.potetoProject?.profile ?? context.project?.profile ?? context.project ?? {};
-  return {
+  const baseline = {
     schemaVersion: 1,
     profileId: profile.projectId ?? profile.profileId ?? null,
     snapshotRevision: context.snapshot.revision ?? null,
-    findings: collectConfirmed(context),
+    findings: collectConfirmed(context).map(compactBaselineFinding),
   };
+  const bytes = Buffer.byteLength(JSON.stringify(baseline, null, 2) + '\n');
+  if (bytes > MAX_BASELINE_BYTES) {
+    throw new PotetoCheckError(
+      `The proposed Poteto baseline is ${bytes} bytes and exceeds the ${MAX_BASELINE_BYTES}-byte limit. Narrow the rule scopes or resolve findings before capturing it.`,
+      'POTETO_BASELINE'
+    );
+  }
+  return baseline;
 }
 
 /** Review tracked and untracked working-tree changes since a Git commit. */
@@ -178,7 +247,7 @@ export async function potetoReview(context, options = {}) {
   const affected = affectedFiles(context.snapshot, changedPaths, configurationChanges, changes);
   const affectedIds = new Set(affected.map((item) => item.fileId));
   const evaluated = evaluatePoteto(context, options);
-  const filtered = filterCheck(evaluated, affectedIds, options);
+  const filtered = filterCheck(evaluated, affectedIds, changedPaths, options);
   const baseComparison = await compareBaseSnapshot(context, baseCommit, changes, configurationChanges, options);
   const stale = staleRecords(context.agentAnalysis).filter((record) =>
     configurationChanges.length || record.fileIds.some((fileId) => affectedIds.has(fileId))
@@ -195,8 +264,12 @@ export async function potetoReview(context, options = {}) {
       : [];
   });
   const comparisonIncomplete = baseComparison.status !== 'compared';
-  const reviewStatus = filtered.gateFailed ? 'failed' : comparisonIncomplete ? 'incomplete' : filtered.status;
-  const reviewExitCode = filtered.gateFailed ? 4 : filtered.enforced && comparisonIncomplete ? 2 : filtered.exitCode;
+  const reviewStatus = ['failed', 'policy-conflict'].includes(filtered.status)
+    ? filtered.status
+    : comparisonIncomplete
+      ? 'incomplete'
+      : filtered.status;
+  const reviewExitCode = filtered.exitCode || (filtered.enforced && comparisonIncomplete ? 2 : 0);
   return {
     ...filtered,
     status: reviewStatus,
@@ -246,9 +319,12 @@ async function compareBaseSnapshot(context, since, changes, configurationChanges
     const changedRuleIds = differingRules(baseRules, context.rules);
     const renamed = new Map(changes.filter((item) => item.status === 'renamed').map((item) => [item.previousPath, item.path]));
     const direct = new Set(changes.flatMap((item) => [item.path, item.previousPath]).filter(Boolean));
-    const baseIncomplete = snapshotIncomplete(baseSnapshot) || base.collections.unresolved.length > 0;
-    const currentIncomplete = snapshotIncomplete(context.snapshot) || current.collections.unresolved.length > 0;
     const relevant = (item) => direct.has(item.sourcePath) || direct.has(item.targetPath) || configurationChanges.length > 0 || changedRuleIds.has(item.ruleId);
+    const relevantIncomplete = (result) =>
+      result.collections.unresolved.some(relevant) ||
+      result.collections.incompleteSubjects.some(relevant);
+    const baseIncomplete = snapshotIncomplete(baseSnapshot) || relevantIncomplete(base);
+    const currentIncomplete = snapshotIncomplete(context.snapshot) || relevantIncomplete(current);
     const annotate = (item, kind) => ({
       ...item,
       changeKind: changedRuleIds.has(item.ruleId)
@@ -272,8 +348,8 @@ async function compareBaseSnapshot(context, since, changes, configurationChanges
       baseRevision: baseSnapshot.revision,
       rulePolicy: historicalRulesLoaded ? 'base commit and working-tree definitions' : 'current workspace definitions applied to both snapshots',
       reasons: [
-        ...(baseIncomplete ? ['The base snapshot has incomplete structural coverage.'] : []),
-        ...(currentIncomplete ? ['The current snapshot has incomplete structural coverage.'] : []),
+        ...(baseIncomplete ? ['The base snapshot cannot completely evaluate the affected governed subjects.'] : []),
+        ...(currentIncomplete ? ['The current snapshot cannot completely evaluate the affected governed subjects.'] : []),
         ...(!historicalRulesLoaded && changedRuleIds.size ? ['Historical rule definitions were unavailable; rule-definition changes are conservative.'] : []),
       ],
       counts: { added: added.length, retained: retained.length, removed: removed.length, uncertain: uncertain.length },
@@ -510,13 +586,22 @@ function nulStrings(value) {
 
 function affectedFiles(snapshot, changedPaths, configChanges, changes) {
   const filesByPath = new Map(snapshot.files.map((file) => [cleanPath(file.path), file]));
+  const filesById = new Map(snapshot.files.map((file) => [file.id, file]));
   const affected = new Map();
   for (const changedPath of changedPaths) {
     const file = filesByPath.get(cleanPath(changedPath));
     if (file) addAffected(affected, file, 'changed-source');
   }
   if (configChanges.length) {
-    for (const file of snapshot.files) if (file.supported) addAffected(affected, file, 'configuration-context');
+    for (const file of snapshot.files) addAffected(affected, file, 'configuration-context');
+  }
+  const changedFileIds = new Set(
+    [...changedPaths].map((changedPath) => filesByPath.get(cleanPath(changedPath))?.id).filter(Boolean)
+  );
+  for (const edge of snapshot.edges ?? []) {
+    if (!changedFileIds.has(edge.targetId)) continue;
+    const source = filesById.get(edge.sourceId);
+    if (source) addAffected(affected, source, 'dependency-target-change');
   }
   if (changes.some((change) => ['deleted', 'renamed'].includes(change.status))) {
     const sourceIds = new Set((snapshot.edges ?? []).map((edge) => edge.sourceId));
@@ -530,23 +615,30 @@ function addAffected(map, file, reason) {
   map.get(file.id).reasons.add(reason);
 }
 
-function filterCheck(check, affectedIds, options) {
+function filterCheck(check, affectedIds, affectedPaths, options) {
   const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
   const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
   const collections = {};
-  for (const key of ['confirmed', 'unresolved', 'existing', 'introduced', 'resolved', 'uncertain']) {
-    collections[key] = check.collections[key].filter((item) => !item.fileId || affectedIds.has(item.fileId));
+  for (const key of ['confirmed', 'unresolved', 'existing', 'introduced', 'resolved', 'uncertain', 'incompleteSubjects']) {
+    collections[key] = check.collections[key].filter((item) =>
+      item.fileId ? affectedIds.has(item.fileId) : affectedPaths.has(item.sourcePath)
+    );
   }
+  // A contradictory rule set is invalid project input even when this batch did not edit its subjects.
+  collections.conflicts = check.collections.conflicts;
   const gateFailed = check.enforced && (check.policy === 'all'
     ? collections.confirmed.length > 0
     : check.policy === 'new' && collections.introduced.length > 0);
-  const incomplete = collections.unresolved.length > 0 || (check.coverage.skippedFiles > 0 && affectedIds.size > 0);
+  const policyConflict = collections.conflicts.length > 0;
+  const incomplete = collections.unresolved.length > 0 || collections.incompleteSubjects.length > 0 || collections.uncertain.length > 0 ||
+    (check.coverage.skippedFiles > 0 && affectedIds.size > 0);
   const { collections: ignored, ...summary } = check;
   return {
     ...summary,
     gateFailed,
-    status: gateFailed ? 'failed' : incomplete ? 'incomplete' : check.coverage.deterministicRules === 0 ? 'not-evaluated' : collections.confirmed.length ? 'findings' : 'clear',
-    exitCode: gateFailed ? 4 : check.enforced && incomplete ? 2 : 0,
+    status: policyConflict ? 'policy-conflict' : gateFailed ? 'failed' : incomplete ? 'incomplete' : check.coverage.deterministicRules === 0 ? 'not-evaluated' : collections.confirmed.length ? 'findings' : 'clear',
+    exitCode: check.enforced && policyConflict ? 2 : gateFailed ? 4 : check.enforced && incomplete ? 2 : 0,
+    policyValid: !policyConflict,
     counts: Object.fromEntries(Object.entries(collections).map(([key, items]) => [key, items.length])),
     ...Object.fromEntries(Object.entries(collections).map(([key, items]) => [key, page(items, offset, limit)])),
   };
@@ -581,6 +673,44 @@ function findingRecord(rule, finding, snapshot) {
   };
 }
 
+function compactBaselineFinding(finding) {
+  return {
+    id: finding.id,
+    ruleId: finding.ruleId,
+    sourcePath: finding.sourcePath,
+    ruleFingerprint: finding.ruleFingerprint,
+  };
+}
+
+function subjectEvaluationRecord(rule, evaluation, snapshot) {
+  const file = snapshot.files.find((candidate) => candidate.id === evaluation.fileId);
+  const sourcePath = cleanPath(evaluation.path ?? file?.path ?? evaluation.fileId);
+  return {
+    id: `evaluation:${createHash('sha256').update(JSON.stringify([rule.id, sourcePath, evaluation.status])).digest('hex').slice(0, 24)}`,
+    ruleId: rule.id,
+    fileId: evaluation.fileId,
+    sourcePath,
+    status: evaluation.status,
+    reason: evaluation.reason,
+    selectionId: evaluation.fileId,
+    selectionKind: 'file',
+  };
+}
+
+function conflictRecord(conflict) {
+  const identity = [conflict.ruleIds, conflict.sourceFileIds, conflict.targetFileIds, conflict.externalTargets];
+  return {
+    id: `conflict:${createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24)}`,
+    ruleIds: conflict.ruleIds,
+    sourceFileIds: conflict.sourceFileIds,
+    targetFileIds: conflict.targetFileIds,
+    externalTargets: conflict.externalTargets,
+    message: conflict.message,
+    selectionId: conflict.ruleIds[0],
+    selectionKind: 'rule',
+  };
+}
+
 function stableMessage(message) {
   return String(message ?? '').replace(/"[^"]+"/g, '"<reference>"');
 }
@@ -607,17 +737,52 @@ function normalizeBaseline(value, profileId) {
   if (value === null || value === undefined) return { schemaVersion: 1, profileId, findings: [] };
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.schemaVersion !== 1 || !Array.isArray(value.findings))
     throw new PotetoCheckError('Poteto baseline must use schemaVersion 1 and contain a findings array.', 'POTETO_BASELINE');
-  if (profileId && value.profileId && value.profileId !== profileId)
-    throw new PotetoCheckError('Poteto baseline belongs to a different profile.', 'POTETO_BASELINE');
+  if (profileId && value.profileId !== profileId) {
+    const reason = value.profileId ? 'belongs to a different profile' : 'has no project identity';
+    throw new PotetoCheckError(
+      `Poteto baseline ${reason}. Regenerate it for profile ${profileId} before using reviewed debt.`,
+      'POTETO_BASELINE'
+    );
+  }
   const ids = new Set();
   const findings = value.findings.map((finding, index) => {
-    if (!finding || typeof finding !== 'object' || typeof finding.id !== 'string' || typeof finding.ruleId !== 'string' || typeof finding.sourcePath !== 'string')
+    if (!finding || typeof finding !== 'object' || Array.isArray(finding) ||
+        typeof finding.id !== 'string' || !finding.id || finding.id.length > 200 ||
+        typeof finding.ruleId !== 'string' || !finding.ruleId || finding.ruleId.length > 200 ||
+        typeof finding.sourcePath !== 'string')
       throw new PotetoCheckError(`Poteto baseline finding ${index} is invalid.`, 'POTETO_BASELINE');
     if (ids.has(finding.id)) throw new PotetoCheckError(`Poteto baseline repeats finding ID ${finding.id}.`, 'POTETO_BASELINE');
     ids.add(finding.id);
-    return { ...finding, sourcePath: cleanPath(finding.sourcePath) };
+    const sourcePath = baselinePath(finding.sourcePath, `finding ${index} sourcePath`);
+    if (finding.ruleFingerprint !== undefined &&
+        (typeof finding.ruleFingerprint !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(finding.ruleFingerprint))) {
+      throw new PotetoCheckError(`Poteto baseline finding ${index} has an invalid rule fingerprint.`, 'POTETO_BASELINE');
+    }
+    return {
+      id: finding.id,
+      ruleId: finding.ruleId,
+      sourcePath,
+      ...(finding.ruleFingerprint ? { ruleFingerprint: finding.ruleFingerprint } : {}),
+    };
   });
-  return { schemaVersion: 1, profileId: value.profileId ?? profileId, snapshotRevision: value.snapshotRevision ?? null, findings };
+  if (value.profileId !== null && value.profileId !== undefined &&
+      (typeof value.profileId !== 'string' || !value.profileId || value.profileId.length > 200)) {
+    throw new PotetoCheckError('Poteto baseline profileId is invalid.', 'POTETO_BASELINE');
+  }
+  if (value.snapshotRevision !== null && value.snapshotRevision !== undefined &&
+      (typeof value.snapshotRevision !== 'string' || value.snapshotRevision.length > 500)) {
+    throw new PotetoCheckError('Poteto baseline snapshotRevision is invalid.', 'POTETO_BASELINE');
+  }
+  return { schemaVersion: 1, profileId: value.profileId ?? null, snapshotRevision: value.snapshotRevision ?? null, findings };
+}
+
+function baselinePath(value, label) {
+  const normalized = cleanPath(value);
+  if (!normalized || normalized.startsWith('/') || /^[a-z]:/i.test(normalized) ||
+      normalized.split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw new PotetoCheckError(`Poteto baseline ${label} must be a safe repository-relative path.`, 'POTETO_BASELINE');
+  }
+  return normalized;
 }
 
 function coverageSummary(snapshot, entries) {
@@ -651,6 +816,14 @@ function page(items, offset, limit) {
 
 function compareFinding(left, right) {
   return left.ruleId.localeCompare(right.ruleId) || left.sourcePath.localeCompare(right.sourcePath) || left.id.localeCompare(right.id);
+}
+
+function compareSubjectEvaluation(left, right) {
+  return left.ruleId.localeCompare(right.ruleId) || left.sourcePath.localeCompare(right.sourcePath) || left.status.localeCompare(right.status);
+}
+
+function compareConflict(left, right) {
+  return left.ruleIds.join('\0').localeCompare(right.ruleIds.join('\0')) || left.id.localeCompare(right.id);
 }
 
 function normalizePolicy(value) {

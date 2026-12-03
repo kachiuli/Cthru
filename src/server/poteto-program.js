@@ -1,10 +1,10 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { scanRepository } from '../analysis/scanner.js';
+import { scanRepository, workingTreeRevision } from '../analysis/scanner.js';
 import { markAgentAnalysisStale, repositoryId } from './agent-analysis.js';
-import { scanSettings, scannerOptions } from './scan-settings.js';
+import { effectiveScanSettings, scannerOptions } from './scan-settings.js';
 import { checkoutDirectory, readSavedCheckout, readWorkspaceRules } from './workspace.js';
-import { loadPotetoProject, instructionsForPath } from './poteto-project.js';
+import { loadPotetoProject, readProjectProfile, instructionsForPath, instructionsForPaths } from './poteto-project.js';
 import { buildAdoptionPlan, checkPotetoSync, createFilePatch } from './poteto-adoption.js';
 import { potetoCheck, potetoReview, capturePotetoBaseline, readPotetoBaseline } from './poteto-check.js';
 import { parseRule, validateRuleSelectors } from './rules.js';
@@ -19,12 +19,17 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
   const root = await realpath(path.resolve(requestedRoot));
   const needsLocal = ['init', 'instructions', 'review'].includes(operation);
   const saved = needsLocal ? (await readSavedCheckout(root))?.state : null;
-  const selectedSettings = scanSettings(settings, saved?.snapshot?.scanSettings);
+  const header = await readProjectProfile(root);
+  if (header.errors.length) throw invalid(header.errors.join('\n'));
+  const { settings: selectedSettings, sources } = effectiveScanSettings(settings, header, saved?.snapshot?.scanSettings);
   const started = performance.now();
   const snapshot = await scanRepository(root, scannerOptions(selectedSettings));
   snapshot.scanSettings = selectedSettings;
+  snapshot.scanSettingsSource = sources;
   snapshot.scanElapsedMs = Math.round(performance.now() - started);
   const portable = await loadPotetoProject(root, snapshot);
+  if (header.present !== portable.present || header.profileRaw !== portable.profileRaw)
+    throw Object.assign(new Error('Project profile changed during the scan. Retry the command.'), {code:'RULES_STALE',status:409});
   if (portable.errors.length) throw invalid(portable.errors.join('\n'));
   if (!portable.present && !['init','instructions'].includes(operation))
     throw invalid('No .poteto/project.yaml in this checkout. Preview adoption with cthru poteto init --repo .');
@@ -43,7 +48,7 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
   const agentAnalysis = operation === 'review' && saved?.agentAnalysis
     ? markAgentAnalysisStale(saved.agentAnalysis, snapshot, rulesForFreshness, saved.snapshot)
     : undefined;
-  const baseline = ['check','review'].includes(operation) ? await readPotetoBaseline(root) : null;
+  const baseline = ['check','review'].includes(operation) ? await readSnapshotBaseline(snapshot) : null;
   return { root, snapshot, project: portable.profile, rules: activeRules, localRules: local.rules, baseline,
     localErrors: local.ruleErrors, agentAnalysis,
     repositoryId: repositoryId(snapshot) };
@@ -52,6 +57,7 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
 export async function runPotetoOperation(operation, context, options = {}) {
   const common = { repositoryId: context.repositoryId, projectId: context.project?.projectId ?? null,
     snapshotRevision: context.snapshot.revision, scanSettings: context.snapshot.scanSettings,
+    scanSettingsSource: context.snapshot.scanSettingsSource,
     scanElapsedMs: context.snapshot.scanElapsedMs, scanCoverage: context.snapshot.coverage };
   switch (operation) {
     case 'init':
@@ -60,10 +66,13 @@ export async function runPotetoOperation(operation, context, options = {}) {
           ruleId: entry.rule.id, title: entry.rule.title, stale: entry.stale,
           alreadyInProject: context.rules.some(rule => rule.rule.id === entry.rule.id),
         })), workspaceWarnings: context.localErrors };
-    case 'instructions':
+    case 'instructions': {
+      const paths = options.paths ?? [options.path];
+      const results = instructionsForPaths(context.snapshot, context.rules, paths, options.task);
       return { ...common, source: context.project ? 'project' : 'workspace-preview', authority: context.project?.authority ?? [],
         workspaceWarnings: context.project ? [] : context.localErrors,
-        ...instructionsForPath(context.snapshot, context.rules, options.path, options.task) };
+        ...(paths.length === 1 ? results[0] : { task: options.task, results }) };
+    }
     case 'check':
       return { ...common, ...(await potetoCheck(context, options)) };
     case 'review': {
@@ -92,6 +101,31 @@ export async function runPotetoOperation(operation, context, options = {}) {
   }
 }
 
+function readSnapshotBaseline(snapshot) {
+  const file = snapshot.files.find(item => item.path === '.poteto/baseline.json');
+  return readPotetoBaseline(snapshot.root, file?.hash ?? null);
+}
+
+// A historical diff may take time. Check the live input before returning a gate or debt baseline.
+export async function confirmPotetoRevision(context) {
+  const current = await workingTreeRevision(context.root, scannerOptions(context.snapshot.scanSettings));
+  if (current !== context.snapshot.revision)
+    throw Object.assign(new Error('Checkout changed during evaluation. Retry against the current files.'), {code:'SNAPSHOT_STALE',status:409});
+}
+
+export async function projectMaintenance(state, options = {}) {
+  const project = state.potetoProject?.profile;
+  if (!project || state.potetoProject.errors?.length) throw invalid('Refresh or repair the project profile and rules to evaluate CI.');
+  const rules = state.rules.filter(entry => entry.source === 'project');
+  const context = { project, root: state.snapshot.root, snapshot: state.snapshot, rules,
+    baseline: await readSnapshotBaseline(state.snapshot) };
+  const report = potetoCheck(context, { limit: options.limit, offset: options.offset });
+  const sync = await checkPotetoSync(context);
+  return { ...report, profile: project, stateRevision: state.stateRevision,
+    scanSettings: state.snapshot.scanSettings, scanSettingsSource: state.snapshot.scanSettingsSource,
+    sync: { ok: sync.ok, files: sync.files.map(item => item.path), warnings: sync.warnings } };
+}
+
 export async function projectRulePatch(state, { ruleId, previousRaw, raw }) {
   const previousProject = { ...state.potetoProject, rules: state.rules.filter(entry => entry.source === 'project') };
   const loaded = await loadPotetoProject(state.snapshot.root, state.snapshot, previousProject);
@@ -104,7 +138,13 @@ export async function projectRulePatch(state, { ruleId, previousRaw, raw }) {
   if (!current && state.rules.some(entry => entry.rule.id === rule.id)) throw invalid('That rule ID already exists.');
   const name = current?.name ?? rule.id + '.yaml';
   if (!/^[a-zA-Z0-9_.-]{1,240}\.ya?ml$/i.test(name)) throw invalid('Choose a shorter project rule ID or filename.');
-  const live = loaded.rules.find(entry => entry.name === name);
+  const live = loaded.rules.find(entry => entry.name === name) ??
+    loaded.rules.find(entry => entry.name.toLowerCase() === name.toLowerCase());
+  if (live && (!current || live.rule.id !== current.rule.id))
+    throw Object.assign(new Error(`Cannot write "${rule.id}" into ${name}. That file belongs to "${live.rule.id}".`),
+      { code: 'RULES_STALE', status: 409 });
+  if (current && live?.name !== current.name)
+    throw Object.assign(new Error('The project rule file moved or was removed. Refresh before exporting.'), {code:'RULES_STALE',status:409});
   const before = live?.diskRaw ?? live?.raw ?? null;
   const target = live?.projectPath ?? '.poteto/rules/' + name;
   const otherErrors = loaded.errors.filter(message => !(current?.stale && message.startsWith(target + ' — ')));
@@ -117,9 +157,11 @@ export async function projectRulePatch(state, { ruleId, previousRaw, raw }) {
 export async function deliveryPreview(state, options) {
   const entry = state.rules.find(item => item.rule.id === options.ruleId);
   if (!entry) throw invalid('Unknown rule.');
-  const resolved = instructionsForPath(state.snapshot, [entry], options.path, options.task);
-  const matching = resolved.matches[0];
-  const record = matching ?? resolved.excluded[0] ?? resolved.uncertain[0] ?? resolved.skippedTask[0];
+  const candidates = entry.source === 'project' ? state.rules.filter(item => item.source === 'project') : state.rules;
+  const resolved = instructionsForPath(state.snapshot, candidates, options.path, options.task);
+  const selected = item => item.ruleId === entry.rule.id;
+  const matching = resolved.matches.find(selected);
+  const record = matching ?? resolved.excluded.find(selected) ?? resolved.uncertain.find(selected) ?? resolved.skippedTask.find(selected);
   const scopeLabel = entry.stale ? 'Last valid rule · needs refresh' : {
     applies: 'Governed path', excluded: 'Explicitly excluded', uncertain: 'Scope uncertain',
   }[record?.status] ?? 'Outside rule scope';
@@ -141,6 +183,8 @@ export async function deliveryPreview(state, options) {
   return {
     ruleId: entry.rule.id, scopeLabel, reason: record?.reason ?? 'No inclusion matches this repository-relative path.',
     instruction: entry.stale ? null : matching?.instruction, agents: matching && !entry.stale ? profile?.agents ?? [] : [],
+    configuredAgents: profile?.agents ?? [], governed: applies, task: options.task, taskGuidance: matching?.instruction ?? null,
+    conflicts: resolved.conflicts.filter(conflict => conflict.ruleIds.includes(entry.rule.id)),
     localPreview: !profile,
     checkDescription,
     ciDescription: ({ advisory: 'Advisory report', all: 'Gate confirmed violations', new: 'Gate findings above the reviewed baseline' })[profile?.ci] ?? 'Local workspace preview',
