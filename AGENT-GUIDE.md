@@ -2,23 +2,29 @@
 
 Use this workflow when the user asks for a repository map, a feature or function explanation, a communication trace, rule scope, or a map refresh. Codex with a local shell is a supported host. Run the commands yourself and give the user the viewer address. The browser and CLI communicate with the same local Cthru service. The host chat supplies the interpretation.
 
-## Investigate and submit
+The browser has a **User guide** for the person exploring the map. This file is the operational guide for the agent producing and maintaining the analysis.
 
-For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients and exclusions before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
-
-Before editing an adopted project, retrieve guidance for the paths you expect to touch in one scan. For example, run `cthru poteto instructions --repo . --task implement --path src/reader.ts --path tests/reader.test.ts`. Use up to 32 paths, including prospective files. A batch returns one entry per distinct path under `results`. A single path keeps the original response shape. Use `review` during review and `test` when designing verification.
-
-Inspect each path's scope reason, authority references and `conflicts`. When two requirements contradict each other, report their IDs and disputed target to the project owner. Continue with unaffected rules. A governed path in `skippedTask` still has an applicable requirement but supplies no extra instruction for that task.
-
-After a meaningful batch of edits, run `cthru poteto review --repo <checkout> --since <commit>` at the Git root. Read `sourceFindingChanges` for changes since that commit and the baseline counts for previously accepted debt. Use `--limit` and `--offset` to page results. Refresh stale interpretations against cited source. Inspect agent-file drift with `cthru poteto sync --check --repo <checkout>` and use `init` to prepare a repair patch. Submit recorded execution outcomes with `verification-import`.
+## Map or enrich a repository
 
 1. Run `cthru scan <subject-path>`. If using an unlinked checkout, substitute `node <Cthru-installation>/src/cli.js` for `cthru` throughout. Verify the returned root. The viewer URL is loopback on the machine running that command. Installation and build commands belong in the **Cthru checkout**.
-2. Find IDs with `cthru snapshot --kind component` or `cthru snapshot --query <name>`. Page with `--offset` and `--limit`. Get `cthru context <id>` for the selection’s files, incident edges, evidence and rules. Read specific lines with `cthru source <file-id> --start 80 --end 115`. `cthru search <literal> --file <file-id>` reports the covered range and the next line to search. Cite the raw IDs returned by Cthru.
+2. Find IDs with `cthru snapshot --kind component` or `cthru snapshot --query <name>`. Page with `--offset` and `--limit`. Get `cthru context <id>` for the selection’s files, incident edges, evidence and rules. Read specific lines with `cthru source <file-id> --start 80 --end 115`, or search within a file with `cthru search <literal> --file <file-id>`. Follow the returned cursor when an excerpt or search window spans multiple responses. Cite the raw IDs returned by Cthru.
 3. For a first overview, group a few areas whose responsibilities you can explain from source. For a connection, read both ends. For example, trace a UI action through its request helper to the matching route and response. Describe the return value as a contract output. Add a call, API, event, or data-access edge when there is separate evidence for that relationship.
 4. Run `cthru template`. Keep its checkout identity, snapshot fingerprint, and state revision. Fill only the record arrays you investigated. Save UTF-8 JSON in a temporary file **outside the subject**, or use stdin. Run `cthru submit <update.json>`. On success, query `cthru analysis --query <id>` and ask the user to refresh the viewer. Submissions upsert by stable record ID; empty arrays leave existing records in place.
 5. After a meaningful batch of source edits, run `cthru refresh <subject-path>` and inspect the `stale` flags in `cthru analysis`. Re-read affected source before submitting replacements. On a validation error, inspect the CLI error or `cthru errors`. On a revision conflict, inspect intervening updates and obtain a fresh template. Reconcile the records before resubmitting.
 
 Give the user a link to the selection you investigated with `cthru viewer --selection '<stable-node-or-relationship-id>'`. The returned `viewerUrl` opens that item's inspector. Use the same active checkout for the link. **Refresh** loads a submitted interpretation or YAML edit. **Rescan source** in the browser and `cthru refresh <path>` in the CLI rebuild structure after code changes.
+
+A map update is complete when the submitted records can be queried from the shared workspace, the viewer link opens the intended selection, every interpretation has source evidence, and any uncertainty or stale status remains visible.
+
+## Use project Poteto rules
+
+For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients and exclusions before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
+
+Before editing an adopted project, retrieve guidance for the paths you expect to touch in one scan. For example, run `cthru poteto instructions --repo . --task implement --path src/reader.ts --path tests/reader.test.ts`. Use up to 32 paths, including prospective files. A batch returns one entry per distinct path under `results`. A single path keeps the original response shape. Use `review` during review and `test` when designing verification.
+
+Inspect each path's scope reason, authority references, and `conflicts`. When two requirements contradict each other, report their IDs and disputed target to the project owner. Continue with unaffected rules. A governed path in `skippedTask` still has an applicable requirement but supplies no extra instruction for that task.
+
+After a meaningful batch of edits, run `cthru poteto review --repo <checkout> --since <commit>` at the Git root. Read `sourceFindingChanges` for changes since that commit and the baseline counts for previously accepted debt. Use `--limit` and `--offset` to page results. Refresh stale interpretations against cited source. Inspect agent-file drift with `cthru poteto sync --check --repo <checkout>` and use `init` to prepare a repair patch. Submit recorded execution outcomes with `verification-import`.
 
 ## Larger workspaces
 

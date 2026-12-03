@@ -1,0 +1,75 @@
+export function renderUserGuide() {
+  return `<article class="user-guide" aria-labelledby="user-guide-title">
+    <header class="user-guide-hero">
+      <h2 id="user-guide-title" tabindex="-1">Cthru user guide</h2>
+      <button type="button" class="button" id="close-user-guide" data-action="close">Close guide</button>
+    </header>
+
+    <div class="user-guide-intro">
+      <p>Use Cthru to open a local JavaScript or TypeScript repository, follow its architecture, and add source-backed explanations from your coding agent.</p>
+    </div>
+
+    <nav class="user-guide-jump" aria-label="Guide sections">
+      <button type="button" data-guide-section="guide-first-map">First map</button>
+      <button type="button" data-guide-section="guide-explore">Explore</button>
+      <button type="button" data-guide-section="guide-agent">Use your agent</button>
+      <button type="button" data-guide-section="guide-poteto">Poteto</button>
+      <button type="button" data-guide-section="guide-rules">Rules</button>
+      <button type="button" data-guide-section="guide-refresh">Keep it current</button>
+    </nav>
+
+    <div class="user-guide-body">
+        <section>
+          <h3 id="guide-first-map" tabindex="-1">Open your first map</h3>
+          <ol class="user-guide-steps">
+            <li><strong>Choose Open repository.</strong> Enter a path on the same computer that is running Cthru.</li>
+            <li><strong>Wait for the scan.</strong> Cthru reads source and configuration without installing or running the repository.</li>
+            <li><strong>Check Repository totals.</strong> Coverage notices tell you which files the scanner skipped and which references it could not resolve.</li>
+          </ol>
+        </section>
+
+        <section>
+          <h3 id="guide-explore" tabindex="-1">Explore a function and its connections</h3>
+          <p>Begin in <strong>Structure</strong>. Use <strong>Expand</strong> on a package or directory, then on a file. Select a function to see its signature and declared inputs. If you see <strong>No explanation yet</strong>, choose <strong>Prepare agent request</strong> to ask what the function does. When your agent has grouped files by purpose, choose <strong>Features</strong> to explore those groups.</p>
+          <p>Select a line on the canvas or a row under <strong>Connections</strong> to inspect its direction, type, operation, and evidence. Use <strong>Neighbors</strong> for nearby dependencies, <strong>Fit</strong> to reset the canvas, and <strong>Browse hidden nodes</strong> when a busy map omits items.</p>
+        </section>
+
+        <section>
+          <h3 id="guide-agent" tabindex="-1">Ask your coding agent for an explanation</h3>
+          <ol class="user-guide-steps">
+            <li>Select the area or connection you want explained.</li>
+            <li>Choose <strong>Use coding agent</strong> and copy the prepared request into the coding-agent chat that can access the repository.</li>
+            <li>After the agent submits its source-backed findings, choose <strong>Refresh</strong>.</li>
+          </ol>
+          <aside class="user-guide-note"><strong>Example request</strong><br>“Use Cthru to explain this selection’s responsibility, inputs, outputs, effects, and important connections. Cite the source you used and submit the result to the map.”</aside>
+          <p>Your existing coding chat does the investigation. This workflow needs no separate model API key.</p>
+        </section>
+
+        <section>
+          <h3 id="guide-poteto" tabindex="-1">Use the four Poteto lenses</h3>
+          <dl class="user-guide-definitions">
+            <div><dt>Codebase</dt><dd>Files, responsibilities, exports, and coverage.</dd></div>
+            <div><dt>Static analysis</dt><dd>Dependencies, investigated connections, and findings.</dd></div>
+            <div><dt>Verification</dt><dd>Test candidates and recorded runs. A discovered test has not necessarily passed.</dd></div>
+            <div><dt>Prose</dt><dd>Instructions, requirements, and source-linked guidance.</dd></div>
+          </dl>
+          <p>The lenses follow the map selection. Choose <strong>Repository-wide results</strong> for the full inventory, then <strong>Use map selection</strong> to return to one area.</p>
+        </section>
+
+        <section>
+          <h3 id="guide-rules" tabindex="-1">Preview and share rules</h3>
+          <p>Open <strong>Rules</strong>, create or edit a requirement, then choose <strong>Preview scope</strong>. Check included and excluded subjects, scope changes, confirmed findings, and unresolved evidence before saving.</p>
+          <p>Choose <strong>Save rule</strong> to keep a local rule in your Cthru workspace. For a project-owned rule, <strong>Prepare project patch</strong> gives your team an edit to review and apply. A rule can give your agent instructions for coding or review. Add a check when Cthru can verify the requirement, such as a ban on direct imports between two folders.</p>
+        </section>
+
+        <section>
+          <h3 id="guide-refresh" tabindex="-1">Refresh after analysis, rescan after code changes</h3>
+          <div class="user-guide-compare">
+            <article><strong>Refresh</strong><p>Loads saved agent analysis and rule-file edits from the shared Cthru workspace.</p></article>
+            <article><strong>Rescan source</strong><p>Open the menu beside Refresh and choose this after changing code or configuration.</p></article>
+          </div>
+          <p><strong>Inferred</strong> means the agent interpreted the cited source. <strong>Unresolved</strong> means the available evidence leaves a question open. If an interpretation says <strong>Needs refresh</strong>, ask the agent to recheck its evidence and submit an updated explanation.</p>
+        </section>
+    </div>
+  </article>`;
+}

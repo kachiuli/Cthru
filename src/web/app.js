@@ -4,6 +4,7 @@ import './investigations.css';
 import './lenses.css';
 import './inspector.css';
 import './rule-view.css';
+import './user-guide.css';
 import { selectionFragment } from '../viewer-link.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import {
@@ -27,6 +28,7 @@ import { renderRules, openRuleEditor } from './rule-view.js';
 import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
+import { renderUserGuide } from './user-guide.js';
 import {
   investigationChoices,
   investigationNeedsWorkspaceRefresh,
@@ -699,6 +701,14 @@ async function act(el) {
     return;
   }
   if (app.classList.contains('nav-open')) setNavigation(false);
+  if (a === 'user-guide') {
+    dialog.className = 'user-guide-dialog';
+    dialog.setAttribute('aria-labelledby', 'user-guide-title');
+    dialog.innerHTML = renderUserGuide();
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    return;
+  }
   if (a === 'open') return openPath();
   if (a === 'workbench-pane') {
     workbenchPane = id;
@@ -1115,12 +1125,20 @@ document.addEventListener('cthru:rule-preview', (event) => {
   });
 });
 dialog.addEventListener('click', (e) => {
+  const sectionId = e.target.closest('[data-guide-section]')?.dataset.guideSection;
+  if (sectionId) {
+    const heading = document.getElementById(sectionId);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: 'start' });
+    return;
+  }
   if (e.target === dialog) {
     const r = dialog.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
       dialog.close();
   }
 });
+dialog.addEventListener('close', () => dialog.removeAttribute('aria-labelledby'));
 window.addEventListener('hashchange', () => {
   if (view?.snapshot) {
     restoreMapLink(location.hash);
@@ -1201,7 +1219,11 @@ function render() {
     <div class="nav-label views-label">Poteto lenses</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</nav></div>
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 18)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <button class="nav-scrim" tabindex="-1" aria-label="Dismiss navigation" ${action('mobile')}></button>
-    <div class="main-shell" ${navOpen ? 'inert' : ''}><header class="topbar"><div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>Local workspace</span>${icon('chevron-right', 13)}<strong>${esc(s?.name || 'Repositories')}</strong></div>${s ? `<button type="button" class="workspace-search" aria-label="Search repository" aria-keyshortcuts="Control+k Meta+k" ${action('search')}>${icon('search', 16)}<span>Search repository</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>` : ''}</header>
+    <div class="main-shell" ${navOpen ? 'inert' : ''}><header class="topbar">
+      <div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>Local workspace</span>${icon('chevron-right', 13)}<strong>${esc(s?.name || 'Repositories')}</strong></div>
+      <div class="workspace-tools">${s ? `<button type="button" class="workspace-search" aria-label="Search repository" aria-keyshortcuts="Control+k Meta+k" ${action('search')}>${icon('search', 16)}<span>Search repository</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>` : ''}
+        <button type="button" class="button" aria-haspopup="dialog" ${action('user-guide')}>${icon('book-open', 16)}User guide</button></div>
+    </header>
     <main><div class="page-head"><div><h1 tabindex="-1">${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Refresh', 'refresh', 'refresh-cw') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Rescan source', 'rescan', 'scan-line')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}

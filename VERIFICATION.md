@@ -1,5 +1,13 @@
 # Cthru verification
 
+## Browser user guide and README quick start
+
+Tested on Windows with Node 24.18.1, using the guide changes on top of `d0dbe01`. With a temporary analysis workspace, `node ./src/cli.js viewer .` opened Cthru’s own checkout and returned a working viewer address. The scan found the README walkthrough’s `extractReferences` function in `src/scanner.js`.
+
+In Chrome, **User guide** opened from the header in both empty and populated workspaces. Its six topics had keyboard-focusable destinations. Choosing **Rules** scrolled its heading below the pinned close control. Closing the guide returned focus to its header button. On Cthru’s own map, search opened the documented function, opening and closing help preserved that selection, and **Preview scope** rendered the draft rule graph. At a 360-pixel viewport width, the guide fit without horizontal scrolling, the close button stayed reachable after a jump, and Escape returned to the **Verification** lens with the same map URL.
+
+`npm test` passed 206 tests with one Windows symlink test skipped. `npm run typecheck` and `npm run build` passed.
+
 ## Poteto policy consistency and workspace resolution
 
 Cthru 0.2.1 was tested on the modified checkout based on `f672fc58b4172a5652afff09c5239eb82c823b32`, on Windows with Node 24.18.1. Scanner version `workspace-scan-v9` identifies the updated resolver.

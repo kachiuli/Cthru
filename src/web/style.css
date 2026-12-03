@@ -1169,6 +1169,7 @@ textarea {
 }
 .side-bottom .tile { color: #cbbcff; background: #38334f; }
 .workspace-path { min-width: 0; gap: 9px; }
+.workspace-tools { display: flex; align-items: center; flex-shrink: 0; gap: 8px; margin-left: 8px; }
 .workspace-path strong {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1356,6 +1357,9 @@ textarea {
   .side-bottom b {
     font-size: 11px;
   }
+}
+@media (max-width: 440px) {
+  .workspace-tools .workspace-search span { display: none; }
 }
 @media (max-width: 740px) {
   .shell {

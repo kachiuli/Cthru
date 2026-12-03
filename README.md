@@ -1,60 +1,93 @@
 # Cthru
 
-Cthru gives you a browser map of a local JavaScript or TypeScript repository. Your existing coding agent investigates the code and adds feature boundaries, function responsibilities, and communication contracts. The scanner and the host-agent workflow require no model credentials.
+Cthru turns a local JavaScript or TypeScript repository into an interactive architecture map. You can move from applications and packages into directories, files, and functions, then inspect dependencies, rules, and source evidence.
 
-## Install and open
+Your existing coding agent can add feature groups, plain-language responsibilities, and communication contracts. This workflow uses the agent you are already working with and requires no separate model API key.
 
-Use Node.js 22.18 or later in the 22.x series, or Node.js 24 or newer. Run these commands **in the Cthru checkout**.
+## Start here
+
+You need Node.js 22.18 or later in the 22.x series, or Node.js 24 or newer. Run these commands in the Cthru checkout.
 
 ```powershell
 npm ci
 npm run build
-node .\src\cli.js viewer "C:\path\to\subject"
+node ./src/cli.js viewer .
 ```
 
-`viewer` starts or locates the local server and prints JSON with `viewerUrl`. Open that URL in a browser **on the machine running Cthru**. For a remote coding environment, use an authorized port forward or run Cthru and the subject checkout on your own machine. The browser reads shared workspace state. Chat initiates the agent investigation.
+This first example maps Cthru itself, so it works immediately after cloning the repository. To map another checkout, replace the final dot with its path.
 
-To open a specific file, function, feature or investigated connection, run `node src/cli.js viewer --selection "<id-from-snapshot>"`. The browser address also follows the current selection and graph level. Copied links identify the checkout and can be reopened against its active workspace.
+```powershell
+node ./src/cli.js viewer "C:\path\to\repository"
+```
 
-For a foreground server you can stop with Ctrl+C, use `npm start -- "C:\path\to\subject"`. The default port is 4317; `CTHRU_PORT` selects another. The browser and CLI share one active subject per service. Use **Open repository** or `scan` to switch.
+The command prints JSON containing `viewerUrl`. Open that address in a browser on the same machine. The first scan may take a little longer for a large repository.
+
+In the browser, choose **User guide** in the header whenever you need a walkthrough. It explains how to navigate the map, read evidence, use the four Poteto lenses, and keep the map current.
+
+For a remote coding environment, use an authorized port forward or run Cthru and the repository checkout on your own machine. A loopback URL printed on a remote machine is available only on that machine.
+
+## A useful first session
+
+1. On Cthru’s own map, choose **Search repository** and enter `extractReferences`. Select the function in `src/scanner.js` to see its declaration and source.
+2. Open **Static analysis** to inspect dependencies for that selection. To explore another file, return to **Architecture map** and use the breadcrumbs or search.
+3. To understand a connection, select its arrow on the map. An import shows which module supplies a dependency. A call or HTTP contract can carry a separate explanation with its own evidence.
+4. For a function or connection you want explained, choose **Use coding agent** and paste the prepared request into your coding chat.
+
+The browser and CLI share one analysis workspace. **Refresh** loads saved agent analysis and rule edits. **Rescan source** rebuilds the structural map after code changes.
 
 ## Ask your coding agent
 
-Codex with shell access is supported. Give it the path to the installed `src/cli.js`. Optionally run `npm link` in the Cthru checkout to expose the `cthru` command on PATH. The CLI’s `help` output points to its [host-agent guide](AGENT-GUIDE.md).
+Codex with shell access is supported. Give it the path to the installed `src/cli.js`, or run `npm link` in the Cthru checkout to make the `cthru` command available on your PATH. The CLI `help` output points to the [host-agent guide](AGENT-GUIDE.md).
 
-> Use Cthru to map this repository. Trace one frontend request to its backend handler, explain the inputs and result, and submit the evidence to the map. After our next batch of edits, refresh it and update affected explanations.
+You can begin with this request.
 
-The agent scans the working tree, selects a few nodes, reads bounded source context, and submits versioned JSON. Cthru validates the update and persists it beside the structural snapshot. **Refresh** loads saved analysis and workspace rule edits. It reuses the browser’s structural map when the snapshot matches. **Rescan source** rebuilds the map after code changes. Submissions include uncommitted content identity and a separate state revision so competing edits can be detected. The host agent can delegate bounded investigations and submit a combined update.
+> Use Cthru to map this repository. Explain its main applications and packages, then trace one important request or data flow with source evidence. Give me a browser link to the result. After our next batch of edits, refresh the map and update any stale explanations.
+
+The agent scans the working tree, reads bounded source context, and submits versioned records. Cthru validates those records before persisting them. Extracted facts stay separate from agent interpretations, and competing edits are protected by snapshot and state revisions.
+
+To open a particular file, function, feature, or investigated connection, run `node src/cli.js viewer --selection "<id-from-snapshot>"`. The browser address follows the current selection and graph level, so copied links can reopen the same area in the active workspace.
+
+For a foreground server you can stop with Ctrl+C, use `npm start -- "C:\path\to\repository"`. The default port is 4317. Set `CTHRU_PORT` to choose another port. The browser and CLI share one active repository per service. Use **Open repository** or `scan` to switch.
 
 If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the running Cthru service from the updated checkout. For a foreground server, stop it with Ctrl+C and run the viewer command again. Restarting with the same workspace preserves the saved analysis and applies freshness checks.
 
 ## Explore the map
 
-Use **Search repository** (Ctrl+K or ⌘K) to find a feature, file or declaration. The map starts with up to 14 nodes at a readable zoom. Select a node to highlight its connections, use **Fit** for an overview, or choose **Browse hidden nodes** to open another area. On narrow screens, switch between **Map**, **Details** and **Connections** for the same selection. **Refresh** loads saved work. The menu beside it contains **Rescan source** and **Open repository**.
+Use **Search repository** (Ctrl+K or ⌘K) to find a feature, file, function, or full directory path. Select a node or connection to open its details. Use the breadcrumbs to move up, **Neighbors** to focus on nearby dependencies, **Fit** to reset the canvas, and **Browse hidden nodes** when a busy map omits items.
 
-Select a feature and open **Needs investigation** to see which dependencies, communication contracts and responsibilities still need evidence. Each item explains why it appeared and offers a source or map target and a focused request to copy to your coding agent. The queue updates from saved analysis and the current scan. To open it directly, use `node src/cli.js viewer --selection "<node-id>" --view investigations`.
+Switch between **Structure** for physical directories and packages and **Features** for agent-defined areas. On a narrow screen, **Map**, **Details**, and **Connections** keep the same selection while changing the visible panel.
 
-Start with the workspace applications and packages, then expand a directory, file, or declaration. The browser loads an overview first and requests details for the file or connection you inspect. Search can locate declarations outside the loaded area. Selecting a semantic feature takes you to its feature map. When several contracts share a connection, expand their individual records to inspect operations, evidence and freshness. Use **Neighbors** to focus on a node or connection, and **Inspect omissions** to reach areas beyond the display limit.
+The four Poteto lenses follow that selection.
 
-The scanner extracts imports and re-exports. Binding types and runtime module loads are recorded separately. For example, TypeScript can erase an ordinary import used only as a type. With verbatim module syntax, an inline type specifier can leave a side-effect import in the emitted program. Cthru shows uncertainty when the effective emit behavior cannot be determined. The agent can add calls, HTTP requests, events, and data access with evidence from the relevant source.
+- **Codebase** shows source structure and applicable requirements.
+- **Static analysis** shows imports, structural checks, and investigated connections.
+- **Verification** shows relevant tests and recorded outcomes.
+- **Prose** shows repository guidance and requirements.
 
-When an expanded module has a contract on the module itself, the canvas keeps a module boundary alongside its children. Select the incoming or outgoing connection there to inspect the operation, inputs, outputs, citations and rule scope. The endpoint keeps its original module identity.
+Choose **Repository-wide results** in a lens to leave the current selection temporarily. Choose **Use map selection** to return.
 
-The four **Poteto** lenses follow the selection. **Codebase** shows structure, **Static analysis** shows references and check results, **Verification** shows relevant test candidates and evidence, and **Prose** shows guidance and requirements. The repository-wide option restores the full inventory. Agent assessments carry their reasoning and uncertainty. Discovered tests have unknown execution status.
+Open **Needs investigation** when an area lacks responsibilities, contracts, or evidence. Each queue item provides a focused request you can give your coding agent. The direct command is `node src/cli.js viewer --selection "<node-id>" --view investigations`.
 
-The **Poteto summary** in the inspector compares applicable rules across all four lenses. Select a cell to see its evidence for the same feature or function. A feature shows how many member files are governed. A function inherits file rules and can have its own assertion links. **Show all rules** clears the rule filter.
+<details>
+<summary>How evidence and advanced map behavior work</summary>
 
-Your coding agent can link a specific test assertion to the behavior it checks. The Verification lens shows its recorded outcome when an imported run identifies that case. The Prose lens distinguishes current requirements, proposals, historical passages and unclassified text. **Compare guidance with code** opens the cited passage and implementation side by side, including any disagreement the agent recorded. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)
+The scanner extracts imports and re-exports. It records type use and runtime module loads separately. The agent can add source-backed calls, HTTP requests, events, and data access. Cthru keeps uncertainty visible when the available source or compiler configuration cannot establish a runtime relationship.
 
-When you already have an execution result, your agent can import its command, outcome, scope and source revision with `cthru verification-import result.json`. The Verification lens labels it as a supplied result and marks results from older snapshots. Cthru treats the command as evidence text. [Agent instructions](AGENT-GUIDE.md#record-an-execution-result)
+When an expanded module has its own contract, the canvas keeps a module boundary beside its children. Select the connection to inspect its operation, inputs, outputs, citations, freshness, and rule context. Bundled parallel relationships remain individually inspectable.
 
-For a CI result, include the original HTTPS run link in `sourceUrl` and the full tested Git commit in `sourceCommit`. The Verification lens links back to the execution record. Its recorded scope and outcome describe what the job reported.
+The **Poteto summary** compares applicable rules across all four lenses. A feature shows how many member files are governed. A function inherits file rules and can also have assertion-specific evidence. **Show all rules** clears an active rule filter.
 
-Use **Previous** and **Next** under each evidence list to browse every match. Filtering searches the whole list and preserves the map selection. Map search accepts a directory's full repository-relative path or its stable ID. For an investigated connection, the lenses include supporting citations and show rules for the endpoint files.
+The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
+
+The Prose lens classifies guidance as current, proposed, historical, or unclassified. **Compare guidance with code** opens a cited passage and implementation together. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)
+
+Use **Previous** and **Next** to page long evidence lists. Filtering searches the full list without changing the map selection.
+
+</details>
 
 ## Adopt Poteto in a project
 
-Run `cthru poteto init --repo .` in the intended checkout. The JSON contains a proposed patch, an inventory of relevant project files, and a prompt for investigating one feature. Applying an approved patch establishes `.poteto/project.yaml` and adds a short instruction to the configured agents' project files. Propose existing workspace rules for promotion with repeatable `--promote <rule-id>`. In PowerShell, save the patch as UTF-8 for inspection.
+Poteto gives a repository durable requirements that coding agents, reviewers, checks, and the browser can share. Start in the repository you want to adopt.
 
 ```powershell
 $plan = cthru poteto init --repo . | ConvertFrom-Json
@@ -65,7 +98,7 @@ git apply --check $patch
 git apply $patch
 ```
 
-Each accepted requirement lives in `.poteto/rules/<name>.yaml`. Its categories specify relevant Poteto lenses. Its optional `instructions` map gives guidance for `implement`, `review`, and `test`. Its `check` defines what Cthru can evaluate mechanically. Set `authority` in the project profile to the repository-relative paths of accepted guidance documents. Rules use the same path and package selectors as the browser. A project may begin with zero rules. [Example team rule](examples/poteto-web-storage.yaml)
+The approved patch creates `.poteto/project.yaml` and connects the configured coding-agent files. Each accepted requirement lives in `.poteto/rules/<name>.yaml`. A project may begin with zero rules. [Example team rule](examples/poteto-web-storage.yaml)
 
 ```sh
 cthru poteto instructions --repo . --task implement --path apps/web/new-screen.ts --path apps/web/test/new-screen.test.ts
@@ -74,9 +107,16 @@ cthru poteto check --repo .
 cthru poteto sync --repo . --check
 ```
 
-These commands scan the named checkout independently of the browser service. Use `--budget-mib 96` for a larger repository. A new file can receive instructions before it exists. In the browser, open **Rules → Who receives this rule?** and enter the same path and task. **Prepare project patch** exports a proposed change to a project-owned rule. Workspace-only rules retain their local editor.
+Use `instructions` before coding, `review` after a meaningful batch of edits, `check` for configured enforcement, and `sync --check` to find stale agent instructions. In the browser, **Rules → Who receives this rule?** previews the guidance for a path and task.
 
-Repeat `--path` for up to 32 paths to retrieve task instructions with a single scan. To use a common scope and budget in fresh clones, add the following optional fields to `.poteto/project.yaml`.
+<details>
+<summary>Poteto configuration, CI, and team installation</summary>
+
+The `init` result includes an inventory and a prompt for investigating one feature. Promote an existing local rule with repeatable `--promote <rule-id>`. Review recipients and exclusions before applying the patch.
+
+Rule categories select the relevant Poteto lenses. Optional `instructions` provide task guidance for `implement`, `review`, and `test`. A `check` defines mechanical evaluation. The project profile's `authority` paths identify accepted guidance documents.
+
+Repeat `--path` for up to 32 paths, including files that do not exist yet. Add shared scan settings to `.poteto/project.yaml` when fresh clones need the same scope and budget.
 
 ```yaml
 scan:
@@ -84,40 +124,58 @@ scan:
   scope: ["apps/**", "packages/**"]
 ```
 
-Explicit command options take precedence for that invocation. An adopted project uses its declared settings and fills any omitted setting with the scanner default (30 MiB and `**`). Workspace-only projects retain their saved scan settings. Responses identify the source of each effective value in `scanSettingsSource`.
+Command options override project settings for that run. Otherwise an adopted project uses its declared values and scanner defaults of 30 MiB and `**`. Responses report where each effective setting came from.
 
-The profile's `ci` setting supports `advisory`, `all`, or `new`. CI can call `cthru poteto check --repo .` from an existing lint job. For a reviewed debt baseline, inspect `cthru poteto baseline --repo . --format raw`, save the approved UTF-8 JSON as `.poteto/baseline.json`, and commit it. Capture validates the encoded size against the same 1 MiB limit as the reader. Regenerate and review any legacy baseline that lacks a project ID before using it for a gate.
+The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
 
-In **Rules**, project maintenance shows accepted findings, new findings, resolved debt, uncertainty and conflicts. With `ci: new`, a confirmed finding outside the accepted baseline fails the gate. Exit 4 signals a confirmed gate failure. Exit 2 signals invalid input, a contradictory enforced policy or an incomplete required check. A governed source outside the parsing scope stays visible as unevaluated. A stale checkout during evaluation requires a retry.
+`review --since <commit>` reports source finding changes, including changes from untracked source files. A governed file outside the parsing scope remains unevaluated. A stale checkout requires a retry.
 
-Use `review --since <commit>` to see what a batch of edits changed. Its `sourceFindingChanges` compares the rules and source at that commit with the current working tree, including untracked source files. It reports added, retained, removed and uncertain findings. An unavailable historical comparison gives a reason. The separate baseline counts show which findings the team previously accepted. After editing a project rule, use `init` to prepare a synchronization patch and `sync --check` to verify the agent instructions.
+To pin Cthru for teammates or CI, create a versioned package with `npm pack --pack-destination <existing-directory>`, install that tarball as a development dependency, and commit the consumer lockfile. Use `npm exec --offline -- cthru poteto help` from the consumer.
 
-To pin the tool for teammates or CI, run `npm ci` and `npm pack --pack-destination <existing-directory>` in the Cthru checkout. Install the resulting versioned tarball as a development dependency from a team-accessible location and commit the consumer lockfile. The package includes the built viewer. From that consumer use `npm exec --offline -- cthru poteto help`, or invoke the pinned CLI directly with `node node_modules/cthru/src/cli.js`.
+</details>
 
 ## Rules and storage
 
-Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates runtime loads to configured targets. Erased references stay visible in the architecture graph, and uncertain loads can produce unresolved findings. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
+Open **Rules** to edit a requirement and choose **Preview scope** to see which files it governs. Exclusions remove files from that scope. The graph can also show the dependencies of a governed file as context. Choose **Save rule** for a local workspace rule, or **Prepare project patch** to review a change to a project-owned rule in your checkout.
 
-A draft also shows which findings appeared, disappeared or changed when both rule definitions were applied to the same snapshot. Each change gives its cause and source. For example, excluding a file can remove a violation from the draft while its import remains in the source.
+The preview separates saved coverage, draft additions and removals, confirmed violations, and unresolved evidence. [Illustrative rule](examples/component-boundary.yaml)
 
-Coverage cards count governed files for scope and individual findings for check results. One file can contribute both confirmed violations and unresolved findings. Open the detailed findings to inspect their source and status.
+<details>
+<summary>Rule evaluation and storage details</summary>
 
-Use package names, repository-relative paths, or stable package IDs copied from the map in rule selectors. For example, `package:packages%2Fdata` identifies the package at `packages/data`. Preview checks explicit selectors against the inventory. The draft graph follows the Structural or Semantic map mode and shows partial coverage for features that span directories.
+The direct-import check evaluates runtime loads to configured targets. Erased references stay visible in the architecture graph. Uncertain loads produce unresolved findings rather than confirmed violations. Broader requirements can carry separate agent assessments.
 
-Local workspace rules live in `~/.cthru-workspace/<checkout-directory>/rules/`. An adopted project keeps team rules in `.poteto/rules/`. The UI identifies each rule's source. Refresh after editing a rule externally. `analysis.json` holds structural and semantic records, source identity, evaluations, and freshness. `CTHRU_WORKSPACE` selects an alternative directory outside the subject. Inspection reads source without installing the subject’s dependencies or executing its code.
+Coverage cards count governed files for scope and individual findings for check results. One file can contribute both a confirmed violation and unresolved evidence. A draft compares both rule definitions against the same snapshot and explains each changed finding.
+
+Selectors accept package names, repository-relative paths, and stable package IDs. For example, `package:packages%2Fdata` identifies `packages/data`. The preview follows the current **Structure** or **Features** map and shows partial coverage for features that span directories.
+
+Local workspace rules live in `~/.cthru-workspace/<checkout-directory>/rules/`. Adopted team rules live in `.poteto/rules/`. The UI identifies the source. Refresh after editing YAML outside the browser. `CTHRU_WORKSPACE` selects a different workspace location.
+
+The subject repository remains read-only during scanning. Cthru does not install its dependencies or run its application.
+
+</details>
 
 ## Coverage
 
-The scanner covers JS, JSX, TS, TSX, and modern module extensions. It inventories other files, skips symlinks, dependencies, and build output, and restricts source reads to permitted text files. Default limits are 10,000 files, 2 MiB per analyzed or viewable file, and 30 MiB of parsed source. Bounded source requests verify the file's snapshot hash. Scan metadata includes the TypeScript version Cthru used and the version requested by the subject's root package manifest, when present. Computed imports and unsupported resolution patterns can remain unresolved.
+The scanner analyzes JS, JSX, TS, TSX, and modern module extensions. It inventories other files and reports excluded, unsupported, skipped, external, and unresolved references separately. Missing edges never establish independence.
 
-For a larger repository, use `node src/cli.js scan "C:\code\subject" --budget-mib 96`. The JSON result reports parsed, excluded, unsupported and skipped files, elapsed scan time and dependency resolution coverage. Optional repeated `--scope` globs select source to parse while retaining the file inventory. Scan settings persist with the checkout.
+For a larger repository, raise the parsing budget and optionally narrow the parsed source. The full file inventory remains available to rules and the Poteto lenses.
 
-Workspace manifests and per-project TypeScript settings supply package boundaries, inherited aliases and public exports. When a public export points at an unbuilt output, the inspector shows the declared target and any source association supported by `rootDir` and `outDir`. Review missing configuration, unresolved internal references and computed imports before drawing conclusions about dependencies.
+```powershell
+node ./src/cli.js scan "C:\code\subject" --budget-mib 96 --scope "apps/**" --scope "packages/**"
+```
 
-For workspace packages using legacy manifest fields, Cthru distinguishes declaration entries from executable entries. Importer configuration governs resolution through virtual TypeScript roots (`rootDirs`) and Classic sibling imports. The map reports uncertainty when the available source cannot establish a target.
+<details>
+<summary>Scanner limits and TypeScript resolution behavior</summary>
 
-Resolution also follows the importing project's ordered `moduleSuffixes` and the nearest package's exact and single-wildcard `imports` entries such as `#core`. Unavailable targets remain visible in dependency coverage.
+Default limits are 10,000 files, 2 MiB per analyzed or viewable file, and 30 MiB of parsed source. The scanner skips symlinks, dependencies, and build output. Bounded source requests verify the file's snapshot hash. Scan metadata reports the TypeScript version Cthru used and the root package's requested version when available.
 
-Cthru selects conditional exports in declaration order using the importing file's project and module format. For example, a NodeNext `.cts` static import uses the `require` condition, while a native dynamic import uses `import`. A Bundler project can activate `browser` through its TypeScript custom conditions. Inspect the connection for the effective mode, selected branch, or missing configuration. Coverage reports missing workspace dependencies separately from external packages. Blocked targets and computed references remain visible as unresolved.
+Workspace manifests and each importing file's TypeScript project supply package boundaries, inherited aliases, and public exports. When a public export names an unbuilt output, Cthru preserves that declaration and can associate source using configured `rootDir` and `outDir`.
 
-The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent. Run `npm test`, `npm run typecheck`, and `npm run build` to verify the checkout. [Real-repository verification](VERIFICATION.md)
+Cthru follows `rootDirs`, ordered `moduleSuffixes`, and supported package `imports`. Conditional exports use the importing file's project, module format, and active conditions. Unavailable targets, computed imports, blocked exports, and missing configuration remain visible as unresolved or uncertain.
+
+</details>
+
+The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent without a separate model key.
+
+Run `npm test`, `npm run typecheck`, and `npm run build` to verify a Cthru checkout. [Real-repository verification](VERIFICATION.md)
