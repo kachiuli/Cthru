@@ -1405,6 +1405,9 @@ export function markAgentAnalysisStale(
         Boolean(groupState.get(relationship.targetId)?.stale)
     )
   );
+  const relationshipState = new Map(
+    relationships.map((relationship) => [relationship.id, relationship])
+  );
   const ruleMap = new Map(rules.map((entry) => [entry.rule.id, entry]));
   const assessments = (analysis.assessments ?? []).map((assessment) => {
     const entry = ruleMap.get(assessment.ruleId);
@@ -1427,7 +1430,7 @@ export function markAgentAnalysisStale(
     const refreshed = refreshRecord(
       link,
       [link.nodeId],
-      !knownIds.has(link.nodeId),
+      !knownIds.has(link.nodeId) && !relationshipState.has(link.nodeId),
       Boolean(groupState.get(link.nodeId)?.stale)
     );
     const ruleCurrent = (link.ruleIds ?? []).every((ruleId) => {
@@ -1439,6 +1442,7 @@ export function markAgentAnalysisStale(
       );
     });
     const reasons = staleReasons(refreshed, [
+      relationshipState.get(link.nodeId)?.stale && STALE_REASON.structure,
       !ruleCurrent && STALE_REASON.rule,
     ]);
     return { ...refreshed, stale: reasons.length > 0, staleReasons: reasons };

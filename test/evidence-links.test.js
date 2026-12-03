@@ -147,3 +147,86 @@ test('evidence links validate, page by exact selection, become stale, and retrac
   await workspace.initialize(repository);
   assert.deepEqual(workspace.state().agentAnalysis.evidenceLinks, []);
 });
+
+test('relationship evidence links follow contract revisions and must retract with their subject', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-relationship-evidence-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(
+    path.join(repository, 'flow.js'),
+    'export function send(value) { return receive(value); }\nexport function receive(value) { return value; }\n'
+  );
+  await writeFile(path.join(repository, 'contract.md'), 'Send delegates once.\n');
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const file = state.snapshot.files.find((candidate) => candidate.path === 'flow.js');
+  const send = file.symbols.find((symbol) => symbol.name === 'send');
+  const receive = file.symbols.find((symbol) => symbol.name === 'receive');
+  const reference = { fileId: file.id, startLine: 1, endLine: 2 };
+  const contractRef = { fileId: state.snapshot.files.find(item => item.path === 'contract.md').id, startLine: 1, endLine: 1 };
+  const relationship = {
+    id: 'relationship:send-receive',
+    sourceId: send.id,
+    targetId: receive.id,
+    type: 'call',
+    operation: 'receive(value)',
+    description: 'Send delegates the value to receive.',
+    basis: 'inferred',
+    evidence: [reference, contractRef],
+  };
+  const link = {
+    id: 'evidence:send-receive-guidance',
+    kind: 'guidance',
+    nodeId: relationship.id,
+    title: 'Delegation contract',
+    description: 'The relationship implements a direct delegation.',
+    classification: 'unclassified',
+    passageRef: reference,
+    evidence: [reference],
+  };
+  const update = (values) => ({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    ...values,
+  });
+  state = await workspace.submitAnalysis(
+    update({ relationships: [relationship], evidenceLinks: [link] })
+  );
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.relationships[0].stale, false);
+  assert.equal(state.agentAnalysis.evidenceLinks[0].stale, false, 'existing relationship is a valid evidence subject after refresh');
+  await writeFile(path.join(repository, 'contract.md'), 'Delegation is conditional.\n');
+  state = await workspace.refresh();
+  assert.equal(state.agentAnalysis.relationships[0].stale, true);
+  assert.equal(state.agentAnalysis.evidenceLinks[0].stale, true, 'a link inherits stale evidence unique to the relationship');
+  state = await workspace.submitAnalysis(update({ relationships: [relationship], evidenceLinks: [link] }));
+  state = await workspace.submitAnalysis(
+    update({ relationships: [{ ...relationship, description: 'Send calls receive once.' }] })
+  );
+  assert.equal(state.agentAnalysis.evidenceLinks[0].stale, true);
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  state = workspace.state();
+  assert.equal(state.agentAnalysis.evidenceLinks[0].stale, true);
+  state = await workspace.submitAnalysis(update({ evidenceLinks: [link] }));
+  assert.equal(state.agentAnalysis.evidenceLinks[0].stale, false);
+  await assert.rejects(
+    workspace.submitAnalysis(update({ remove: { relationships: [relationship.id] } })),
+    /still referenced/
+  );
+  assert.equal(workspace.state().agentAnalysis.relationships.length, 1);
+  state = await workspace.submitAnalysis(
+    update({
+      remove: {
+        relationships: [relationship.id],
+        evidenceLinks: [link.id],
+      },
+    })
+  );
+  assert.deepEqual(state.agentAnalysis.relationships, []);
+  assert.deepEqual(state.agentAnalysis.evidenceLinks, []);
+});
