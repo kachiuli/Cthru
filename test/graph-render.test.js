@@ -331,6 +331,10 @@ test("renders semantic groups with partial coverage in rule previews", () => {
       added: [],
       removed: [],
       findings: [],
+      findingChanges: {
+        removed: [{ fileId: "file:a", before: { status: "violation-found" } }],
+        changed: [],
+      },
       evaluations: [],
       dependencyContext: [],
     },
@@ -340,7 +344,9 @@ test("renders semantic groups with partial coverage in rule previews", () => {
 
   assert.deepEqual(controller.model.nodes.map((node) => node.id), ["group:feature"]);
   assert.equal(controller.model.nodes[0].overlay.coverage, "1/2");
+  assert.equal(controller.model.nodes[0].overlay.counts["finding-removed"], 1);
   assert.match(host.innerHTML, /1\/2 governed/);
+  assert.match(host.innerHTML, /draft-cleared findings/);
 });
 
 test("includes negative forward-curve extrema in fit bounds", () => {

@@ -145,6 +145,8 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   const fileId = context.selection.fileIds[0];
   const updateFile = path.join(tmp, 'agent-update.json');
   const update = await cmd('template');
+  assert.deepEqual(update.evidenceLinks, []);
+  assert.deepEqual(update.remove.evidenceLinks, []);
   update.roles.push({
     nodeId,
     title: 'Return the room ID',

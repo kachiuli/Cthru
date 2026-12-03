@@ -36,14 +36,25 @@ test('verification imports persist atomically, remain immutable, and round-trip 
   const sourcePath = path.join(repository, 'app.js');
   await writeFile(sourcePath, 'export const value = 1;\n');
   await writeFile(path.join(repository, 'app.test.js'), 'export const tested = true;\n');
+  await mkdir(path.join(repository, 'checks'));
+  await writeFile(path.join(repository, 'checks', 'read.cjs'), 'module.exports = true;\n');
   const workspaceBase = path.join(temporary, 'workspace');
   let workspace = createWorkspace(workspaceBase);
   let state = await workspace.scan(repository);
-  const original = record(state);
+  const unconventional = state.snapshot.files.find((file) => file.path === 'checks/read.cjs');
+  const original = record(state, {
+    testCases: [{
+      id: 'case:read-check',
+      title: 'reads a value',
+      fileId: unconventional.id,
+      status: 'passed',
+    }],
+  });
   const imported = await workspace.importVerification(original);
   assert.equal(imported.imported, true);
   assert.notEqual(imported.stateRevision, original.stateRevision);
   assert.equal(workspace.state().verificationRuns.length, 1);
+  assert.equal(workspace.state().verificationRuns[0].testCases[0].fileId, unconventional.id);
   assert.equal(Object.isFrozen(workspace.state().verificationRuns[0]), true);
 
   const retry = await workspace.importVerification(original);

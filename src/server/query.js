@@ -2,12 +2,15 @@ import path from 'node:path';
 import { resolutionSummary } from '../resolution-status.js';
 import {
   createFilesForNode,
+  evidenceLinkRelevant,
   orderedSymbols,
   recordRelevantToSelection,
   selectionFiles,
 } from '../selection.js';
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
 import { buildInvestigationQueue } from './investigations.js';
+
+export const analysisCapabilities = Object.freeze({ remove: true, evidenceLinks: true, namedTestCases: true });
 
 const COLLECTIONS = new Set([
   'nodes',
@@ -19,6 +22,7 @@ const COLLECTIONS = new Set([
   'roles',
   'relationships',
   'assessments',
+  'evidence-links',
   'rules',
   'findings',
   'investigations',
@@ -214,6 +218,34 @@ const assessmentItem = (record) => ({
   updatedAt: record.updatedAt,
 });
 
+const evidenceLinkItem = (record) => ({
+  kind: 'evidence-link',
+  id: record.id,
+  nodeId: record.nodeId,
+  name: record.title,
+  title: record.title,
+  evidenceKind: record.kind,
+  description: clipped(record.description, 4_000),
+  ruleIds: (record.ruleIds ?? []).slice(0, 100),
+  evidence: compactEvidence(record.evidence),
+  evidenceCount: record.evidence?.length ?? 0,
+  ...(record.kind === 'test-assertion'
+    ? {
+        testCase: clipped(record.testCase, 500),
+        assertionRef: record.assertionRef,
+        implementationRef: record.implementationRef,
+      }
+    : {
+        classification: record.classification,
+        passageRef: record.passageRef,
+        authorityRef: record.authorityRef,
+        implementationRef: record.implementationRef,
+        disagreement: clipped(record.disagreement, 4_000),
+      }),
+  ...staleDetails(record),
+  updatedAt: record.updatedAt,
+});
+
 function ruleItem(entry, analysis, detail = false) {
   const assessment = analysis.assessments.find((record) => record.ruleId === entry.rule.id);
   return {
@@ -336,6 +368,13 @@ function analysisItems(state, collection, scope) {
   const assessments = state.agentAnalysis.assessments
     .filter(relevant)
     .map(assessmentItem);
+  const evidenceLinks = (state.agentAnalysis.evidenceLinks ?? [])
+    .filter(
+      (record) =>
+        !scope ||
+        evidenceLinkRelevant(record, scope.resolved, fileIds, scope.filesForNode)
+    )
+    .map(evidenceLinkItem);
   return collection === 'groups'
     ? groups
     : collection === 'roles'
@@ -344,7 +383,9 @@ function analysisItems(state, collection, scope) {
         ? relationships
         : collection === 'assessments'
           ? assessments
-          : [...groups, ...roles, ...relationships, ...assessments];
+          : collection === 'evidence-links'
+            ? evidenceLinks
+            : [...groups, ...roles, ...relationships, ...assessments, ...evidenceLinks];
 }
 
 function recordsFor(state, request, scope) {
@@ -417,7 +458,11 @@ function recordsFor(state, request, scope) {
     return snapshot.edges
       .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId))
       .map(edgeItem);
-  if (['analysis', 'groups', 'roles', 'relationships', 'assessments'].includes(request.collection))
+  if (
+    ['analysis', 'groups', 'roles', 'relationships', 'assessments', 'evidence-links'].includes(
+      request.collection
+    )
+  )
     return analysisItems(state, request.collection, scope);
   if (request.collection === 'rules')
     return state.rules
@@ -480,12 +525,13 @@ export function workspaceMetadata(state) {
       roles: state.agentAnalysis.roles.length,
       relationships: state.agentAnalysis.relationships.length,
       assessments: state.agentAnalysis.assessments.length,
+      evidenceLinks: state.agentAnalysis.evidenceLinks?.length ?? 0,
     },
     rules: state.rules.length,
     verificationRuns: state.verificationRuns?.length ?? 0,
     warnings: snapshot.warnings.length,
     validationErrors: state.validationErrors?.length ?? 0,
-    analysisCapabilities: { remove: true },
+    analysisCapabilities,
   };
 }
 
@@ -502,6 +548,11 @@ export function queryWorkspace(state, request) {
   const limit = integer(request.limit, 40, 1, 200, 'limit');
   const scope = selectionScope(state, request.selection);
   let records = recordsFor(state, request, scope);
+  if (request.collection === 'evidence-links' && request.ruleId) {
+    if (!state.rules.some((entry) => entry.rule.id === request.ruleId))
+      throw new AgentAnalysisError(`Unknown rule ID ${request.ruleId}.`);
+    records = records.filter((record) => record.ruleIds.includes(request.ruleId));
+  }
   if (request.category) records = records.filter((record) => record.category === request.category);
   if (request.kind) records = records.filter((record) => record.kind === request.kind);
   if (request.stale !== undefined && typeof request.stale !== 'boolean') {
@@ -604,6 +655,20 @@ export function pageRuleEvaluation(evaluation, request = {}) {
     const items = values.slice(offset, offset + limit);
     result[field] = items;
     result.pages[field] = {
+      offset,
+      limit,
+      total: values.length,
+      returned: items.length,
+      nextOffset: offset + items.length < values.length ? offset + items.length : null,
+    };
+  }
+  const findingChanges = evaluation.findingChanges ?? {};
+  result.findingChanges = { ...findingChanges, pages: {} };
+  for (const field of ['added', 'removed', 'changed']) {
+    const values = Array.isArray(findingChanges[field]) ? findingChanges[field] : [];
+    const items = values.slice(offset, offset + limit);
+    result.findingChanges[field] = items;
+    result.findingChanges.pages[field] = {
       offset,
       limit,
       total: values.length,

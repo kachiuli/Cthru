@@ -1,4 +1,6 @@
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
+import { discoverTests, potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
+import { matchingCaseResults, renderTestAssertionCard, renderGuidanceCard, renderNamedCaseResults } from "./poteto-evidence.js";
 import {
   verificationRecordApplies,
   verificationRecordIsStale,
@@ -12,7 +14,6 @@ import {
   icon,
   moduleLoadLabel,
   proseFile,
-  testFile,
   words,
 } from "./items.js";
 
@@ -68,9 +69,9 @@ function assessmentCards(view, rules, fileIds) {
     .join("");
 }
 
-function ruleCards(view, category, fileIds, query) {
+function ruleCards(view, category, fileIds, query, focused) {
   const ids = new Set(fileIds);
-  const rules = relevantRules(view, category, fileIds).filter(({ rule }) => !query ||
+  const rules = (focused ? [focused.entry] : relevantRules(view, category, fileIds)).filter(({ rule }) => focused || !query ||
     [rule.id, rule.title, rule.requirement, rule.rationale, ...(rule.evidence ?? []),
       ...(view.agentAnalysis?.assessments ?? []).filter(a => a.ruleId === rule.id).map(a => a.reasoning)]
       .join(" ").toLowerCase().includes(query));
@@ -166,10 +167,11 @@ function verificationRunText(run) {
     run.scope.nodeId,
     ...run.scope.fileIds,
     ...run.scope.ruleIds,
+    ...(run.testCases ?? []).map(testCase => testCase.title),
   ].join(" ");
 }
 
-function verificationRunCard(run, view, selectedFileIds, repositoryWide) {
+function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = []) {
   const sourceUrl = verificationSourceUrl(run.sourceUrl);
   const stale = verificationRecordIsStale(run, view.snapshot.revision);
   const overlap = run.scope.kind === "repository"
@@ -181,33 +183,40 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide) {
   const currentContext = repositoryWide
     ? "Shown repository-wide"
     : run.scope.kind === "repository"
-        ? "Repository-wide result. Individual file coverage was not recorded."
+        ? run.testCases?.length ? "Repository-wide result with individual case outcomes. The suite status does not establish per-function coverage." : "Repository-wide result. Individual file coverage was not recorded."
       : `${overlap} scope ${overlap === 1 ? "file overlaps" : "files overlap"} the current selection`;
   const statusTone = run.status === "passed" ? "teal" : run.status === "cancelled" ? "slate" : "amber";
   const counts = run.counts
     ? `<div class="lens-summary"><span>${run.counts.passed} passed</span><span>${run.counts.failed} failed</span><span>${run.counts.skipped} skipped</span><span>${run.counts.todo} todo</span></div>`
     : "";
+  const linkedCases = new Set(links.flatMap(link => matchingCaseResults(link, [run], view.agentAnalysis?.evidenceLinks).map(({testCase}) => testCase)));
+  const cases = (run.testCases ?? []).filter(item => repositoryWide || selectedFileIds.includes(item.fileId) || linkedCases.has(item));
+  const named = cases.length ? renderNamedCaseResults(cases, view) : '';
   return `<article class="lens-card ${stale ? "stale" : ""}">
     <header>${badge("Recorded execution", "blue")}${badge(words(run.status), statusTone)}${stale ? badge("Stale snapshot", "amber") : badge("Current snapshot", "teal")}</header>
     <h3>${esc(scope)}</h3><p>${esc(currentContext)}</p>
-    <p><code>${esc(run.command)}</code></p>${run.summary ? `<p>${esc(run.summary)}</p>` : ""}${counts}
+    <p><code>${esc(run.command)}</code></p>${run.summary ? `<p>${esc(run.summary)}</p>` : ""}${counts}${named}
       ${run.sourceCommit ? `<p class="quiet">Recorded commit <code>${esc(run.sourceCommit)}</code></p>` : ""}
       ${sourceUrl ? `<a href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">Open execution record</a>` : ""}
     <p class="quiet">Imported ${esc(run.importedAt)}${run.scope.ruleIds.length ? ` · Rules: ${run.scope.ruleIds.map(esc).join(", ")}` : ""}</p>
   </article>`;
 }
 
-function verificationContent(view, idx, files, subjectFileIds, repositoryWide, options) {
+function verificationContent(view, idx, files, subjectFileIds, repositoryWide, options, assertions, focused) {
   const ids = new Set(files.map(f => f.id));
-  const related = new Set(view.snapshot.edges.filter(e => ids.has(e.targetId) && testFile(idx.files.get(e.sourceId)?.path ?? "")).map(e => e.sourceId));
-  const candidates = view.snapshot.files.filter(f => testFile(f.path) && (ids.has(f.id) || related.has(f.id)));
+  const candidates = focused?.candidates ?? discoverTests(view, idx, ids);
   const selected = new Set(subjectFileIds);
-  const runs = [...(view.verificationRuns ?? [])]
-    .filter(run => verificationRecordApplies(run, selected, repositoryWide))
-    .reverse();
+  const runs = [...(focused?.runs ?? view.verificationRuns ?? [])].filter(run => {
+    const named = assertions.some(link => matchingCaseResults(link, [run], view.agentAnalysis?.evidenceLinks).length);
+    if (focused) return named || run.scope.ruleIds?.includes(focused.entry.rule.id) || run.scope.kind === 'repository';
+    return named || verificationRecordApplies(run, selected, repositoryWide);
+  }).reverse();
   return '<p class="lens-caveat">Recorded results are imported evidence. Cthru never executes their commands. Test-file discovery and coding-agent assessments remain separate.</p>'
+    + listing("assertions", "Assertions linked to behavior", assertions, options, evidenceText,
+      link => renderTestAssertionCard(link, runs, view),
+      "No assertion has been linked to this behavior.")
     + listing("verification-runs", "Recorded execution results", runs, options, verificationRunText,
-      run => verificationRunCard(run, view, subjectFileIds, repositoryWide),
+      run => verificationRunCard(run, view, subjectFileIds, repositoryWide, assertions),
       "No recorded result applies to the current context.")
     + '<p class="lens-caveat">These paths are discovered test candidates, not execution results.</p>'
     + listing("tests", "Test-file candidates", candidates, options, fileText,
@@ -215,7 +224,14 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
       "No test candidate was found in the selected context.");
 }
 
-function proseContent(view, idx, files, relevant, options) {
+const evidenceText = link => [link.id, link.title, link.description, link.testCase, link.classification, link.disagreement, ...(link.ruleIds ?? [])].join(" ");
+
+function guidanceList(view, links, options) {
+  return listing("guidance", "Guidance and implementation", links, options, evidenceText,
+    link => renderGuidanceCard(link, view), "No classified passage has been linked to this selection.");
+}
+
+function proseContent(view, idx, files, relevant, options, links) {
   const a = view.agentAnalysis ?? {};
   const records = [
     ...(a.groups ?? []),
@@ -227,12 +243,33 @@ function proseContent(view, idx, files, relevant, options) {
     .filter(ref => proseFile(idx.files.get(ref.fileId)?.path ?? "")).map(ref => ({ record, ref })));
   const explanation = record =>
     record.responsibility || record.description || record.reasoning || record.title || "";
-  return listing("citations", "Referenced prose evidence", evidence, options,
+  return guidanceList(view, links, options) + listing("citations", "Referenced prose evidence", evidence, options,
     ({ record, ref }) => `${idx.files.get(ref.fileId)?.path} ${explanation(record)}`,
     ({ record, ref }) => `<article class="lens-card"><header>${badge("Source evidence", "teal")}${record.stale ? badge("Needs refresh", "amber") : ""}</header><p>${esc(explanation(record))}</p>${sourceLink(ref, view)}</article>`,
     "No submitted interpretation cites prose for this selection.")
     + listing("prose", "Documentation and guidance", files.filter(f => proseFile(f.path)), options, fileText,
       f => recordButton(idx.getAny(f.id), f.path, words(f.language), "Source"), "No prose file is present in this context.");
+}
+
+function focusedContent(view, idx, lens, row, options) {
+  const { rule } = row.entry;
+  if (lens === 'Codebase') return listing('governed', 'Scope in this selection', row.scope, options,
+    s => [idx.files.get(s.fileId)?.path, s.status, s.reason].join(' '),
+    s => recordButton(idx.getAny(s.fileId), idx.files.get(s.fileId)?.path ?? s.fileId, s.reason, words(s.status)),
+    'No matching file in this selection.');
+  if (!row.included.size) return '<p class="lens-caveat">The rule explicitly excludes this selection.</p>';
+  const note = rule.categories.includes(lens) ? '' : '<p class="lens-caveat">This rule does not request this evidence category.</p>';
+  if (lens === 'Static analysis') return note + listing('findings', 'Findings in governed files', row.findings, options,
+    f => [f.message, f.sourcePath, f.status].join(' '),
+    f => `<article class="lens-card"><strong>${esc(words(f.status))}</strong><p>${esc(f.message)}</p>${f.line ? sourceLink({fileId:f.fileId,startLine:f.line,endLine:f.line},view) : recordButton(idx.getAny(f.fileId), f.sourcePath || f.fileId, 'File evidence', '')}</article>`, 'No finding recorded in these files.')
+    + listing('evaluated-files', 'File evaluations', row.evaluations, options, e => [e.path,e.reason,e.status].join(' '),
+      e => recordButton(idx.getAny(e.fileId), e.path, e.reason, e.statusLabel || words(e.status)), 'No file evaluations recorded.');
+  if (lens === 'Verification') return note + verificationContent(view, idx, [...row.included].map(id => idx.files.get(id)).filter(Boolean), [...row.included], false, options, row.assertions, row);
+  return note + guidanceList(view, row.guidance, options)
+    + listing('rule-citations', 'Citations from rule assessments', row.citations, options,
+      ref => idx.files.get(ref.fileId)?.path ?? ref.fileId, ref => (ref.stale ? badge('Assessment needs refresh', 'amber') : '') + sourceLink(ref, view), 'No prose citation in a rule assessment.')
+    + listing('declared-evidence', 'Evidence references in the rule file', rule.evidence ?? [], options,
+      text => text, text => `<p>${esc(text)}</p>`, 'The rule file lists no evidence references.');
 }
 
 export function renderLens(view, lens, selection, idx, options = {}) {
@@ -243,16 +280,22 @@ export function renderLens(view, lens, selection, idx, options = {}) {
   const files = contextFileIds.map(id => idx.files.get(id)).filter(Boolean);
   const relevant = record => recordRelevantToSelection(record, target, subjects, idx.filesForNode);
   const search = { query: (options.filter ?? "").trim().toLowerCase(), pages: options.pages };
-  const rules = ruleCards(view, lens, subjectFileIds, search.query);
-  const content = lens === "Codebase" ? codebaseContent(view, idx, files, target, relevant, search)
+  const links = selectionEvidence(view, target, idx, subjectFileIds);
+  const rows = potetoRows(view, target, idx, subjectFileIds, links);
+  const focused = rows.find(row => row.entry.rule.id === options.ruleId);
+  const rules = ruleCards(view, lens, subjectFileIds, search.query, focused);
+  const content = focused ? focusedContent(view, idx, lens, focused, search)
+    : lens === "Codebase" ? codebaseContent(view, idx, files, target, relevant, search)
     : lens === "Static analysis" ? staticContent(view, idx, files, target, relevant, search)
-    : lens === "Verification" ? verificationContent(view, idx, files, subjectFileIds, repositoryWide, search)
-    : proseContent(view, idx, files, relevant, search);
+    : lens === "Verification" ? verificationContent(view, idx, files, subjectFileIds, repositoryWide, search, links.filter(link => link.kind === 'test-assertion'))
+    : proseContent(view, idx, files, relevant, search, links.filter(link => link.kind === 'guidance'));
   const inherited = target.kind === "symbol" ? '<p class="lens-caveat">Rule scopes apply through the containing file.</p>' : "";
   const evidenceOnly = contextFileIds.length - subjects.size;
   return `<div class="lens-context panel"><div><span class="eyebrow">Current context</span><h2>${esc(target.title)}</h2>
     <p>${files.length} inventoried context ${files.length === 1 ? "file" : "files"}${evidenceOnly ? ` · ${evidenceOnly} cited outside the selection` : ""}${contextFileIds.length > files.length ? ` · ${contextFileIds.length - files.length} unavailable` : ""}</p></div>
     <div class="lens-context-actions">${repositoryWide ? button("Use map selection", "lens-context", "focus", "button", "selection") : button("Repository-wide results", "lens-context", "maximize-2", "button", "repository")}</div></div>
+    ${renderPotetoSummary(focused ? [focused] : rows, target)}
+    ${focused ? `<div class="rule-focus"><span>Rule filter · <strong>${esc(focused.entry.rule.title)}</strong></span>${button('Show all rules','clear-lens-rule','x','button')}</div>` : ''}
     <div class="lens-layout"><section class="panel lens-results"><header class="panel-head"><span>${icon("list-filter", 17)} ${esc(lens)} evidence</span><label class="lens-search">${icon("search", 14)}<input id="lens-search" aria-label="Filter ${esc(lens)} evidence" value="${esc(options.filter ?? "")}" placeholder="Filter current context…"></label></header>${content}</section>
     <aside class="panel lens-requirements"><header class="panel-head"><span>${icon("notebook-tabs", 17)} Requirements and assessments</span></header><div class="lens-rule-body">${inherited}${rules.html || "<p>No matching requirement in this lens covers the current context.</p>"}${button("New rule", "new-rule", "plus", "button")}</div></aside></div>`;
 }

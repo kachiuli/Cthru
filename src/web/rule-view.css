@@ -170,6 +170,67 @@
   background: #fffbf2;
   color: #85580e;
 }
+.finding-delta-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 12px;
+  padding: 10px 11px;
+  border: 1px solid #ddd9ed;
+  border-radius: 8px;
+  color: #5d5676;
+  background: #f8f6fc;
+}
+.finding-delta-note p { margin: 0; color: inherit; }
+.finding-deltas { display: grid; gap: 8px; }
+.finding-delta {
+  padding: 11px 12px;
+  border: 1px solid #e1e2ea;
+  border-left: 4px solid #8c90a0;
+  border-radius: 8px;
+  background: #fff;
+}
+.finding-delta.added { border-left-color: #bd8433; }
+.finding-delta.removed { border-left-color: #3e967f; }
+.finding-delta.changed { border-left-color: #5681b5; }
+.finding-delta header,
+.finding-delta-links { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.finding-delta p { margin: 7px 0; }
+.finding-delta-links .text-link { justify-content: flex-start; }
+.finding-delta-links code {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draft-source-review {
+  margin-bottom: 14px;
+  border: 1px solid #d9dce7;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fbfbfd;
+}
+.draft-source-review header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #e2e4ec;
+}
+.draft-source-review strong { overflow-wrap: anywhere; font-size: 12px; }
+.draft-source-review header button { display: grid; place-items: center; width: 28px; height: 28px; }
+.draft-source-review pre {
+  max-height: 280px;
+  margin: 0;
+  padding: 11px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre;
+}
 .rule-detail > dl,
 .rule-detail > section {
   padding: 18px 20px;

@@ -179,7 +179,7 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
     : aggregateStatus(reportedEvaluations);
   const componentIds = [...new Set(included.map((id) => index.filesById.get(id)?.componentId).filter(Boolean))];
 
-  return {
+  const result = {
     ruleId: rule.id,
     status,
     statusLabel: statusLabel(status),
@@ -195,6 +195,126 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
     dependencyContext,
     selectorDiagnostics,
     evaluatedRevision: snapshot.revision ?? null,
+  };
+  result.findingChanges = compareFindingChanges(
+    result,
+    savedRule && Array.isArray(savedRule.include) && Array.isArray(savedRule.exclude)
+      ? evaluateRule(snapshot, savedRule)
+      : null,
+    rule,
+    savedRule
+  );
+  return result;
+}
+
+/**
+ * Compare a draft and its saved definition on the same structural snapshot.
+ * This describes the effect of the rule edit. It never attributes a removed
+ * finding to a source-code fix because neither side observes a different tree.
+ */
+function compareFindingChanges(draft, saved, rule, savedRule) {
+  if (!saved) {
+    return {
+      comparedWithSaved: false,
+      added: [],
+      removed: [],
+      changed: [],
+      unchanged: 0,
+      note: 'Save a first version to establish a finding baseline.',
+    };
+  }
+  const previous = new Map(saved.findings.map((finding) => [findingIdentity(finding), finding]));
+  const current = new Map(draft.findings.map((finding) => [findingIdentity(finding), finding]));
+  const draftScope = new Map(draft.scope.map((entry) => [entry.fileId, entry]));
+  const savedSubjects = new Set(saved.scope.filter(entry => entry.status === 'applies').map(entry => entry.fileId));
+  const checkChanged = JSON.stringify(savedRule?.check ?? null) !== JSON.stringify(rule.check ?? null);
+  const added = [];
+  const removed = [];
+  const changed = [];
+  let unchanged = 0;
+
+  for (const [key, after] of current) {
+    const before = previous.get(key);
+    if (!before) {
+      added.push(findingChange('added', null, after,
+        !savedSubjects.has(after.fileId)
+          ? 'newly-in-scope'
+          : !savedRule?.check && rule.check
+          ? 'check-enabled'
+          : checkChanged
+            ? 'check-changed'
+            : 'newly-reported'));
+      continue;
+    }
+    if (before.status !== after.status || before.message !== after.message) {
+      changed.push(findingChange(
+        'changed',
+        before,
+        after,
+        before.status === 'unresolved' || after.status === 'unresolved'
+          ? 'evidence-status-changed'
+          : checkChanged
+            ? 'check-changed'
+            : 'result-changed'
+      ));
+    } else unchanged += 1;
+  }
+  for (const [key, before] of previous) {
+    if (current.has(key)) continue;
+    const scope = draftScope.get(before.fileId);
+    const reason = scope?.status === 'excluded'
+      ? 'excluded'
+      : scope?.status !== 'applies'
+        ? 'out-of-scope'
+        : savedRule?.check && !rule.check
+          ? 'check-removed'
+          : checkChanged
+            ? 'check-changed'
+            : 'no-longer-reported';
+    removed.push(findingChange('removed', before, null, reason));
+  }
+  return {
+    comparedWithSaved: true,
+    added,
+    removed,
+    changed,
+    unchanged,
+    note: 'Both definitions were evaluated on the same source snapshot. These changes describe the draft rule edit, not a source-code fix.',
+  };
+}
+
+function findingIdentity(finding) {
+  if (finding.edgeId) return `edge:${finding.edgeId}`;
+  const kind = finding.diagnostics?.length
+    ? 'parse-incomplete'
+    : /configuration|alias targets/i.test(finding.message ?? '')
+      ? 'configuration-incomplete'
+      : 'structural-evidence';
+  return `file:${finding.fileId}:${kind}`;
+}
+
+function findingChange(kind, before, after, reasonCode) {
+  const finding = after ?? before;
+  const reasons = {
+    'newly-in-scope': 'The draft brings this source file into the governed scope.',
+    excluded: 'The draft explicitly excludes this source file.',
+    'out-of-scope': 'The draft no longer governs this source file.',
+    'check-removed': 'The draft removes the supported structural check, so its previous finding is no longer evaluated.',
+    'check-enabled': 'The draft adds a supported structural check that reports this finding.',
+    'check-changed': 'The draft changes the check kind or target selectors on the same source snapshot.',
+    'evidence-status-changed': 'The same structural evidence changed between confirmed and unresolved under the draft definition.',
+    'newly-reported': 'The draft reports this evidence where the saved definition did not.',
+    'no-longer-reported': 'The draft no longer reports this evidence on the same source snapshot.',
+    'result-changed': 'The draft changes the reported result for the same structural evidence.',
+  };
+  return {
+    kind,
+    reasonCode,
+    reason: reasons[reasonCode],
+    fileId: finding.fileId,
+    edgeId: finding.edgeId ?? null,
+    before,
+    after,
   };
 }
 

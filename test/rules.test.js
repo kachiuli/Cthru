@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderRules, ruleCoverage } from '../src/web/rule-view.js';
+import { renderRulePreview, renderRules, ruleCoverage } from '../src/web/rule-view.js';
 
 import {
   RuleValidationError,
@@ -170,6 +170,51 @@ test('previews added and removed files against a saved rule scope', () => {
   const result = evaluateRule(snapshot, rule, saved);
   assert.deepEqual(result.added.sort(), ['file:asset', 'file:server']);
   assert.deepEqual(result.removed.sort(), ['file:analysis', 'file:types']);
+});
+
+test('preview explains finding changes against the saved definition on the same snapshot', () => {
+  const saved = parseRule(ruleText);
+  const excluded = { ...saved, exclude: ['src/server/app.js'] };
+  const exclusion = evaluateRule(snapshot, excluded, saved);
+  assert.equal(exclusion.findingChanges.removed.length, 1);
+  assert.equal(exclusion.findingChanges.removed[0].reasonCode, 'excluded');
+  assert.match(exclusion.findingChanges.note, /same source snapshot/i);
+
+  const narrowed = { ...saved, include: ['src/assets/**'], exclude: [] };
+  const scopeChange = evaluateRule(snapshot, narrowed, saved);
+  assert.equal(scopeChange.findingChanges.removed[0].reasonCode, 'out-of-scope');
+
+  const disabled = { ...saved };
+  delete disabled.check;
+  const checkRemoval = evaluateRule(snapshot, disabled, saved);
+  assert.equal(checkRemoval.findingChanges.removed[0].reasonCode, 'check-removed');
+  assert.equal(checkRemoval.findingChanges.removed[0].before.edgeId, 'edge:value');
+  const preview = renderRulePreview(checkRemoval, { snapshot });
+  assert.match(preview, /Finding changes from saved rule/);
+  assert.match(preview, /removes the supported structural check/i);
+  assert.match(preview, /data-rule-preview-source="file:server"/);
+  assert.match(preview, /edge:value/);
+  const deltaLinks = preview.match(/<div class="finding-delta-links">([\s\S]*?)<\/div>/)?.[1];
+  assert.doesNotMatch(deltaLinks, /data-action="locate"/);
+
+  const unrelatedTarget = { ...saved, check: { kind: 'forbid-import', targets: ['src/web/**'] } };
+  const targetChange = evaluateRule(snapshot, unrelatedTarget, saved);
+  assert.equal(targetChange.findingChanges.removed[0].reasonCode, 'check-changed');
+
+  const noCheck = { ...saved };
+  delete noCheck.check;
+  const checkAddition = evaluateRule(snapshot, saved, noCheck);
+  assert.equal(checkAddition.findingChanges.added[0].reasonCode, 'check-enabled');
+
+  const savedOutsideScope = { ...saved, include: ['src/analysis/**'], exclude: [] };
+  const newlyGoverned = evaluateRule(snapshot, saved, savedOutsideScope);
+  assert.equal(newlyGoverned.findingChanges.added[0].reasonCode, 'newly-in-scope');
+});
+
+test('first rule preview reports that no saved finding baseline exists', () => {
+  const evaluation = evaluateRule(snapshot, parseRule(ruleText));
+  assert.equal(evaluation.findingChanges.comparedWithSaved, false);
+  assert.match(evaluation.findingChanges.note, /first version/i);
 });
 
 test('reports overlapping rule scopes independently from conflicts', () => {

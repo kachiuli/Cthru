@@ -4,8 +4,30 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { queryWorkspace } from '../src/server/query.js';
+import { pageRuleEvaluation, queryWorkspace } from '../src/server/query.js';
 import { createWorkspace } from '../src/server/workspace.js';
+
+test('rule evaluation pages nested finding changes without leaking the full delta arrays', () => {
+  const changes = Array.from({ length: 5 }, (_, index) => ({ fileId: `file:${index}` }));
+  const page = pageRuleEvaluation({
+    findings: [],
+    findingChanges: {
+      comparedWithSaved: true,
+      note: 'Same snapshot.',
+      unchanged: 7,
+      added: changes,
+      removed: changes.slice(0, 3),
+      changed: changes.slice(0, 4),
+    },
+  }, { offset: 2, limit: 2 });
+  assert.deepEqual(page.findingChanges.added.map(item => item.fileId), ['file:2', 'file:3']);
+  assert.deepEqual(page.findingChanges.removed.map(item => item.fileId), ['file:2']);
+  assert.equal(page.findingChanges.changed.length, 2);
+  assert.equal(page.findingChanges.pages.added.total, 5);
+  assert.equal(page.findingChanges.pages.added.nextOffset, 4);
+  assert.equal(page.findingChanges.pages.removed.nextOffset, null);
+  assert.equal(page.findingChanges.unchanged, 7);
+});
 
 test('symbol context and query share an exact promoted continuation order and scoped semantics', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-symbol-pages-'));

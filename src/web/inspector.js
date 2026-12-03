@@ -12,6 +12,7 @@ import {
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { resolutionSummary } from "../resolution-status.js";
+import { potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 
 const section = (label, body, className = "") =>
   `<section class="detail-section ${className}"><h4>${esc(label)}</h4>${body}</section>`;
@@ -526,6 +527,7 @@ function ruleContent(view, fileIds, idx) {
 /** Render extracted facts and source-backed coding-agent interpretation without requiring a provider key. */
 export function inspector(view, item, idx) {
   const { subjectFileIds: fileIds } = selectionFiles(item, idx.filesForNode, view.snapshot, view.agentAnalysis);
+  const links = selectionEvidence(view, item, idx, fileIds);
   const { role, groups, relationships } = relevantAgentRecords(
     view,
     item,
@@ -559,6 +561,7 @@ export function inspector(view, item, idx) {
       <div class="inspect-kind"><b class="tile ${item.color}">${icon(item.icon, 20)}</b><span>${esc(item.kind)}</span></div>
       <h2>${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
       ${primaryAnalysis || `<div class="agent-empty"><span>${icon("bot", 15)} ${item.kind === "connection" || item.kind === "edge" ? "No contract recorded yet" : "No explanation yet"}</span><p>${item.kind === "connection" || item.kind === "edge" ? "Ask your coding agent what passes between these endpoints." : "Ask your coding agent what this part does and where the source shows it."}</p>${button("Prepare agent request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>`}
+      ${renderPotetoSummary(potetoRows(view, item, idx, fileIds, links), item, true, links)}
       <div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}
       ${groupContent ? section(item.kind === "symbol" ? "Semantic feature membership (via file)" : "Semantic feature membership", groupContent) : ""}
       ${relationshipContent && item.kind !== "connection" ? section("Investigated connections", relationshipContent, "related-contracts") : ""}

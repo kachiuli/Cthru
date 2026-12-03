@@ -1,5 +1,19 @@
 # Cthru verification
 
+## Poteto evidence for the selected function or feature
+
+The checks ran on the modified working tree based on `7bca3b830dc8bc8230db44f9957b65c6a2229f8e`. On Node 24.18.1, `npm test` passed 170 tests, with one Windows symlink test skipped and zero failures. Both `npm run typecheck` and `npm run build` passed.
+
+**Synthetic workflow.** A five-file JavaScript repository contained a reader, a storage module, a named Node test, guidance and a package manifest. The agent saved a direct-import boundary in the analysis workspace, linked the reader to the test assertion and recorded a disagreement between a current requirement and the implementation. Running `node --test --test-reporter=tap test/read.test.js` in this fixture returned one pass. The agent imported that individual outcome using `verification-import`.
+
+Desktop Chrome showed all four cells for the reader. Codebase showed one governed file. Static analysis found one prohibited import. Verification showed one named test passed. Prose opened the cited guidance beside the reader's implementation and included the authority citation. Each cell opened its lens with the reader and rule still selected. Excluding the reader in an unsaved draft removed the finding. The preview gave the explicit exclusion as its reason and marked the change on the graph. Opening the finding's source inside the editor preserved the draft YAML. At a 390 × 844 emulated viewport, the cells formed two columns and the comparison stacked both excerpts without horizontal page or dialog overflow.
+
+**Read-only Shello workflow.** The clean checkout was at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2`. Reopening with scope `**` and a 96 MiB budget scanned in 15.820 seconds. Cthru inventoried 4,139 files, parsed 2,293 and classified 1,846 as unsupported. Zero files were excluded or skipped. There were 13,049 resolved internal references, 4,480 external references, 39 unresolved literal references and 84 computed references. Eight references had uncertain runtime-load behavior.
+
+Through bounded CLI source reads and `cthru submit`, the host agent linked the private-book list handler to its named assertion. It also linked a proposal to the persistence function, its implementation and the passage establishing the proposal's status. The browser opened the assertion and implementation citations in Verification and the paired proposal and code excerpts in Prose. After a service restart, the scoped CLI query returned the current assertion and Chrome recovered both source links. The existing successful repository CI record supplied no individual case outcome. Shello's source stayed clean and none of its applications, tests or CI jobs ran during these checks.
+
+To repeat on another checkout, run `node src/cli.js scan "<checkout>" --budget-mib 96`, select a function, and use the [Poteto evidence instructions](AGENT-GUIDE.md) to submit its cited assertion or guidance. Compare `node src/cli.js query evidence-links --selection "<node-id>"` with the inspector after **Refresh**. Import an individual case outcome when the runner supplies one. The public suite also covers stale citations after reopening, ambiguous test names and ranges, atomic retraction and finding comparison against changed check targets.
+
 ## Browser readability review
 
 The review started on `08aa7a0` with the Shello workspace already open. Chrome at 1440 × 900 showed a 34-node overview with overlapping labels. On the Rules page, a long evaluation status left 71 pixels for the rule title. The revised overview opened with 14 nodes and primary labels measuring 12.6 CSS pixels at the initial map scale. Selecting a feature highlighted its 20 incident connections without moving the map. The rule title had 308 pixels and the complete evaluation status appeared below it.

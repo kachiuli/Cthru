@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createFilesForNode,
+  evidenceLinkRelevant,
   recordRelevantToSelection,
   selectionFiles,
 } from '../src/selection.js';
@@ -153,6 +154,52 @@ test('symbol relevance is exact and aggregate connections admit only member rela
       { nodeId: 'symbol:removed', stale: true },
       { kind: 'repository', id: 'repository' },
       new Set(snapshot.files.map((file) => file.id)),
+      filesForNode
+    ),
+    true
+  );
+});
+
+test('evidence links follow their attached subject, not merely cited or endpoint files', () => {
+  const filesForNode = createFilesForNode(snapshot, analysis);
+  const selectedFiles = new Set(['file:client', 'file:handler']);
+  const connection = {
+    kind: 'connection',
+    id: 'connection:client-handler',
+    record: { members: ['relationship:http'], source: 'file:client', target: 'file:handler' },
+  };
+  assert.equal(
+    evidenceLinkRelevant(
+      { nodeId: 'relationship:http', evidence: [{ fileId: 'file:docs' }] },
+      connection,
+      selectedFiles,
+      filesForNode
+    ),
+    true
+  );
+  assert.equal(
+    evidenceLinkRelevant(
+      { nodeId: 'symbol:sibling', evidence: [{ fileId: 'file:handler' }] },
+      connection,
+      selectedFiles,
+      filesForNode
+    ),
+    false
+  );
+  assert.equal(
+    evidenceLinkRelevant(
+      { nodeId: 'symbol:sibling', evidence: [{ fileId: 'file:docs' }] },
+      { kind: 'symbol', id: 'symbol:load' },
+      new Set(['file:client']),
+      filesForNode
+    ),
+    false
+  );
+  assert.equal(
+    evidenceLinkRelevant(
+      { nodeId: 'symbol:sibling', evidence: [{ fileId: 'file:docs' }] },
+      { kind: 'file', id: 'file:client' },
+      new Set(['file:client']),
       filesForNode
     ),
     true

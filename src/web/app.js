@@ -50,6 +50,7 @@ const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
 let lensPages = {};
+let lensRuleId = '';
 let page = mapPage,
   offset = 0,
   filter = '',
@@ -179,6 +180,7 @@ async function accept(next, reset = false, fragment = '') {
     offset = 0;
     filter = '';
     lensPages = {};
+    lensRuleId = '';
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
     includeExternal = false;
     neighborhoodId = '';
@@ -284,6 +286,20 @@ async function displaySource(fileId, start = 1, end = 80) {
     `<div class="source-head">${badge('Snapshot source', 'blue')} <span>Lines ${src.startLine}–${src.endLine}</span></div><div class="source-code">${lines.map((line, i) => `<div><span>${src.startLine + i}</span><code>${esc(line) || ' '}</code></div>`).join('')}</div><div class="dialog-actions">${src.startLine > 1 ? `<button class="button" ${action('source', fileId)} data-line="${Math.max(1, src.startLine - 80)}" data-end="${src.startLine - 1}">Previous lines</button>` : ''}${src.endLine < src.totalLines ? `<button class="button" ${action('source', fileId)} data-line="${src.endLine + 1}" data-end="${src.endLine + 80}">Next lines</button>` : ''}</div>`,
     true
   );
+}
+
+async function compareGuidance(linkId) {
+  const link = view.agentAnalysis?.evidenceLinks?.find(link => link.id === linkId && link.kind === 'guidance');
+  if (!link) throw new Error('This guidance record is no longer available. Refresh the workspace.');
+  const sourceRevision = view.snapshot.revision;
+  const refs = [['Guidance passage', link.passageRef], ['Implementation', link.implementationRef]].filter(([, ref]) => ref);
+  const panes = await Promise.all(refs.map(async ([label, ref]) => {
+    const end = Math.min(ref.endLine, ref.startLine + 39);
+    const source = await request('source', { fileId: ref.fileId, startLine: ref.startLine, endLine: end, revision: sourceRevision, page: true });
+    return `<section><h3>${label}</h3><p>${esc(source.path)} · lines ${source.startLine}–${source.endLine}</p><pre>${esc(source.text)}</pre>${end < ref.endLine || source.byteTruncated ? '<small>Excerpt limited. Open the source citation for more.</small>' : ''}</section>`;
+  }));
+  if (view.snapshot.revision !== sourceRevision) throw new Error('The snapshot changed while loading the cited passages.');
+  showDialog(link.title, `<div class="dialog-pad">${link.stale ? '<p class="lens-caveat">This link needs review. Excerpts show the active snapshot.</p>' : ''}<p>${esc(link.description)}</p>${link.disagreement ? `<p class="lens-caveat"><strong>Reported disagreement</strong> · ${esc(link.disagreement)}</p>` : ''}<div class="poteto-comparison">${panes.join('')}</div></div>`, true);
 }
 
 async function loadRuleSource(fileId) {
@@ -680,6 +696,7 @@ async function act(el) {
   switch (a) {
     case 'page':
       lensPages = {};
+      lensRuleId = '';
       if (!(cats.includes(page) && cats.includes(id))) filter = '';
       page = id;
       offset = 0;
@@ -826,8 +843,36 @@ async function act(el) {
       break;
     case 'lens-context':
       lensPages = {};
+      lensRuleId = '';
       lensRepositoryWide = id === 'repository';
       render();
+      break;
+    case 'poteto-cell':
+      if (!cats.includes(kind)) break;
+      if (!cats.includes(page)) lensRepositoryWide = false;
+      page = kind;
+      lensRuleId = id;
+      lensPages = {};
+      filter = '';
+      render();
+      {
+        const destination = id ? document.querySelector('.rule-focus') :
+          document.querySelector(kind === 'Verification' ? '[data-lens-list="assertions"] h3' : '[data-lens-list="guidance"] h3');
+        if (destination) {
+          destination.tabIndex = -1;
+          destination.focus({ preventScroll: true });
+          destination.scrollIntoView({ block: 'start' });
+        }
+      }
+      break;
+    case 'clear-lens-rule':
+      lensRuleId = '';
+      filter = '';
+      lensPages = {};
+      render();
+      break;
+    case 'compare-guidance':
+      await compareGuidance(id);
       break;
     case 'lens-page':
       lensPages[kind] = Number(id);
@@ -1116,7 +1161,7 @@ function render() {
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${workspaceNotices(s)}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide })}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');

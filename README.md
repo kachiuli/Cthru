@@ -42,6 +42,10 @@ When an expanded module has a contract on the module itself, the canvas keeps a 
 
 The four **Poteto** lenses follow the selection. **Codebase** shows structure, **Static analysis** shows references and check results, **Verification** shows relevant test candidates and evidence, and **Prose** shows guidance and requirements. The repository-wide option restores the full inventory. Agent assessments carry their reasoning and uncertainty. Discovered tests have unknown execution status.
 
+The **Poteto summary** in the inspector compares applicable rules across all four lenses. Select a cell to see its evidence for the same feature or function. A feature shows how many member files are governed. A function inherits file rules and can have its own assertion links. **Show all rules** clears the rule filter.
+
+Your coding agent can link a specific test assertion to the behavior it checks. The Verification lens shows its recorded outcome when an imported run identifies that case. The Prose lens distinguishes current requirements, proposals, historical passages and unclassified text. **Compare guidance with code** opens the cited passage and implementation side by side, including any disagreement the agent recorded. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)
+
 When you already have an execution result, your agent can import its command, outcome, scope and source revision with `cthru verification-import result.json`. The Verification lens labels it as a supplied result and marks results from older snapshots. Cthru treats the command as evidence text. [Agent instructions](AGENT-GUIDE.md#record-an-execution-result)
 
 For a CI result, include the original HTTPS run link in `sourceUrl` and the full tested Git commit in `sourceCommit`. The Verification lens links back to the execution record. Its recorded scope and outcome describe what the job reported.
@@ -51,6 +55,8 @@ Use **Previous** and **Next** under each evidence list to browse every match. Fi
 ## Rules and storage
 
 Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates runtime loads to configured targets. Erased references stay visible in the architecture graph, and uncertain loads can produce unresolved findings. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
+
+A draft also shows which findings appeared, disappeared or changed when both rule definitions were applied to the same snapshot. Each change gives its cause and source. For example, excluding a file can remove a violation from the draft while its import remains in the source.
 
 Coverage cards count governed files for scope and individual findings for check results. One file can contribute both confirmed violations and unresolved findings. Open the detailed findings to inspect their source and status.
 

@@ -370,6 +370,11 @@ test('unknown explicit rule selectors are rejected and retain the last usable ru
   let state = await workspace.saveRule(valid, null, null);
   const ruleFile = path.join(state.workspace, 'rules', 'server-boundary.yaml');
 
+  const excludedDraft = valid.replace('exclude: []', 'exclude: [src/server/app.js]');
+  const preview = workspace.preview(excludedDraft, 'server-boundary.yaml');
+  assert.equal(preview.findingChanges.comparedWithSaved, true);
+  assert.equal(preview.findingChanges.removed[0].reasonCode, 'excluded');
+
   assert.throws(() => workspace.preview(invalid, 'server-boundary.yaml'), /unknown explicit file selector/i);
   await assert.rejects(
     workspace.saveRule(invalid, 'server-boundary.yaml', valid, state.stateRevision),

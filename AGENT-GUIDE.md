@@ -73,6 +73,7 @@ Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with
 | `roles` | `nodeId`, human-readable `title`, `responsibility`, `basis`, arrays of strings for `inputs`, `outputs`, `effects`, `dependencies` and `consumers`, plus `evidence`. |
 | `relationships` | `id` such as `relationship:load-session`, `sourceId`, `targetId`, `type`, `operation`, `description`, `basis`, string arrays `inputs`, `outputs`, `effects`, `errors`, and `evidence`. |
 | `assessments` | `ruleId`, `fileIds` matching the complete resolved included scope, `assessment`, `reasoning`, `uncertainty`, and `evidence`. Record limitations when evidence covers only part of the scope. |
+| `evidenceLinks` | A stable `evidence:<slug>` ID, `kind`, `nodeId`, optional `ruleIds`, a `title`, `description` and verified source ranges in `evidence`. Use the additional fields below. |
 
 Relationship types are `import`, `call`, `api`, `event`, and `data-access`. Use `documented`, `inferred`, or `unresolved` for the basis of an interpretation. Describe effects and callers only when the evidence supports them. Assessment values are `violation-found`, `no-violation-found`, `not-evaluated`, and `unresolved`. They describe an agent's review; a discovered test file supplies no execution result.
 
@@ -98,7 +99,25 @@ To replace a group with a different ID, retract the old ID in `remove.groups` an
 
 If an external edit leaves invalid YAML, Refresh loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. If another edit has intervened, refresh and compare the new disk content before retrying.
 
+Read `preview.findingChanges` in the CLI response. Its `added`, `removed` and `changed` entries include the before/after finding, source, and reason. A removed finding caused by an exclusion describes the draft scope. For a new rule, `comparedWithSaved` is false until a baseline exists.
+
+## Link an assertion or guidance passage
+
+Start with `cthru template`. Use `cthru query symbols --selection <file-id>` to find the function and `cthru source <path> --start N --end M` to inspect the relevant ranges. Every reference below is an object with `fileId`, `startLine` and `endLine`, using inclusive, one-based lines. Include each named reference in the `evidence` array with the exact same range.
+
+- Use `kind: "test-assertion"` with the exact `testCase` name, `assertionRef` and `implementationRef`. Explain what the assertion checks. Link a rule only if the assertion supplies evidence about that requirement.
+- Use `kind: "guidance"` with `passageRef` and `classification`. Choose `current-requirement`, `proposal`, `historical` or `unclassified`. Cite the repository's authority declaration in `authorityRef` for a current requirement. Supply `implementationRef` to compare the passage with code. To report a disagreement, add `disagreement` and cite both sides.
+- Submit the template through `cthru submit <update.json>`. Inspect it with `cthru query evidence-links --selection <node-id>`. Reassess stale records or retract their IDs in `remove.evidenceLinks`. Unlinked tests, documentation and rule subjects retain their existing scope.
+
 ## Record an execution result
+
+When the runner reports individual outcomes, add an optional `testCases` array to `cthru verification-import`. Each entry has a stable `case:<slug>` ID, the reported `title`, the inventoried test `fileId`, and `status` (`passed`, `failed`, `skipped` or `todo`). Use `evidenceLinkId` to associate an exact assertion, particularly when case names repeat. For example:
+
+```json
+{"testCases":[{"id":"case:read-value","title":"reads the stored value","fileId":"file:test%2Fread.test.js","status":"passed","evidenceLinkId":"evidence:read-result"}]}
+```
+
+Include this field only when the execution record names the case and its outcome. An aggregate CI result can still be imported on its own.
 
 For an existing CI run, compare the checkout's full commit and worktree status with the run's tested commit before binding the result to the snapshot. Read the actual job or step outcome, scope and command. The optional `sourceUrl` and `sourceCommit` fields preserve that provenance. Supply numeric test counts only when the execution record provides them.
 

@@ -511,7 +511,14 @@ export function createWorkspace(
       snapshotRevision: current.snapshot.revision,
       stateRevision: current.stateRevision,
       fileIds: new Set(current.snapshot.files.map((file) => file.id)),
+      fileLineCounts: new Map(
+        current.snapshot.files
+          .filter((file) => Number.isInteger(file.lineCount))
+          .map((file) => [file.id, file.lineCount])
+      ),
       ruleIds: new Set(current.rules.map((entry) => entry.rule.id)),
+      resolveEvidenceLink: (id) =>
+        (current.agentAnalysis.evidenceLinks ?? []).find((record) => record.id === id) ?? null,
       resolveNodeFileIds: (nodeId) => {
         const fileIds = filesForNode(nodeId);
         if (!knownNodeIds.has(nodeId) && !(nodeId.startsWith('directory:') && fileIds.length))

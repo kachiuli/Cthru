@@ -235,3 +235,19 @@ export function recordRelevantToSelection(record, selection, selectedFileSet, fi
     );
   return intersects(evidenceFileIds(record), selectedFileSet);
 }
+
+/**
+ * Evidence links are governed by their attached node. Their citations add
+ * traceability and freshness dependencies without expanding applicability.
+ */
+export function evidenceLinkRelevant(link, selection, selectedFileSet, filesForNode) {
+  if (!link || !selection) return false;
+  if (selection.kind === 'repository') return true;
+  if (link.nodeId === selection.id) return true;
+  if (selection.kind === 'connection')
+    return (selection.record?.members ?? selection.members ?? []).includes(link.nodeId);
+  // A connection, edge, relationship, or symbol is an exact subject. Do not
+  // make a citation in one of its endpoint files another subject by accident.
+  if (['edge', 'relationship', 'symbol'].includes(selection.kind)) return false;
+  return intersects(filesForNode(link.nodeId), selectedFileSet);
+}

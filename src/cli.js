@@ -23,8 +23,8 @@ const usage = {
     'search <literal> --file <id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
   template: 'template                     Get an empty update pinned to the current state',
   submit:
-    'submit <json-file|->          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments}',
-  analysis: 'analysis [--stale] [--kind group|role|relationship|assessment] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+    'submit <json-file|->          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments,evidenceLinks}',
+  analysis: 'analysis [--stale] [--kind group|role|relationship|assessment|evidence-link] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   'verification-import':
     'verification-import <json-file|->    Import an inert recorded result pinned to this snapshot',
   verifications:
@@ -465,13 +465,29 @@ async function main() {
         roles: [],
         relationships: [],
         assessments: [],
-        remove: { groups: [], roles: [], relationships: [], assessments: [] },
+        evidenceLinks: [],
+        remove: {
+          groups: [],
+          roles: [],
+          relationships: [],
+          assessments: [],
+          evidenceLinks: [],
+        },
       };
     case 'submit': {
       const update = JSON.parse(await input(argument));
       if (update?.remove !== undefined && !metadata.analysisCapabilities?.remove)
         fail(
           'Restart the local Cthru service with this version to use analysis retraction.',
+          'VIEWER_MISMATCH'
+        );
+      if (
+        ((update?.evidenceLinks?.length ?? 0) > 0 ||
+          (update?.remove?.evidenceLinks?.length ?? 0) > 0) &&
+        !metadata.analysisCapabilities?.evidenceLinks
+      )
+        fail(
+          'Restart the local Cthru service with this version to use Poteto evidence links.',
           'VIEWER_MISMATCH'
         );
       return summary(await call('analysis', { update, compactResponse: true }), url);
@@ -487,6 +503,8 @@ async function main() {
       };
     case 'verification-import': {
       const record = JSON.parse(await input(argument));
+      if (record?.testCases?.length && !metadata.analysisCapabilities?.namedTestCases)
+        fail('Restart the local Cthru service with this version to import named test outcomes.', 'VIEWER_MISMATCH');
       return { ...info, ...(await call('verification-import', { record })) };
     }
     case 'verifications':

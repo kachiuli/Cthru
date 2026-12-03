@@ -133,6 +133,12 @@ function makeOverlay(evaluation) {
   add(evaluation.removed, 'removed');
   for (const finding of evaluation.findings ?? [])
     add([finding.fileId], finding.status === 'violation-found' ? 'violation' : 'unresolved');
+  for (const change of evaluation.findingChanges?.removed ?? [])
+    add([change.fileId], 'finding-removed');
+  for (const change of evaluation.findingChanges?.added ?? [])
+    add([change.fileId], 'finding-added');
+  for (const change of evaluation.findingChanges?.changed ?? [])
+    add([change.fileId], 'finding-changed');
   for (const item of evaluation.evaluations ?? []) {
     if (item.status === 'not-evaluated') add([item.fileId], 'unevaluated');
     if (item.status === 'unresolved') add([item.fileId], 'unresolved');
@@ -159,6 +165,9 @@ function applyOverlay(node, overlay) {
     'new',
     'removed',
     'excluded',
+    'finding-changed',
+    'finding-removed',
+    'finding-added',
     'unevaluated',
     'included',
     'context',
@@ -562,8 +571,11 @@ export function projectGraph({
       'unresolved',
       'new',
       'removed',
-      'included',
       'excluded',
+      'finding-changed',
+      'finding-removed',
+      'finding-added',
+      'included',
       'unevaluated',
       'context',
     ];
@@ -1104,6 +1116,9 @@ export function mountArchitectureGraph(host, model, options = {}) {
         unresolved: ['unresolved', '?'],
         new: ['newly included', '+'],
         removed: ['removed', '−'],
+        'finding-removed': ['draft-cleared findings', 'cleared'],
+        'finding-added': ['new draft findings', 'new finding'],
+        'finding-changed': ['changed findings', 'changed'],
         excluded: ['excluded', 'excl'],
         unevaluated: ['unevaluated', 'eval?'],
         included: ['included', 'in'],

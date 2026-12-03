@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
-import { pageRuleEvaluation } from './query.js';
+import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 
@@ -92,13 +92,13 @@ export function createApp(workspace, initialError = '') {
       if (url.pathname === '/api/meta' && request.method === 'GET')
         return send(200, { ...workspace.metadata(), initialError });
       if (url.pathname === '/api/state' && request.method === 'GET')
-        return send(200, { ...workspace.state(), analysisCapabilities: { remove: true }, initialError });
+        return send(200, { ...workspace.state(), analysisCapabilities, initialError });
       if (url.pathname === '/api/browser-state' && request.method === 'GET')
         return send(
           200,
           compactBrowserState({
             ...workspace.state(),
-            analysisCapabilities: { remove: true },
+            analysisCapabilities,
             initialError,
           })
         );

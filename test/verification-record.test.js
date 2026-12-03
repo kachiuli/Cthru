@@ -13,7 +13,17 @@ const context = (stateRevision = 'state:one') => ({
   snapshotRevision: 'snapshot:one',
   stateRevision,
   fileIds: new Set(files),
+  filePaths: new Map(files.map((id, index) => [id, index === 0 ? 'app.test.js' : `source-${index}.js`])),
+  fileLineCounts: new Map([['file:0', 30]]),
   ruleIds: new Set(['repo-tests']),
+  resolveEvidenceLink: (id) => id === 'evidence:returns-value' ? {
+    id,
+    kind: 'test-assertion',
+    nodeId: 'group:small',
+    testCase: 'returns the value',
+    assertionRef: { fileId: 'file:0', startLine: 4, endLine: 8 },
+    stale: false,
+  } : null,
   resolveNodeFileIds: (nodeId) =>
     nodeId === 'repository' ? files : nodeId === 'group:small' ? files.slice(0, 2) : null,
 });
@@ -134,5 +144,79 @@ test('scoped records snapshot group membership and reject identity or ID conflic
         '2026-12-02T10:01:00.000Z'
       ),
     /passed result cannot report/
+  );
+});
+
+test('named test cases retain exact outcomes without inheriting an aggregate pass', () => {
+  const input = {
+    ...repositoryRun,
+    id: 'verification:named-cases',
+    counts: { total: 3, passed: 1, failed: 0, skipped: 1, todo: 1 },
+    testCases: [
+      {
+        id: 'case:returns-value',
+        title: 'returns the value',
+        fileId: 'file:0',
+        status: 'passed',
+        startLine: 4,
+        endLine: 8,
+        evidenceLinkId: 'evidence:returns-value',
+      },
+      {
+        id: 'case:works-on-windows',
+        title: 'works on Windows',
+        fileId: 'file:0',
+        status: 'skipped',
+      },
+    ],
+  };
+  const result = appendVerificationRecord([], input, context(), '2026-12-02T10:00:00.000Z');
+  assert.equal(result.record.testCases[0].status, 'passed');
+  assert.equal(result.record.testCases[1].status, 'skipped');
+  assert.equal(Object.isFrozen(result.record.testCases), true);
+  assert.throws(
+    () => appendVerificationRecord([], { ...input, testCases: [{ ...input.testCases[0], title: 'renamed' }] }, context(), '2026-12-02T10:00:00.000Z'),
+    /exactly match/
+  );
+  assert.throws(
+    () => appendVerificationRecord([], { ...input, testCases: [{ ...input.testCases[0], fileId: 'file:1' }] }, context(), '2026-12-02T10:00:00.000Z'),
+    /exactly match/
+  );
+  assert.throws(
+    () => appendVerificationRecord([], { ...input, testCases: [{ ...input.testCases[0], endLine: 31 }] }, context(), '2026-12-02T10:00:00.000Z'),
+    /exceeds the test file/
+  );
+  assert.throws(
+    () => appendVerificationRecord([], {
+      ...input,
+      testCases: [{ ...input.testCases[0], startLine: 20, endLine: 25 }],
+    }, context(), '2026-12-02T10:00:00.000Z'),
+    /does not overlap the linked assertion/
+  );
+});
+
+test('same-title case outcomes remain distinct when their assertion ranges are explicit', () => {
+  const base = {
+    title: 'handles a duplicate title',
+    fileId: 'file:0',
+    status: 'passed',
+  };
+  const input = {
+    ...repositoryRun,
+    id: 'verification:duplicate-titles',
+    counts: { total: 2, passed: 2, failed: 0, skipped: 0, todo: 0 },
+    testCases: [
+      { ...base, id: 'case:duplicate-one', startLine: 4, endLine: 6 },
+      { ...base, id: 'case:duplicate-two', startLine: 14, endLine: 16 },
+    ],
+  };
+  const result = appendVerificationRecord([], input, context(), '2026-12-02T10:00:00.000Z');
+  assert.deepEqual(result.record.testCases.map((item) => item.startLine), [4, 14]);
+  assert.throws(
+    () => appendVerificationRecord([], {
+      ...input,
+      testCases: input.testCases.map((item) => ({ ...item, startLine: undefined, endLine: undefined })),
+    }, context(), '2026-12-02T10:00:00.000Z'),
+    /duplicate title/
   );
 });

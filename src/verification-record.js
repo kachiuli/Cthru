@@ -1,4 +1,5 @@
 /** @typedef {'passed' | 'failed' | 'errored' | 'cancelled'} VerificationStatus */
+/** @typedef {'passed' | 'failed' | 'skipped' | 'todo'} VerificationCaseStatus */
 
 /** @typedef {{total:number, passed:number, failed:number, skipped:number, todo:number}} VerificationCounts */
 /** @typedef {{kind:'repository'|'files', fileIds:readonly string[], ruleIds:readonly string[], nodeId:string|undefined, label:string|undefined}} VerificationScope */
@@ -15,6 +16,7 @@
  * @property {string | undefined} sourceUrl
  * @property {string | undefined} sourceCommit
  * @property {VerificationCounts | undefined} counts
+ * @property {readonly VerificationCase[]} testCases
  * @property {string | undefined} startedAt
  * @property {string | undefined} completedAt
  * @property {number | undefined} durationMs
@@ -30,11 +32,26 @@
  * @property {ReadonlySet<string>} fileIds
  * @property {ReadonlySet<string>} ruleIds
  * @property {(nodeId:string) => readonly string[] | null} resolveNodeFileIds
+ * @property {ReadonlyMap<string, number>} [fileLineCounts]
+ * @property {(id:string) => object | null} [resolveEvidenceLink]
+ */
+/**
+ * @typedef {object} VerificationCase
+ * @property {string} id
+ * @property {string} title
+ * @property {string} fileId
+ * @property {VerificationCaseStatus} status
+ * @property {number | undefined} startLine
+ * @property {number | undefined} endLine
+ * @property {number | undefined} durationMs
+ * @property {string | undefined} evidenceLinkId
  */
 
 const STATUSES = new Set(['passed', 'failed', 'errored', 'cancelled']);
+const CASE_STATUSES = new Set(['passed', 'failed', 'skipped', 'todo']);
 const ID = /^verification:[a-z][a-z0-9._-]{0,119}$/;
-const MAX_RECORD_BYTES = 16 * 1024;
+const CASE_ID = /^case:[a-z][a-z0-9._-]{0,119}$/;
+const MAX_RECORD_BYTES = 64 * 1024;
 
 export class VerificationRecordError extends Error {
   /** @param {string} message @param {string} [code] @param {number} [status] */
@@ -117,6 +134,98 @@ function counts(value) {
   if (result.total !== result.passed + result.failed + result.skipped + result.todo)
     throw new VerificationRecordError('counts.total must equal passed + failed + skipped + todo.');
   return Object.freeze(result);
+}
+
+/** @param {unknown} value @param {VerificationContext} context */
+function testCases(value, context) {
+  if (value === undefined) return Object.freeze([]);
+  if (!Array.isArray(value) || value.length > 200)
+    throw new VerificationRecordError('testCases must be an array of at most 200 records.');
+  const ids = new Set();
+  const selectors = new Set();
+  const cases = value.map((entry, index) => {
+    const input = object(entry, `testCases[${index}]`);
+    const id = requiredString(input.id, `testCases[${index}].id`, 133);
+    if (!CASE_ID.test(id))
+      throw new VerificationRecordError(`testCases[${index}].id must use case:<stable-lowercase-id>.`);
+    if (ids.has(id)) throw new VerificationRecordError(`testCases contains duplicate ID ${id}.`);
+    ids.add(id);
+    const title = requiredString(input.title, `testCases[${index}].title`, 1_000);
+    const fileId = requiredString(input.fileId, `testCases[${index}].fileId`, 1_000);
+    if (!context.fileIds.has(fileId))
+      throw new VerificationRecordError(`testCases[${index}].fileId names an unknown file ID: ${fileId}`);
+    const status = requiredString(input.status, `testCases[${index}].status`, 40);
+    if (!CASE_STATUSES.has(status))
+      throw new VerificationRecordError(`testCases[${index}].status must be passed, failed, skipped, or todo.`);
+    let startLine;
+    let endLine;
+    if (input.startLine !== undefined || input.endLine !== undefined) {
+      startLine = integer(input.startLine, `testCases[${index}].startLine`, 10_000_000);
+      endLine = integer(input.endLine, `testCases[${index}].endLine`, 10_000_000);
+      if (startLine < 1 || endLine < startLine)
+        throw new VerificationRecordError(`testCases[${index}] source range is invalid.`);
+      const total = context.fileLineCounts?.get(fileId);
+      if (total !== undefined && endLine > total)
+        throw new VerificationRecordError(`testCases[${index}] source range exceeds the test file.`);
+    }
+    const evidenceLinkId = optionalString(
+      input.evidenceLinkId,
+      `testCases[${index}].evidenceLinkId`,
+      133
+    );
+    if (evidenceLinkId) {
+      const link = /** @type {{kind?:unknown, stale?:unknown, testCase?:unknown, nodeId?:unknown, assertionRef?:{fileId?:unknown, startLine?:unknown, endLine?:unknown}} | null | undefined} */ (
+        context.resolveEvidenceLink?.(evidenceLinkId)
+      );
+      if (!link)
+        throw new VerificationRecordError(
+          `testCases[${index}].evidenceLinkId names an unknown evidence record: ${evidenceLinkId}`
+        );
+      const assertion = link.assertionRef;
+      if (
+        link.kind !== 'test-assertion' ||
+        link.stale ||
+        assertion?.fileId !== fileId ||
+        link.testCase !== title
+      )
+        throw new VerificationRecordError(
+          `testCases[${index}] must exactly match a current test assertion title and file.`
+        );
+      if (
+        startLine !== undefined &&
+        endLine !== undefined &&
+        (endLine < Number(assertion.startLine) || startLine > Number(assertion.endLine))
+      )
+        throw new VerificationRecordError(
+          `testCases[${index}] source range does not overlap the linked assertion.`
+        );
+    }
+    const discriminator = evidenceLinkId
+      ? `link:${evidenceLinkId}`
+      : startLine
+        ? `range:${startLine}:${endLine}`
+        : 'unqualified';
+    const selector = `${fileId}\u0000${title}\u0000${discriminator}`;
+    if (selectors.has(selector))
+      throw new VerificationRecordError(
+        `testCases contains duplicate title ${JSON.stringify(title)} in ${fileId}. Use one explicit case ID.`
+      );
+    selectors.add(selector);
+    return Object.freeze({
+      id,
+      title,
+      fileId,
+      status: /** @type {VerificationCaseStatus} */ (status),
+      startLine,
+      endLine,
+      durationMs:
+        input.durationMs === undefined
+          ? undefined
+          : integer(input.durationMs, `testCases[${index}].durationMs`, 31_536_000_000),
+      evidenceLinkId,
+    });
+  });
+  return Object.freeze(cases);
 }
 
 /** @param {unknown} value @param {VerificationContext} context @returns {VerificationScope} */
@@ -215,6 +324,14 @@ function normalize(value, context) {
   const sourceCommit = optionalString(input.sourceCommit, 'sourceCommit', 64)?.toLowerCase();
   if (sourceCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sourceCommit))
     throw new VerificationRecordError('sourceCommit must be a full Git commit hash.');
+  const normalizedCases = testCases(input.testCases, context);
+  const normalizedScope = scope(input.scope, context);
+  for (const item of normalizedCases) {
+    if (normalizedScope.kind !== 'repository' && !normalizedScope.fileIds.includes(item.fileId))
+      throw new VerificationRecordError(
+        `Test case ${item.id} is outside the recorded verification scope.`
+      );
+  }
   const record = {
     schemaVersion: /** @type {const} */ (1),
     id,
@@ -222,11 +339,12 @@ function normalize(value, context) {
     snapshotRevision,
     command: requiredString(input.command, 'command', 4_000),
     status: /** @type {VerificationStatus} */ (status),
-    scope: scope(input.scope, context),
+    scope: normalizedScope,
     summary: optionalString(input.summary, 'summary', 4_000),
     sourceUrl,
     sourceCommit,
     counts: counts(input.counts),
+    testCases: normalizedCases,
     startedAt,
     completedAt,
     durationMs:
@@ -242,6 +360,17 @@ function normalize(value, context) {
     throw new VerificationRecordError(
       'A passed result cannot report failed checks or a nonzero exit code.'
     );
+  if (record.status === 'passed' && record.testCases.some((item) => item.status === 'failed'))
+    throw new VerificationRecordError('A passed result cannot contain a failed test case.');
+  if (record.counts) {
+    for (const status of /** @type {const} */ (['passed', 'failed', 'skipped', 'todo'])) {
+      const listed = record.testCases.filter((item) => item.status === status).length;
+      if (listed > record.counts[status])
+        throw new VerificationRecordError(
+          `testCases reports more ${status} cases than counts.${status}.`
+        );
+    }
+  }
   if (new TextEncoder().encode(JSON.stringify(record)).byteLength > MAX_RECORD_BYTES)
     throw new VerificationRecordError(`Verification record exceeds ${MAX_RECORD_BYTES} bytes.`);
   return { record, expectedStateRevision };
@@ -259,6 +388,8 @@ function freezeRecord(record) {
   Object.freeze(record.scope.ruleIds);
   Object.freeze(record.scope);
   if (record.counts) Object.freeze(record.counts);
+  for (const item of record.testCases ?? []) Object.freeze(item);
+  Object.freeze(record.testCases ??= []);
   return Object.freeze(record);
 }
 

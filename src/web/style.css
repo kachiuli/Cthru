@@ -1837,6 +1837,18 @@ marker#arrow-agent path {
   color: #636776;
   background: #e7e8ed;
 }
+.rule-marker.finding-removed {
+  color: #2f755f;
+  background: #e3f3ec;
+}
+.rule-marker.finding-changed {
+  color: #895f20;
+  background: #fff0d7;
+}
+.rule-marker.finding-added {
+  color: #973e3b;
+  background: #fbe7e5;
+}
 .rule-marker.included {
   color: #2f755f;
   background: #e3f3ec;

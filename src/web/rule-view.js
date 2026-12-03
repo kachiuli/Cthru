@@ -213,6 +213,29 @@ function renderFindings(view, findings = []) {
     .join("")}</tbody></table></div>`;
 }
 
+function renderFindingChanges(view, comparison) {
+  if (!comparison?.comparedWithSaved)
+    return '<p class="quiet">Save a first version to establish a finding baseline.</p>';
+  const changes = [
+    ...(comparison.added ?? []),
+    ...(comparison.removed ?? []),
+    ...(comparison.changed ?? []),
+  ];
+  if (!changes.length)
+    return `<div class="finding-delta-note">${icon("circle-check", 15)}<p>No finding changes. The saved and draft definitions report the same evidence on this snapshot.</p></div>`;
+  return `<div class="finding-delta-note">${icon("info", 15)}<p>${esc(comparison.note)}</p></div><div class="finding-deltas">${changes.map((change) => {
+    const finding = change.after ?? change.before;
+    const source = finding.sourcePath ?? fileMap(view).get(change.fileId)?.path ?? change.fileId;
+    const tone = change.kind === "added" ? "amber" : change.kind === "removed" ? "teal" : "blue";
+    const status = change.kind === "changed"
+      ? `${statusText(change.before.status)} → ${statusText(change.after.status)}`
+      : statusText(finding.status);
+    const start = Math.max(1, Number(finding.line) || 1);
+    const end = finding.line ? start + 12 : 40;
+    return `<article class="finding-delta ${change.kind}"><header>${badge(words(change.kind), tone)}${badge(status, tone)}</header><p>${esc(change.reason)}</p><div class="finding-delta-links"><button type="button" class="source-link" data-rule-preview-source="${esc(change.fileId)}" data-line="${start}" data-end="${end}">${icon("code-xml", 14)}<span>${esc(source)}${finding.line ? `:${finding.line}` : ""}</span></button>${change.edgeId ? `<code title="Structural edge ID">${esc(change.edgeId)}</code>` : ""}</div></article>`;
+  }).join("")}</div>`;
+}
+
 function renderEvaluations(view, evaluations = []) {
   if (!evaluations.length)
     return '<p class="quiet">No files were evaluated.</p>';
@@ -336,7 +359,7 @@ export function renderRules(view, selectedRuleId) {
 
 const fileCount = (count) => count + (count === 1 ? " file" : " files");
 
-function renderPreview(preview, view) {
+export function renderRulePreview(preview, view) {
   if (!preview)
     return '<p class="quiet">Preview resolves this draft against the current snapshot without saving it.</p>';
   const applied =
@@ -353,6 +376,7 @@ function renderPreview(preview, view) {
     <h4>Components and paths</h4>${renderComponents(view, preview.components)}
     ${preview.comparedWithSaved ? `<h4>Newly included</h4>${renderFileIds(view, preview.added, "green", "No files newly included.")}<h4>Removed</h4>${renderFileIds(view, preview.removed, "red", "No files removed from the saved scope.")}` : '<p class="quiet">Save a first version to establish a baseline for scope changes.</p>'}
     <h4>Evaluation meaning</h4>${renderEvaluations(view, preview.evaluations)}
+    <h4>Finding changes from saved rule</h4>${renderFindingChanges(view, preview.findingChanges)}
     <h4>Findings</h4>${renderFindings(view, preview.findings)}
     <h4>Dependency context</h4><p class="quiet">Shown for investigation only. These targets are not additional rule subjects.</p>${renderDependencyContext(view, preview.dependencyContext)}
   </div>`;
@@ -394,7 +418,7 @@ export async function openRuleEditor({
       : "New rule";
   dialog.innerHTML = `<form class="rule-editor" method="dialog">
     <header class="panel-head"><div><span class="eyebrow">Poteto requirement</span><h2>${esc(title)}</h2></div>${button("Close", "close", "x")}</header>
-    <div class="editor-grid"><div class="editor-source"><label class="field"><span>Rule YAML</span><textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">This editor and manual edits use the same workspace file. Use Refresh after changing it outside Cthru.</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon("save")}Save rule</button></div></div><section class="editor-preview" aria-live="polite">${renderPreview(null, view)}</section></div>
+    <div class="editor-grid"><div class="editor-source"><label class="field"><span>Rule YAML</span><textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">This editor and manual edits use the same workspace file. Use Refresh after changing it outside Cthru.</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon("save")}Save rule</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
   </form>`;
 
   if (!dialog.open) dialog.showModal();
@@ -405,6 +429,35 @@ export async function openRuleEditor({
   const saveButton = form.querySelector('button[type="submit"]');
   const requestData = (value) => ({ raw: value, name: entry?.name });
   let previewGeneration = 0;
+
+  previewRegion.addEventListener("click", async (event) => {
+    const trigger = event.target.closest("[data-rule-preview-source]");
+    if (!trigger) return;
+    trigger.disabled = true;
+    try {
+      const source = await request("source", {
+        fileId: trigger.dataset.rulePreviewSource,
+        startLine: Number(trigger.dataset.line) || 1,
+        endLine: Number(trigger.dataset.end) || 40,
+      });
+      let review = previewRegion.querySelector(".draft-source-review");
+      if (!review) {
+        review = document.createElement("section");
+        review.className = "draft-source-review";
+        previewRegion.prepend(review);
+      }
+      review.innerHTML = `<header><strong>${esc(source.path)}:${source.startLine}–${source.endLine}</strong><button type="button" aria-label="Close source preview" data-rule-preview-close>${icon("x", 15)}</button></header><pre><code>${esc(source.text)}</code></pre>`;
+      review.scrollIntoView({ block: "nearest" });
+    } catch (error) {
+      setNotice(notice, error.message, "error");
+    } finally {
+      trigger.disabled = false;
+    }
+  }, { signal: controller.signal });
+  previewRegion.addEventListener("click", (event) => {
+    if (event.target.closest("[data-rule-preview-close]"))
+      event.target.closest(".draft-source-review")?.remove();
+  }, { signal: controller.signal });
 
   function markPreviewStale() {
     previewGeneration += 1;
@@ -424,7 +477,7 @@ export async function openRuleEditor({
       const result = await request("preview", requestData(rawAtRequest));
       if (generation !== previewGeneration || textarea.value !== rawAtRequest)
         return;
-      previewRegion.innerHTML = renderPreview(result, view);
+      previewRegion.innerHTML = renderRulePreview(result, view);
       const graphContainer = previewRegion.querySelector(".rule-preview-graph");
       if (typeof renderGraphOverlay === "function")
         renderGraphOverlay(result, graphContainer);
