@@ -1,0 +1,14 @@
+id: web-storage
+title: Access storage through the service
+requirement: Web modules must use the storage service for persistent reads and writes.
+rationale: The service owns the storage implementation and exposes the supported operations.
+categories: [Codebase, Static analysis]
+scope:
+  include: ['apps/web/**/*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}']
+  exclude: ['apps/web/test/**']
+instructions:
+  implement: Use the storage service interface for persistent reads and writes.
+  review: Inspect changed imports for a direct runtime dependency on storage internals.
+check:
+  kind: forbid-import
+  targets: ['packages/storage/internal/**']

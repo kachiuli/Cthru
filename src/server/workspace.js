@@ -15,6 +15,7 @@ import { parseRule, evaluateRule, analyzeRuleRelationships, validateRuleSelector
 import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
+import { loadPotetoProject } from './poteto-project.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -27,6 +28,7 @@ import {
 } from './agent-analysis.js';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const defaultWorkspaceBase = () => process.env.CTHRU_WORKSPACE || path.join(os.homedir(), '.cthru-workspace');
 const inside = (parent, child) => {
   const relative = path.relative(parent, child);
   return (
@@ -105,7 +107,7 @@ function materializeRules(entries, snapshot) {
   });
 }
 
-async function readRules(dir, snapshot, previous = []) {
+export async function readWorkspaceRules(dir, snapshot, previous = []) {
   const entries = [];
   const errors = [];
   for (const name of (await readdir(dir)).filter((name) => /\.ya?ml$/i.test(name)).sort()) {
@@ -127,13 +129,23 @@ async function readRules(dir, snapshot, previous = []) {
         if (entries.some((item) => item.rule.id === reusable.rule.id)) {
           throw new Error('Duplicate rule ID ' + reusable.rule.id);
         }
-        entries.push({ ...reusable, diskRaw });
+        entries.push({ ...reusable, diskRaw, source: 'workspace', readOnly: false, filename });
         continue;
       }
       const rule = parseRule(raw);
       validateRuleSelectors(snapshot, rule);
       if (entries.some((item) => item.rule.id === rule.id)) throw new Error('Duplicate rule ID ' + rule.id);
-      entries.push({ name, raw, diskRaw, rule, stale: false, evaluation: evaluateRule(snapshot, rule) });
+      entries.push({
+        name,
+        raw,
+        diskRaw,
+        rule,
+        stale: false,
+        source: 'workspace',
+        readOnly: false,
+        filename,
+        evaluation: evaluateRule(snapshot, rule),
+      });
     } catch (error) {
       errors.push(name + ' — ' + error.message);
       const good = previous.find((item) => item.name === name);
@@ -148,6 +160,18 @@ async function readRules(dir, snapshot, previous = []) {
     }
   }
   return { rules: entries, ruleErrors: errors };
+}
+
+export function checkoutDirectory(canonicalRoot, base = defaultWorkspaceBase()) {
+  return path.join(path.resolve(base), digest(path.resolve(canonicalRoot)).slice(0, 20));
+}
+
+export async function readSavedCheckout(root, base = defaultWorkspaceBase()) {
+  const canonical = await realpath(path.resolve(root));
+  const workspace = checkoutDirectory(canonical, base);
+  const saved = JSON.parse((await optionalText(path.join(workspace, 'analysis.json'))) ?? 'null');
+  if (![1, 2].includes(saved?.version) || saved.snapshot?.root !== canonical) return null;
+  return { state: saved, workspace, rulesDirectory: path.join(workspace, 'rules') };
 }
 
 /** Keep a repository's map, editable rules, and source-linked explanations together in a separate local workspace. */
@@ -195,6 +219,50 @@ export function createWorkspace(
     };
   }
 
+  async function readActiveRules(root, workspaceFolder, snapshot, previousRules = [], previousProject = null) {
+    const workspaceResult = await readWorkspaceRules(
+      path.join(workspaceFolder, 'rules'),
+      snapshot,
+      previousRules.filter((entry) => entry.source !== 'project')
+    );
+    const project = await loadPotetoProject(root, snapshot, {
+      profile: previousProject?.profile ?? null,
+      rules: previousRules.filter((entry) => entry.source === 'project'),
+    });
+    const authoritativeIds = new Set(project.rules.map((entry) => entry.rule.id));
+    const authoritativeNames = new Set(project.rules.map((entry) => entry.name));
+    const duplicates = workspaceResult.rules.filter((entry) => {
+      const projectRule = project.rules.find((item) => item.rule.id === entry.rule.id);
+      return projectRule && digest(projectRule.rule) === digest(entry.rule);
+    });
+    const conflicts = workspaceResult.rules.filter((entry) =>
+      !duplicates.includes(entry) &&
+      (authoritativeIds.has(entry.rule.id) || authoritativeNames.has(entry.name))
+    );
+    const workspaceRules = workspaceResult.rules.filter(
+      (entry) => !conflicts.includes(entry) && !duplicates.includes(entry)
+    );
+    const ruleErrors = [
+      ...project.errors,
+      ...workspaceResult.ruleErrors,
+      ...conflicts.map((entry) =>
+        `${entry.name} — A repository-owned Poteto rule has the same ID or filename. The project rule remains authoritative.`
+      ),
+    ];
+    return {
+      rules: [...project.rules, ...workspaceRules],
+      ruleErrors,
+      potetoProject: {
+        present: project.present,
+        profile: project.profile,
+        profilePath: project.profilePath,
+        rulesPath: project.rulesPath,
+        profileRaw: project.profileRaw,
+        errors: project.errors,
+      },
+    };
+  }
+
   async function scan(root, requestedSettings) {
     if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
     const canonical = await realpath(path.resolve(root));
@@ -212,7 +280,7 @@ export function createWorkspace(
     }
     if (inside(canonical, actualBase) || inside(actualBase, canonical))
       throw new Error('Choose a repository separate from the Cthru analysis workspace.');
-    const folder = path.join(actualBase, digest(canonical).slice(0, 20));
+    const folder = checkoutDirectory(canonical, actualBase);
     await mkdir(folder, { recursive: true });
     if (path.relative(folder, await realpath(folder)) !== '') throw new Error('Invalid workspace directory.');
     const ruleDir = path.join(folder, 'rules');
@@ -233,11 +301,18 @@ export function createWorkspace(
           (readFailure.path || 'the repository') +
           '. The previous snapshot was retained.'
       );
-    const { rules, ruleErrors } = await readRules(path.join(folder, 'rules'), snapshot, previous?.rules);
+    const { rules, ruleErrors, potetoProject } = await readActiveRules(
+      canonical,
+      folder,
+      snapshot,
+      previous?.rules,
+      previous?.potetoProject
+    );
     const sameStructuralState =
       previous?.snapshot?.revision === snapshot.revision &&
       digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale])) ===
-        digest(rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale]));
+        digest(rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale])) &&
+      digest(previous?.potetoProject ?? null) === digest(potetoProject);
     const candidate = withCacheState(
       {
         version: 2,
@@ -247,6 +322,7 @@ export function createWorkspace(
         snapshot,
         rules,
         ruleErrors,
+        potetoProject,
         agentAnalysis: previous?.agentAnalysis ?? emptyAgentAnalysis(),
         validationErrors: previous?.validationErrors ?? [],
         verificationRuns: previous?.verificationRuns ?? [],
@@ -279,11 +355,32 @@ export function createWorkspace(
 
   async function reloadRules() {
     if (!current) return state();
-    const { rules, ruleErrors } = await readRules(path.join(dir, 'rules'), current.snapshot, current.rules);
-    const definitions = entries => entries.map(({ name, raw, diskRaw, stale }) => [name, raw, diskRaw, stale]);
+    const { rules, ruleErrors, potetoProject } = await readActiveRules(
+      current.snapshot.root,
+      dir,
+      current.snapshot,
+      current.rules,
+      current.potetoProject
+    );
+    const definitions = entries => entries.map(({ name, raw, diskRaw, stale, source }) => [name, raw, diskRaw, stale, source]);
+    const projectDefinitions = entries => definitions(entries.filter((entry) => entry.source === 'project'));
+    if (
+      digest(projectDefinitions(rules)) !== digest(projectDefinitions(current.rules)) ||
+      digest(potetoProject) !== digest(current.potetoProject)
+    ) {
+      // Repository-owned Poteto definitions contribute to the working-tree identity.
+      // Rescan so their rules and the structural snapshot always describe one revision.
+      return scan(current.snapshot.root);
+    }
     if (digest(definitions(rules)) !== digest(definitions(current.rules)) ||
         digest(ruleErrors) !== digest(current.ruleErrors)) {
-      const candidate = withCacheState({ ...current, rules, ruleErrors, stateRevision: nextStateRevision() });
+      const candidate = withCacheState({
+        ...current,
+        rules,
+        ruleErrors,
+        potetoProject,
+        stateRevision: nextStateRevision(),
+      });
       await persist(candidate);
       current = candidate;
     }
@@ -306,7 +403,7 @@ export function createWorkspace(
       } catch {
         canonicalRoot = path.resolve(root);
       }
-      const folder = path.join(basePath, digest(canonicalRoot).slice(0, 20));
+      const folder = checkoutDirectory(canonicalRoot, basePath);
       const saved = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
       if ([1, 2].includes(saved?.version) && saved.snapshot.root === canonicalRoot) {
         saved.repositoryId ??= repositoryId(saved.snapshot);
@@ -334,13 +431,19 @@ export function createWorkspace(
 
   function ruleStateIdentity(rules, ruleErrors) {
     return digest({
-      rules: rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale]),
+      rules: rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.source]),
       errors: ruleErrors ?? [],
     });
   }
 
   async function assertRuleFilesMatch(expectedRules, expectedErrors, message) {
-    const live = await readRules(path.join(dir, 'rules'), current.snapshot, expectedRules);
+    const live = await readActiveRules(
+      current.snapshot.root,
+      dir,
+      current.snapshot,
+      expectedRules,
+      current.potetoProject
+    );
     if (
       ruleStateIdentity(expectedRules, expectedErrors) !==
       ruleStateIdentity(live.rules, live.ruleErrors)
@@ -366,6 +469,12 @@ export function createWorkspace(
     validateRuleSelectors(current.snapshot, rule);
     const existing = current.rules.find((item) => item.name === name);
     if (name && !existing) throw new Error('The saved rule changed. Refresh and try again.');
+    if (existing?.source === 'project') {
+      throw new AgentAnalysisError(
+        'This rule is owned by the repository. Preview the edit, then apply the project-file patch through the normal coding workflow.',
+        'PROJECT_RULE_READ_ONLY'
+      );
+    }
     if (existing && existing.rule.id !== rule.id) throw new Error('Keep the saved rule ID stable.');
     if (current.rules.some((item) => item.rule.id === rule.id && item !== existing))
       throw new Error('This rule ID already exists.');
@@ -382,7 +491,16 @@ export function createWorkspace(
     const rules = materializeRules(
       [
         ...current.rules.filter((item) => item !== existing),
-        { name: fileName, raw, diskRaw: raw, rule, stale: false },
+        {
+          name: fileName,
+          raw,
+          diskRaw: raw,
+          rule,
+          stale: false,
+          source: 'workspace',
+          readOnly: false,
+          filename,
+        },
       ],
       current.snapshot
     );

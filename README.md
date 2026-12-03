@@ -52,6 +52,36 @@ For a CI result, include the original HTTPS run link in `sourceUrl` and the full
 
 Use **Previous** and **Next** under each evidence list to browse every match. Filtering searches the whole list and preserves the map selection. Map search accepts a directory's full repository-relative path or its stable ID. For an investigated connection, the lenses include supporting citations and show rules for the endpoint files.
 
+## Adopt Poteto in a project
+
+Run `cthru poteto init --repo .` in the intended checkout. The JSON contains a proposed patch, an inventory of relevant project files, and a prompt for investigating one feature. Applying an approved patch establishes `.poteto/project.yaml` and adds a short instruction to the configured agents' project files. Propose existing workspace rules for promotion with repeatable `--promote <rule-id>`. In PowerShell, save the patch as UTF-8 for inspection.
+
+```powershell
+$plan = cthru poteto init --repo . | ConvertFrom-Json
+$patch = Join-Path ([System.IO.Path]::GetTempPath()) 'poteto-adoption.patch'
+[System.IO.File]::WriteAllText($patch, $plan.patch)
+git apply --check $patch
+# After reviewing the patch
+git apply $patch
+```
+
+Each accepted requirement lives in `.poteto/rules/<name>.yaml`. Its categories specify relevant Poteto lenses. Its optional `instructions` map gives guidance for `implement`, `review`, and `test`. Its `check` defines what Cthru can evaluate mechanically. Set `authority` in the project profile to the repository-relative paths of accepted guidance documents. Rules use the same path and package selectors as the browser. A project may begin with zero rules. [Example team rule](examples/poteto-web-storage.yaml)
+
+```sh
+cthru poteto instructions --repo . --path apps/web/new-screen.ts --task implement
+cthru poteto review --repo . --since HEAD
+cthru poteto check --repo .
+cthru poteto sync --repo . --check
+```
+
+These commands scan the named checkout independently of the browser service. Use `--budget-mib 96` for a larger repository. A new file can receive instructions before it exists. In the browser, open **Rules → Who receives this rule?** and enter the same path and task. **Prepare project patch** exports a proposed change to a project-owned rule. Workspace-only rules retain their local editor.
+
+The profile's `ci` setting supports `advisory`, `all`, or `new`. CI can call `cthru poteto check --repo .` from an existing lint job. For a reviewed debt baseline, inspect `cthru poteto baseline --repo . --format raw`, save the approved UTF-8 JSON as `.poteto/baseline.json`, and commit it. With `new`, a confirmed finding outside that baseline fails the gate. Exit 4 signals a failed gate, and exit 2 signals invalid input or an incomplete required check.
+
+Use `review --since <commit>` to see what a batch of edits changed. Its `sourceFindingChanges` compares the rules and source at that commit with the current working tree, including untracked source files. It reports added, retained, removed and uncertain findings. An unavailable historical comparison gives a reason. The separate baseline counts show which findings the team previously accepted. After editing a project rule, use `init` to prepare a synchronization patch and `sync --check` to verify the agent instructions.
+
+To pin the tool for teammates or CI, run `npm ci` and `npm pack --pack-destination <existing-directory>` in the Cthru checkout. Install the resulting `cthru-0.2.0.tgz` as a development dependency from a team-accessible location and commit the consumer lockfile. The package includes the built viewer. From that consumer use `npm exec --offline -- cthru poteto help`, or invoke the pinned CLI directly with `node node_modules/cthru/src/cli.js`.
+
 ## Rules and storage
 
 Open **Rules** to preview YAML changes visually and save them. An included file is a rule subject. Exclusions remove subjects. The graph marks scope changes, structural findings, and dependency context, with coverage counts for partially governed groups. The direct-import check evaluates runtime loads to configured targets. Erased references stay visible in the architecture graph, and uncertain loads can produce unresolved findings. Broader requirements can carry separate agent assessments. [Illustrative rule](examples/component-boundary.yaml)
@@ -62,7 +92,7 @@ Coverage cards count governed files for scope and individual findings for check 
 
 Use package names, repository-relative paths, or stable package IDs copied from the map in rule selectors. For example, `package:packages%2Fdata` identifies the package at `packages/data`. Preview checks explicit selectors against the inventory. The draft graph follows the Structural or Semantic map mode and shows partial coverage for features that span directories.
 
-Authored YAML lives in `~/.cthru-workspace/<checkout-directory>/rules/`. The UI displays the exact file path. Refresh after editing it externally. Compatible repository YAML can be copied into the workspace. `analysis.json` holds structural and semantic records, source identity, evaluations, and freshness. `CTHRU_WORKSPACE` selects an alternative directory outside the subject. Inspection reads source without installing the subject’s dependencies or executing its code.
+Local workspace rules live in `~/.cthru-workspace/<checkout-directory>/rules/`. An adopted project keeps team rules in `.poteto/rules/`. The UI identifies each rule's source. Refresh after editing a rule externally. `analysis.json` holds structural and semantic records, source identity, evaluations, and freshness. `CTHRU_WORKSPACE` selects an alternative directory outside the subject. Inspection reads source without installing the subject’s dependencies or executing its code.
 
 ## Coverage
 

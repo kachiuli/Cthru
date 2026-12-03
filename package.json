@@ -1,15 +1,17 @@
 {
   "name": "cthru",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "bin": { "cthru": "./src/cli.js" },
+  "files": ["src", "dist", "examples/*.yaml", "AGENT-GUIDE.md", "README.md"],
   "description": "A local, source-linked architecture map for JavaScript and TypeScript repositories.",
   "engines": { "node": "^22.18.0 || >=24.0.0" },
   "scripts": {
     "build": "esbuild src/web/app.js --bundle --minify --outdir=dist --entry-names=app --loader:.woff2=file --asset-names=fonts/[name]",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test",
+    "prepack": "npm run build",
     "prestart": "npm run build",
     "start": "node src/server/http.js"
   },

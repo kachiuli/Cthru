@@ -11,6 +11,7 @@ import { selectionFragment } from './viewer-link.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
+  poteto: 'poteto init|instructions|check|review|baseline|sync --repo <path>  Use poteto help for options',
   viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations]     Open the map or the selected investigation queue',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
@@ -222,6 +223,10 @@ function summary(metadata, url) {
 }
 
 async function main() {
+  if (process.argv[2] === 'poteto') {
+    const { runPotetoCli } = await import('./poteto-cli.js');
+    return runPotetoCli(process.argv.slice(3));
+  }
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
@@ -571,11 +576,14 @@ async function main() {
 }
 
 try {
-  process.stdout.write(JSON.stringify(await main()) + '\n');
+  const output = await main();
+  process.stdout.write(typeof output === 'string' ? output : JSON.stringify(output) + '\n');
 } catch (error) {
   process.stderr.write(
     JSON.stringify({ ok: false, code: error.code || 'CTHRU_ERROR', error: error.message }) + '\n'
   );
-  process.exitCode =
-    error.code === 'USAGE' || error.code?.startsWith('ERR_PARSE_ARGS') ? 2 : error.status === 409 ? 3 : 1;
+  const badInput = error.code === 'USAGE' || error.code?.startsWith('ERR_PARSE_ARGS') ||
+    ['POTETO_ADOPTION_INVALID','POTETO_BASELINE','POTETO_INVALID','POTETO_GIT_BASE'].includes(error.code) ||
+    ['PotetoProjectError','RuleValidationError'].includes(error.name);
+  process.exitCode = error.exitCode ?? (badInput ? 2 : error.status === 409 ? 3 : 1);
 }

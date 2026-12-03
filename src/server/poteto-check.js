@@ -1,0 +1,692 @@
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+import { evaluateRule } from './rules.js';
+import { scanRepository } from '../analysis/scanner.js';
+import { loadPotetoProject } from './poteto-project.js';
+
+const exec = promisify(execFile);
+const MAX_ITEMS = 200;
+const MAX_BASELINE_BYTES = 1024 * 1024;
+const MAX_BASE_FILES = 20_000;
+const MAX_BASE_BYTES = 256 * 1024 * 1024;
+const filterConfigCache = new Map();
+const CONFIG_FILE = /(?:^|\/)(?:package\.json|(?:ts|js)config[^/]*\.json|pnpm-workspace\.yaml|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|deno\.jsonc?|\.poteto\/(?:project\.ya?ml|rules\/[^/]+\.ya?ml))$/i;
+
+export class PotetoCheckError extends Error {
+  constructor(message, code = 'POTETO_INVALID') {
+    super(message);
+    this.name = 'PotetoCheckError';
+    this.code = code;
+  }
+}
+
+/** Evaluate project rules without executing subject code. */
+export function potetoCheck(context, options = {}) {
+  validateContext(context);
+  const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
+  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
+  return publicCheck(evaluatePoteto(context, options), offset, limit);
+}
+
+function evaluatePoteto(context, options) {
+  const profile = context.potetoProject?.profile ?? context.project?.profile ?? context.project ?? {};
+  const profileId = profile.projectId ?? profile.profileId ?? null;
+  const entries = context.rules.map((entry) => {
+    const rule = entry.rule ?? entry;
+    const current = !entry.stale && entry.evaluation?.evaluatedRevision === context.snapshot.revision;
+    return { rule, evaluation: current ? entry.evaluation : evaluateRule(context.snapshot, rule) };
+  });
+  const confirmed = [];
+  const unresolved = [];
+  for (const { rule, evaluation } of entries) {
+    for (const finding of evaluation.findings ?? []) {
+      const item = findingRecord(rule, finding, context.snapshot);
+      if (finding.status === 'violation-found') confirmed.push(item);
+      else if (finding.status === 'unresolved') unresolved.push(item);
+    }
+  }
+  confirmed.sort(compareFinding);
+  unresolved.sort(compareFinding);
+
+  const baseline = normalizeBaseline(context.baseline ?? null, profileId);
+  const currentIds = new Set(confirmed.map((item) => item.id));
+  const baselineIds = new Set(baseline.findings.map((item) => item.id));
+  const existing = confirmed.filter((item) => baselineIds.has(item.id));
+  const introduced = confirmed.filter((item) => !baselineIds.has(item.id));
+  const resolved = [];
+  const uncertain = [];
+  const entriesByRule = new Map(entries.map((entry) => [entry.rule.id, entry]));
+  const filesByPath = new Map(context.snapshot.files.map((file) => [cleanPath(file.path), file]));
+  const coverageIncomplete = snapshotIncomplete(context.snapshot);
+  for (const item of baseline.findings) {
+    if (currentIds.has(item.id)) continue;
+    const related = unresolved.filter((candidate) => candidate.ruleId === item.ruleId && candidate.sourcePath === item.sourcePath);
+    const entry = entriesByRule.get(item.ruleId);
+    const file = filesByPath.get(item.sourcePath);
+    const scope = entry?.evaluation.scope?.find((subject) => subject.fileId === file?.id);
+    const uncertainReason = related.length
+      ? 'The governed source has unresolved structural evidence in the current snapshot.'
+      : !entry
+        ? 'The baseline rule is absent from the active profile.'
+        : !item.ruleFingerprint
+          ? 'The baseline finding predates rule-definition tracking and needs review before it can be resolved.'
+          : item.ruleFingerprint !== deterministicRuleFingerprint(entry.rule)
+            ? 'The rule scope or deterministic check changed after this finding was accepted.'
+        : entry.rule.check?.kind !== 'forbid-import'
+          ? 'The baseline rule no longer has the deterministic check that produced this finding.'
+          : !file
+            ? 'The previously governed source is absent from the current inventory.'
+            : !file.supported || coverageIncomplete
+              ? 'Current scan coverage cannot establish that this finding was resolved.'
+              : scope?.status !== 'applies'
+                ? 'The source no longer belongs to the current rule scope.'
+                : null;
+    if (uncertainReason) uncertain.push({ ...item, reason: uncertainReason, unresolvedFindingIds: related.map((candidate) => candidate.id) });
+    else resolved.push(item);
+  }
+
+  const policy = normalizePolicy(options.failOn ?? profile.ci?.policy ?? profile.ci ?? 'advisory');
+  const enforced = options.enforce === true || policy !== 'advisory';
+  const gateFailed = enforced && (policy === 'all' ? confirmed.length > 0 : policy === 'new' && introduced.length > 0);
+  const checkedEntries = entries.filter(({ rule }) => rule.check?.kind === 'forbid-import');
+  const incomplete = coverageIncomplete || unresolved.length > 0 || checkedEntries.some(({ evaluation }) =>
+    evaluation.status === 'unresolved' ||
+    evaluation.evaluations?.some((item) => ['unresolved', 'not-evaluated'].includes(item.status))
+  );
+  const stale = staleRecords(context.agentAnalysis);
+  const collections = { confirmed, unresolved, existing, introduced, resolved, uncertain, staleEvidence: stale };
+  return {
+    schemaVersion: 1,
+    profileId,
+    snapshotRevision: context.snapshot.revision ?? null,
+    policy,
+    enforced,
+    gateFailed,
+    status: gateFailed ? 'failed' : incomplete ? 'incomplete' : !checkedEntries.length ? 'not-evaluated' : confirmed.length ? 'findings' : 'clear',
+    exitCode: gateFailed ? 4 : enforced && incomplete ? 2 : 0,
+    baseline: {
+      present: context.baseline !== null && context.baseline !== undefined,
+      findings: baseline.findings.length,
+      note: policy === 'new' && context.baseline == null
+        ? 'No accepted baseline was supplied. Every confirmed finding is treated as newly introduced.'
+        : null,
+    },
+    counts: Object.fromEntries(Object.entries(collections).map(([key, items]) => [key, items.length])),
+    collections,
+    coverage: coverageSummary(context.snapshot, entries),
+  };
+}
+
+function publicCheck(result, offset, limit) {
+  const { collections, ...summary } = result;
+  return {
+    ...summary,
+    ...Object.fromEntries(Object.entries(collections).map(([key, items]) => [key, page(items, offset, limit)])),
+  };
+}
+
+/** Read the optional reviewed baseline without following links outside the subject. */
+export async function readPotetoBaseline(root) {
+  const repositoryRoot = await realpath(path.resolve(root));
+  const filename = path.join(repositoryRoot, '.poteto', 'baseline.json');
+  let info;
+  try {
+    info = await lstat(filename);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new PotetoCheckError(`Could not inspect Poteto baseline: ${error.message}`, 'POTETO_BASELINE');
+  }
+  if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BASELINE_BYTES)
+    throw new PotetoCheckError('Poteto baseline must be a regular JSON file no larger than 1 MiB.', 'POTETO_BASELINE');
+  const resolved = await realpath(filename);
+  if (!inside(repositoryRoot, resolved)) throw new PotetoCheckError('Poteto baseline resolves outside the repository.', 'POTETO_BASELINE');
+  let value;
+  try {
+    value = JSON.parse(await readFile(resolved, 'utf8'));
+  } catch (error) {
+    throw new PotetoCheckError(`Poteto baseline is invalid JSON: ${error.message}`, 'POTETO_BASELINE');
+  }
+  return normalizeBaseline(value, null);
+}
+
+/** Return reproducible baseline content; the caller decides whether to write it. */
+export function capturePotetoBaseline(context) {
+  validateContext(context);
+  const profile = context.potetoProject?.profile ?? context.project?.profile ?? context.project ?? {};
+  return {
+    schemaVersion: 1,
+    profileId: profile.projectId ?? profile.profileId ?? null,
+    snapshotRevision: context.snapshot.revision ?? null,
+    findings: collectConfirmed(context),
+  };
+}
+
+/** Review tracked and untracked working-tree changes since a Git commit. */
+export async function potetoReview(context, options = {}) {
+  validateContext(context);
+  if (typeof context.root !== 'string' || !context.root) throw new PotetoCheckError('A repository root is required for review.');
+  const requestedSince = revision(options.since);
+  const changeSet = await gitChanges(context.root, requestedSince);
+  const { changes, baseCommit } = changeSet;
+  const changedPaths = new Set(changes.flatMap((item) => [item.path, item.previousPath]).filter(Boolean));
+  const configurationChanges = changes.filter((item) => CONFIG_FILE.test(item.path) || (item.previousPath && CONFIG_FILE.test(item.previousPath)));
+  const affected = affectedFiles(context.snapshot, changedPaths, configurationChanges, changes);
+  const affectedIds = new Set(affected.map((item) => item.fileId));
+  const evaluated = evaluatePoteto(context, options);
+  const filtered = filterCheck(evaluated, affectedIds, options);
+  const baseComparison = await compareBaseSnapshot(context, baseCommit, changes, configurationChanges, options);
+  const stale = staleRecords(context.agentAnalysis).filter((record) =>
+    configurationChanges.length || record.fileIds.some((fileId) => affectedIds.has(fileId))
+  );
+  const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
+  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
+  const affectedRules = context.rules.flatMap((entry) => {
+    const rule = entry.rule ?? entry;
+    const evaluation = !entry.stale && entry.evaluation?.evaluatedRevision === context.snapshot.revision
+      ? entry.evaluation
+      : evaluateRule(context.snapshot, rule);
+    return evaluation.scope?.some((subject) => affectedIds.has(subject.fileId))
+      ? [{ ruleId: rule.id, title: rule.title, selectionId: rule.id, selectionKind: 'rule' }]
+      : [];
+  });
+  const comparisonIncomplete = baseComparison.status !== 'compared';
+  const reviewStatus = filtered.gateFailed ? 'failed' : comparisonIncomplete ? 'incomplete' : filtered.status;
+  const reviewExitCode = filtered.gateFailed ? 4 : filtered.enforced && comparisonIncomplete ? 2 : filtered.exitCode;
+  return {
+    ...filtered,
+    status: reviewStatus,
+    exitCode: reviewExitCode,
+    since: requestedSince,
+    baseCommit,
+    changed: page(changes, offset, limit),
+    affected: page(affected, offset, limit),
+    affectedRules: page(affectedRules, offset, limit),
+    configurationChanges: page(configurationChanges.map((item) => ({ ...item, impact: 'Resolution context may affect importers in this area.' })), offset, limit),
+    sourceFindingChanges: baseComparison,
+    staleEvidence: page(stale, offset, limit),
+    counts: { ...filtered.counts, changed: changes.length, affected: affected.length, affectedRules: affectedRules.length, configurationChanges: configurationChanges.length, staleEvidence: stale.length },
+  };
+}
+
+async function compareBaseSnapshot(context, since, changes, configurationChanges, options) {
+  let extracted;
+  try {
+    extracted = await extractGitTree(context.root, since);
+  } catch (error) {
+    return unavailableComparison(error.message);
+  }
+  try {
+    const settings = context.snapshot.scanSettings ?? {};
+    const scanOptions = {
+      ...(Number.isSafeInteger(settings.budgetMiB) && { maxTotalAnalyzedBytes: settings.budgetMiB * 1048576 }),
+      ...(Array.isArray(settings.scope) && { scope: settings.scope }),
+    };
+    const baseSnapshot = await scanRepository(extracted.root, scanOptions);
+    baseSnapshot.scanSettings = settings;
+    let baseRules;
+    let historicalRulesLoaded = false;
+    if (typeof options.loadBaseRules === 'function') {
+      baseRules = await options.loadBaseRules(extracted.root, baseSnapshot);
+      historicalRulesLoaded = true;
+    } else if (context.potetoProject?.present || context.project?.present) {
+      const baseProject = await loadPotetoProject(extracted.root, baseSnapshot);
+      if (baseProject.errors?.length) throw new PotetoCheckError(`Base Poteto profile is invalid: ${baseProject.errors.join('; ')}`, 'POTETO_BASE_RULES');
+      baseRules = baseProject.rules;
+      historicalRulesLoaded = true;
+    } else baseRules = context.rules;
+    const base = evaluatePoteto({ ...context, snapshot: baseSnapshot, rules: baseRules, baseline: null, agentAnalysis: null }, { ...options, failOn: 'advisory', enforce: false });
+    const current = evaluatePoteto(context, { ...options, failOn: 'advisory', enforce: false });
+    const baseById = new Map(base.collections.confirmed.map((item) => [item.id, item]));
+    const currentById = new Map(current.collections.confirmed.map((item) => [item.id, item]));
+    const changedRuleIds = differingRules(baseRules, context.rules);
+    const renamed = new Map(changes.filter((item) => item.status === 'renamed').map((item) => [item.previousPath, item.path]));
+    const direct = new Set(changes.flatMap((item) => [item.path, item.previousPath]).filter(Boolean));
+    const baseIncomplete = snapshotIncomplete(baseSnapshot) || base.collections.unresolved.length > 0;
+    const currentIncomplete = snapshotIncomplete(context.snapshot) || current.collections.unresolved.length > 0;
+    const relevant = (item) => direct.has(item.sourcePath) || direct.has(item.targetPath) || configurationChanges.length > 0 || changedRuleIds.has(item.ruleId);
+    const annotate = (item, kind) => ({
+      ...item,
+      changeKind: changedRuleIds.has(item.ruleId)
+        ? 'rule-definition'
+        : renamed.has(item.sourcePath) || [...renamed.values()].includes(item.sourcePath)
+          ? 'move'
+          : configurationChanges.length
+            ? 'resolution-context'
+            : 'source',
+      confidence: kind === 'added' && baseIncomplete || kind === 'removed' && currentIncomplete ? 'uncertain-coverage' : 'established',
+    });
+    const added = current.collections.confirmed.filter((item) => !baseById.has(item.id) && relevant(item)).map((item) => annotate(item, 'added'));
+    const retained = current.collections.confirmed.filter((item) => baseById.has(item.id) && relevant(item)).map((item) => annotate(item, 'retained'));
+    const removedCandidates = base.collections.confirmed.filter((item) => !currentById.has(item.id) && relevant(item)).map((item) => annotate(item, 'removed'));
+    const uncertain = removedCandidates.filter((item) => item.confidence !== 'established' || item.changeKind === 'rule-definition');
+    const removed = removedCandidates.filter((item) => !uncertain.includes(item));
+    const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
+    const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
+    return {
+      status: baseIncomplete || currentIncomplete ? 'incomplete' : 'compared',
+      baseRevision: baseSnapshot.revision,
+      rulePolicy: historicalRulesLoaded ? 'base commit and working-tree definitions' : 'current workspace definitions applied to both snapshots',
+      reasons: [
+        ...(baseIncomplete ? ['The base snapshot has incomplete structural coverage.'] : []),
+        ...(currentIncomplete ? ['The current snapshot has incomplete structural coverage.'] : []),
+        ...(!historicalRulesLoaded && changedRuleIds.size ? ['Historical rule definitions were unavailable; rule-definition changes are conservative.'] : []),
+      ],
+      counts: { added: added.length, retained: retained.length, removed: removed.length, uncertain: uncertain.length },
+      added: page(added, offset, limit),
+      retained: page(retained, offset, limit),
+      removed: page(removed, offset, limit),
+      uncertain: page(uncertain, offset, limit),
+    };
+  } catch (error) {
+    return unavailableComparison(error.message);
+  } finally {
+    await rm(extracted.root, { recursive: true, force: true });
+  }
+}
+
+function unavailableComparison(reason) {
+  return { status: 'unavailable', reasons: [reason], counts: null, added: null, retained: null, removed: null, uncertain: null };
+}
+
+async function gitChanges(root, since) {
+  let repositoryRoot;
+  try {
+    const { stdout } = await safeGit(root, ['rev-parse', '--show-toplevel'], { maxBuffer: 1024 * 1024 });
+    repositoryRoot = await realpath(stdout.trim());
+    if (!samePath(repositoryRoot, await realpath(path.resolve(root))))
+      throw new PotetoCheckError('Poteto review requires the Git repository root.', 'POTETO_GIT_ROOT');
+  } catch (error) {
+    if (error instanceof PotetoCheckError) throw error;
+    throw new PotetoCheckError('Poteto review requires a Git repository root.', 'POTETO_GIT_ROOT');
+  }
+  let baseCommit;
+  try {
+    const { stdout } = await safeGit(repositoryRoot, ['rev-parse', '--verify', `${since}^{commit}`], { maxBuffer: 1024 * 1024 });
+    baseCommit = stdout.trim();
+  } catch {
+    throw new PotetoCheckError(`Could not resolve review base ${since}.`, 'POTETO_GIT_BASE');
+  }
+  try {
+    const [tracked, untracked] = await Promise.all([
+      safeGit(repositoryRoot, ['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--name-status', '-z', '--find-renames=50%', baseCommit, '--'], { maxBuffer: 16 * 1024 * 1024, encoding: 'buffer' }),
+      safeGit(repositoryRoot, ['ls-files', '--others', '--exclude-standard', '-z'], { maxBuffer: 16 * 1024 * 1024, encoding: 'buffer' }),
+    ]);
+    const changes = parseNameStatus(tracked.stdout);
+    for (const name of nulStrings(untracked.stdout)) changes.push({ status: 'untracked', path: cleanPath(name) });
+    return { baseCommit, changes: changes.sort((left, right) => left.path.localeCompare(right.path) || left.status.localeCompare(right.status)) };
+  } catch (error) {
+    throw new PotetoCheckError(`Could not read Git changes: ${error.message}`, 'POTETO_GIT');
+  }
+}
+
+async function safeGit(root, command, options = {}) {
+  const filterConfig = await filterOverrides(root);
+  return exec('git', ['-c', 'core.fsmonitor=false', ...filterConfig, '-C', root, ...command], {
+    windowsHide: true,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    ...options,
+  });
+}
+
+async function filterOverrides(root) {
+  const key = path.resolve(root);
+  if (filterConfigCache.has(key)) return filterConfigCache.get(key);
+  let output = '';
+  try {
+    const result = await exec('git', ['-c', 'core.fsmonitor=false', '-C', root, 'config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|smudge|required)$'], {
+      windowsHide: true,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      maxBuffer: 1024 * 1024,
+    });
+    output = result.stdout;
+  } catch (error) {
+    if (error.code !== 1) throw error;
+  }
+  const drivers = new Set(output.split(/\r?\n/).map((line) => /^filter\.(.+)\.(?:clean|process|smudge|required)$/.exec(line)?.[1]).filter(Boolean));
+  const args = [...drivers].sort().flatMap((driver) => [
+    '-c', `filter.${driver}.clean=`, '-c', `filter.${driver}.process=`,
+    '-c', `filter.${driver}.smudge=`, '-c', `filter.${driver}.required=false`,
+  ]);
+  filterConfigCache.set(key, args);
+  return args;
+}
+
+async function extractGitTree(repository, revision) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-base-'));
+  try {
+    const { stdout } = await safeGit(repository, ['ls-tree', '-rlz', '--full-tree', revision], {
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: 'buffer',
+    });
+    const entries = [];
+    let totalBytes = 0;
+    const pathKeys = new Set();
+    for (const record of nulStrings(stdout)) {
+      const separator = record.indexOf('\t');
+      const header = separator < 0 ? '' : record.slice(0, separator);
+      const name = separator < 0 ? '' : record.slice(separator + 1);
+      const match = /^(\d+)\s+(\w+)\s+([0-9a-f]{40,64})\s+(-|\d+)$/.exec(header);
+      if (!match || match[2] !== 'blob' || match[1] === '120000') continue;
+      const relative = safeTreePath(name);
+      const pathKey = process.platform === 'win32' ? relative.toLowerCase() : relative;
+      if (pathKeys.has(pathKey)) throw new PotetoCheckError(`The Git base has colliding path ${relative}.`, 'POTETO_BASE_SCAN');
+      pathKeys.add(pathKey);
+      const size = Number(match[4]);
+      if (!Number.isSafeInteger(size) || size < 0) throw new PotetoCheckError(`Git tree has no usable size for ${relative}.`, 'POTETO_BASE_SCAN');
+      totalBytes += size;
+      if (entries.length >= MAX_BASE_FILES || totalBytes > MAX_BASE_BYTES)
+        throw new PotetoCheckError('The base tree exceeds the bounded comparison limit.', 'POTETO_BASE_SCAN');
+      entries.push({ sha: match[3], relative, size });
+    }
+    await materializeBlobs(repository, root, entries);
+    return { root, files: entries.length, bytes: totalBytes };
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function materializeBlobs(repository, root, entries) {
+  const child = spawn('git', ['-c', 'core.fsmonitor=false', '-C', repository, 'cat-file', '--batch'], {
+    windowsHide: true,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const reader = new BatchReader(child.stdout);
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const completion = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `git cat-file exited with ${code}`)));
+  });
+  try {
+    for (const entry of entries) {
+      if (!child.stdin.write(`${entry.sha}\n`)) await new Promise((resolve) => child.stdin.once('drain', resolve));
+      const header = (await reader.line()).toString('utf8');
+      const match = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(header);
+      if (!match || match[1] !== entry.sha || Number(match[2]) !== entry.size)
+        throw new PotetoCheckError(`Git returned inconsistent content for ${entry.relative}.`, 'POTETO_BASE_SCAN');
+      const content = await reader.bytes(entry.size);
+      const terminator = await reader.bytes(1);
+      if (terminator[0] !== 10) throw new PotetoCheckError(`Git returned malformed content for ${entry.relative}.`, 'POTETO_BASE_SCAN');
+      const filename = path.join(root, ...entry.relative.split('/'));
+      await mkdir(path.dirname(filename), { recursive: true });
+      await writeFile(filename, content);
+    }
+    child.stdin.end();
+    await completion;
+  } catch (error) {
+    child.stdin.destroy();
+    child.kill();
+    await completion.catch(() => {});
+    throw error;
+  }
+}
+
+class BatchReader {
+  constructor(stream) {
+    this.iterator = stream[Symbol.asyncIterator]();
+    this.buffer = Buffer.alloc(0);
+  }
+
+  async fill(size, newline = false) {
+    const chunks = [this.buffer];
+    let length = this.buffer.length;
+    let newlineFound = this.buffer.indexOf(10) >= 0;
+    while (newline ? !newlineFound : length < size) {
+      const next = await this.iterator.next();
+      if (next.done) throw new PotetoCheckError('Git ended the base-tree stream early.', 'POTETO_BASE_SCAN');
+      chunks.push(next.value);
+      length += next.value.length;
+      newlineFound ||= next.value.indexOf(10) >= 0;
+    }
+    if (chunks.length > 1) this.buffer = Buffer.concat(chunks, length);
+  }
+
+  async line() {
+    await this.fill(0, true);
+    const end = this.buffer.indexOf(10);
+    const result = this.buffer.subarray(0, end);
+    this.buffer = this.buffer.subarray(end + 1);
+    return result;
+  }
+
+  async bytes(size) {
+    await this.fill(size);
+    const result = this.buffer.subarray(0, size);
+    this.buffer = this.buffer.subarray(size);
+    return result;
+  }
+}
+
+function safeTreePath(value) {
+  if (value.includes('\\')) throw new PotetoCheckError('The Git base contains a checkout-incompatible path.', 'POTETO_BASE_SCAN');
+  const normalized = cleanPath(value);
+  const invalidPart = normalized.split('/').some((part) =>
+    !part || part === '..' || /[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) ||
+    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(part)
+  );
+  if (!normalized || normalized.startsWith('/') || /^[a-z]:/i.test(normalized) || invalidPart)
+    throw new PotetoCheckError('The Git base contains an unsafe path.', 'POTETO_BASE_SCAN');
+  return normalized;
+}
+
+function differingRules(baseEntries, currentEntries) {
+  const normalized = (entry) => {
+    const rule = entry.rule ?? entry;
+    return [rule.id, JSON.stringify({ include: rule.include, exclude: rule.exclude, check: rule.check ?? null })];
+  };
+  const base = new Map(baseEntries.map(normalized));
+  const current = new Map(currentEntries.map(normalized));
+  return new Set([...new Set([...base.keys(), ...current.keys()])].filter((id) => base.get(id) !== current.get(id)));
+}
+
+function parseNameStatus(value) {
+  const tokens = nulStrings(value);
+  const result = [];
+  for (let cursor = 0; cursor < tokens.length;) {
+    const code = tokens[cursor++];
+    if (/^[RC]/.test(code)) {
+      const previousPath = cleanPath(tokens[cursor++]);
+      result.push({ status: code[0] === 'R' ? 'renamed' : 'copied', path: cleanPath(tokens[cursor++]), previousPath, similarity: Number(code.slice(1)) || null });
+    } else {
+      const names = { A: 'added', M: 'modified', D: 'deleted', T: 'type-changed', U: 'unmerged' };
+      result.push({ status: names[code[0]] ?? code, path: cleanPath(tokens[cursor++]) });
+    }
+  }
+  return result;
+}
+
+function nulStrings(value) {
+  const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value ?? '');
+  return buffer.toString('utf8').split('\0').filter(Boolean);
+}
+
+function affectedFiles(snapshot, changedPaths, configChanges, changes) {
+  const filesByPath = new Map(snapshot.files.map((file) => [cleanPath(file.path), file]));
+  const affected = new Map();
+  for (const changedPath of changedPaths) {
+    const file = filesByPath.get(cleanPath(changedPath));
+    if (file) addAffected(affected, file, 'changed-source');
+  }
+  if (configChanges.length) {
+    for (const file of snapshot.files) if (file.supported) addAffected(affected, file, 'configuration-context');
+  }
+  if (changes.some((change) => ['deleted', 'renamed'].includes(change.status))) {
+    const sourceIds = new Set((snapshot.edges ?? []).map((edge) => edge.sourceId));
+    for (const file of snapshot.files) if (sourceIds.has(file.id)) addAffected(affected, file, 'dependency-target-change');
+  }
+  return [...affected.values()].map((item) => ({ ...item, reasons: [...item.reasons].sort() })).sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function addAffected(map, file, reason) {
+  if (!map.has(file.id)) map.set(file.id, { fileId: file.id, path: file.path, selectionId: file.id, selectionKind: 'file', reasons: new Set() });
+  map.get(file.id).reasons.add(reason);
+}
+
+function filterCheck(check, affectedIds, options) {
+  const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
+  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
+  const collections = {};
+  for (const key of ['confirmed', 'unresolved', 'existing', 'introduced', 'resolved', 'uncertain']) {
+    collections[key] = check.collections[key].filter((item) => !item.fileId || affectedIds.has(item.fileId));
+  }
+  const gateFailed = check.enforced && (check.policy === 'all'
+    ? collections.confirmed.length > 0
+    : check.policy === 'new' && collections.introduced.length > 0);
+  const incomplete = collections.unresolved.length > 0 || (check.coverage.skippedFiles > 0 && affectedIds.size > 0);
+  const { collections: ignored, ...summary } = check;
+  return {
+    ...summary,
+    gateFailed,
+    status: gateFailed ? 'failed' : incomplete ? 'incomplete' : check.coverage.deterministicRules === 0 ? 'not-evaluated' : collections.confirmed.length ? 'findings' : 'clear',
+    exitCode: gateFailed ? 4 : check.enforced && incomplete ? 2 : 0,
+    counts: Object.fromEntries(Object.entries(collections).map(([key, items]) => [key, items.length])),
+    ...Object.fromEntries(Object.entries(collections).map(([key, items]) => [key, page(items, offset, limit)])),
+  };
+}
+
+function collectConfirmed(context) {
+  return context.rules.flatMap((entry) => {
+    const rule = entry.rule ?? entry;
+    return evaluateRule(context.snapshot, rule).findings
+      .filter((finding) => finding.status === 'violation-found')
+      .map((finding) => findingRecord(rule, finding, context.snapshot));
+  }).sort(compareFinding);
+}
+
+function findingRecord(rule, finding, snapshot) {
+  const file = snapshot.files.find((candidate) => candidate.id === finding.fileId);
+  const sourcePath = cleanPath(finding.sourcePath ?? file?.path ?? finding.fileId);
+  const identity = [rule.id, sourcePath, finding.edgeId ?? '', finding.targetPath ?? '', finding.status, stableMessage(finding.message)];
+  return {
+    id: `finding:${createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24)}`,
+    ruleId: rule.id,
+    fileId: finding.fileId,
+    sourcePath,
+    edgeId: finding.edgeId ?? null,
+    line: finding.line ?? null,
+    status: finding.status,
+    message: finding.message,
+    targetPath: finding.targetPath ?? null,
+    ruleFingerprint: deterministicRuleFingerprint(rule),
+    selectionId: finding.edgeId ?? finding.fileId,
+    selectionKind: finding.edgeId ? 'edge' : 'file',
+  };
+}
+
+function stableMessage(message) {
+  return String(message ?? '').replace(/"[^"]+"/g, '"<reference>"');
+}
+
+function deterministicRuleFingerprint(rule) {
+  return `sha256:${createHash('sha256').update(JSON.stringify({
+    include: rule.include ?? [], exclude: rule.exclude ?? [], check: rule.check ?? null,
+  })).digest('hex')}`;
+}
+
+function staleRecords(analysis) {
+  if (!analysis) return [];
+  return ['groups', 'roles', 'relationships', 'assessments', 'evidenceLinks'].flatMap((collection) =>
+    (analysis[collection] ?? []).filter((record) => record.stale).map((record) => ({
+      id: record.id ?? record.nodeId ?? record.ruleId,
+      kind: collection,
+      staleReasons: record.staleReasons ?? [],
+      fileIds: Object.keys(record.sourceHashes ?? {}),
+    }))
+  );
+}
+
+function normalizeBaseline(value, profileId) {
+  if (value === null || value === undefined) return { schemaVersion: 1, profileId, findings: [] };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.schemaVersion !== 1 || !Array.isArray(value.findings))
+    throw new PotetoCheckError('Poteto baseline must use schemaVersion 1 and contain a findings array.', 'POTETO_BASELINE');
+  if (profileId && value.profileId && value.profileId !== profileId)
+    throw new PotetoCheckError('Poteto baseline belongs to a different profile.', 'POTETO_BASELINE');
+  const ids = new Set();
+  const findings = value.findings.map((finding, index) => {
+    if (!finding || typeof finding !== 'object' || typeof finding.id !== 'string' || typeof finding.ruleId !== 'string' || typeof finding.sourcePath !== 'string')
+      throw new PotetoCheckError(`Poteto baseline finding ${index} is invalid.`, 'POTETO_BASELINE');
+    if (ids.has(finding.id)) throw new PotetoCheckError(`Poteto baseline repeats finding ID ${finding.id}.`, 'POTETO_BASELINE');
+    ids.add(finding.id);
+    return { ...finding, sourcePath: cleanPath(finding.sourcePath) };
+  });
+  return { schemaVersion: 1, profileId: value.profileId ?? profileId, snapshotRevision: value.snapshotRevision ?? null, findings };
+}
+
+function coverageSummary(snapshot, entries) {
+  const evaluations = entries.flatMap((entry) => entry.evaluation.evaluations ?? []);
+  return {
+    inventoriedFiles: snapshot.coverage?.inventoriedFiles ?? snapshot.files.length,
+    parsedFiles: snapshot.coverage?.parsedFiles ?? snapshot.files.filter((file) => file.supported).length,
+    skippedFiles: (snapshot.coverage?.skippedByLimit ?? 0) + (snapshot.coverage?.skippedByError ?? 0),
+    evaluatedSubjects: evaluations.length,
+    notEvaluated: evaluations.filter((item) => item.status === 'not-evaluated').length,
+    unresolved: evaluations.filter((item) => item.status === 'unresolved').length,
+    deterministicRules: entries.filter((entry) => entry.rule.check?.kind === 'forbid-import').length,
+    guidanceOnlyRules: entries.filter((entry) => entry.rule.check?.kind !== 'forbid-import').length,
+  };
+}
+
+function snapshotIncomplete(snapshot) {
+  return Boolean(
+    snapshot.inventoryTruncated ||
+    snapshot.coverage?.inventoryTruncated ||
+    (snapshot.coverage?.skippedByLimit ?? 0) > 0 ||
+    (snapshot.coverage?.skippedByError ?? 0) > 0
+  );
+}
+
+function page(items, offset, limit) {
+  const selected = items.slice(offset, offset + limit);
+  const nextOffset = offset + selected.length < items.length ? offset + selected.length : null;
+  return { items: selected, total: items.length, offset, limit, returned: selected.length, truncated: nextOffset !== null, nextOffset };
+}
+
+function compareFinding(left, right) {
+  return left.ruleId.localeCompare(right.ruleId) || left.sourcePath.localeCompare(right.sourcePath) || left.id.localeCompare(right.id);
+}
+
+function normalizePolicy(value) {
+  if (!['advisory', 'new', 'all'].includes(value)) throw new PotetoCheckError('CI policy must be advisory, new, or all.');
+  return value;
+}
+
+function integer(value, fallback, minimum, maximum, name) {
+  const parsed = value ?? fallback;
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum)
+    throw new PotetoCheckError(`${name} must be an integer from ${minimum} to ${maximum}.`);
+  return parsed;
+}
+
+function revision(value) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 500 || value.startsWith('-') || value.includes('\0'))
+    throw new PotetoCheckError('Review requires a valid Git base reference.');
+  return value.trim();
+}
+
+function cleanPath(value) {
+  return String(value ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+}
+
+function inside(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function samePath(left, right) {
+  return process.platform === 'win32'
+    ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
+    : path.resolve(left) === path.resolve(right);
+}
+
+function validateContext(context) {
+  if (!context || typeof context !== 'object' || !context.snapshot || !Array.isArray(context.snapshot.files) || !Array.isArray(context.rules))
+    throw new PotetoCheckError('Poteto check requires a structural snapshot and normalized rules.');
+}

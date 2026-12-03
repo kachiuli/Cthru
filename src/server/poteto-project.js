@@ -1,0 +1,302 @@
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import YAML from 'yaml';
+
+import {
+  evaluateRule,
+  normalizeRulePath,
+  parseRule,
+  POTETO_TASKS,
+  createRulePathResolver,
+  validateRuleSelectors,
+} from './rules.js';
+
+const PROFILE_BYTES = 64 * 1024;
+const RULE_BYTES = 64 * 1024;
+const PROJECT_ID = /^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$/;
+const AGENTS = new Set(['codex', 'claude']);
+const CI_MODES = new Set(['advisory', 'new', 'all']);
+
+export class PotetoProjectError extends Error {
+  constructor(errors) {
+    super(errors.join(' '));
+    this.name = 'PotetoProjectError';
+    this.errors = errors;
+  }
+}
+
+/** Read a repository-owned Poteto profile and its authoritative rule definitions. */
+export async function loadPotetoProject(root, snapshot, previous = null) {
+  const canonicalRoot = await realpath(path.resolve(root));
+  const profilePath = path.join(canonicalRoot, '.poteto', 'project.yaml');
+  const rulesPath = path.join(canonicalRoot, '.poteto', 'rules');
+  let profileRaw;
+  try {
+    await assertLocalFile(canonicalRoot, profilePath, PROFILE_BYTES, 'Poteto profile');
+    profileRaw = await readFile(profilePath, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      return recoverPrevious({
+        previous,
+        profilePath,
+        rulesPath,
+        profileRaw: null,
+        errors: [error.message],
+      });
+    }
+    profileRaw = null;
+  }
+  if (profileRaw === null) {
+    return { present: false, profile: null, profilePath, rulesPath, profileRaw: null, rules: [], errors: [] };
+  }
+
+  let profile;
+  const errors = [];
+  let authoritiesValid = true;
+  try {
+    profile = parsePotetoProfile(profileRaw);
+    for (const authority of profile.authority) {
+      const filename = path.join(canonicalRoot, ...authority.split('/'));
+      try {
+        await assertAuthorityFile(canonicalRoot, filename, authority);
+      } catch (error) {
+        authoritiesValid = false;
+        errors.push(error.message);
+      }
+    }
+  } catch (error) {
+    errors.push(...messages(error));
+    return recoverPrevious({ previous, profilePath, rulesPath, profileRaw, errors });
+  }
+
+  const previousRules = previous?.rules ?? [];
+  const rules = [];
+  const names = await optionalRuleNames(rulesPath, errors);
+  for (const name of names) {
+    const projectPath = `.poteto/rules/${name}`;
+    let diskRaw;
+    try {
+      const filename = path.join(rulesPath, name);
+      await assertLocalFile(canonicalRoot, filename, RULE_BYTES, `Poteto rule ${projectPath}`);
+      diskRaw = await readFile(filename, 'utf8');
+      const reusable = authoritiesValid && previousRules.find(
+        (entry) => entry.source === 'project' && entry.projectPath === projectPath &&
+          entry.raw === diskRaw && !entry.stale &&
+          entry.evaluation?.evaluatedRevision === snapshot.revision
+      );
+      if (reusable) {
+        if (rules.some((entry) => entry.rule.id === reusable.rule.id)) {
+          throw new Error(`Duplicate rule ID ${reusable.rule.id}.`);
+        }
+        rules.push({ ...reusable, diskRaw, filename });
+        continue;
+      }
+      const rule = parseRule(diskRaw);
+      validateRuleSelectors(snapshot, rule);
+      if (rules.some((entry) => entry.rule.id === rule.id)) throw new Error(`Duplicate rule ID ${rule.id}.`);
+      rules.push({
+        name,
+        raw: diskRaw,
+        diskRaw,
+        rule,
+        stale: !authoritiesValid,
+        source: 'project',
+        readOnly: true,
+        projectPath,
+        filename,
+        evaluation: evaluateRule(snapshot, rule),
+      });
+    } catch (error) {
+      errors.push(`${projectPath} — ${error.message}`);
+      const good = previousRules.find(
+        (entry) => entry.source === 'project' && entry.projectPath === projectPath
+      );
+      if (good && !rules.some((entry) => entry.rule.id === good.rule.id)) {
+        rules.push({
+          ...good,
+          diskRaw: diskRaw ?? good.diskRaw ?? null,
+          stale: true,
+          evaluation: evaluateRule(snapshot, good.rule),
+        });
+      }
+    }
+  }
+
+  return {
+    present: true,
+    profile,
+    profilePath,
+    rulesPath,
+    profileRaw,
+    rules,
+    errors,
+  };
+}
+
+export function parsePotetoProfile(text) {
+  if (typeof text !== 'string' || !text.trim()) throw new PotetoProjectError(['Poteto profile is empty.']);
+  if (Buffer.byteLength(text, 'utf8') > PROFILE_BYTES)
+    throw new PotetoProjectError(['Poteto profile is larger than 64 KiB.']);
+  let value;
+  try {
+    value = YAML.parse(text, { maxAliasCount: 0, prettyErrors: true });
+  } catch (error) {
+    throw new PotetoProjectError([`Invalid Poteto profile YAML: ${error.message}`]);
+  }
+  if (!record(value)) throw new PotetoProjectError(['Poteto profile must be a YAML object.']);
+  const errors = [];
+  if (value.schemaVersion !== 1) errors.push('schemaVersion must be 1.');
+  const projectId = required(value.projectId, 'projectId', errors);
+  if (projectId && !PROJECT_ID.test(projectId))
+    errors.push('projectId must be a stable lowercase ID.');
+  const authority = localPaths(value.authority ?? [], 'authority', errors);
+  const agents = strings(value.agents ?? [], 'agents', errors);
+  for (const agent of agents) if (!AGENTS.has(agent)) errors.push(`Unsupported agent adapter "${agent}".`);
+  const ci = value.ci ?? 'advisory';
+  if (!CI_MODES.has(ci)) errors.push('ci must be advisory, new, or all.');
+  const unknown = Object.keys(value).filter(
+    (field) => !['schemaVersion', 'projectId', 'authority', 'agents', 'ci'].includes(field)
+  );
+  for (const field of unknown) errors.push(`Unknown profile field "${field}".`);
+  if (errors.length) throw new PotetoProjectError(errors);
+  return {
+    schemaVersion: 1,
+    projectId,
+    authority: [...new Set(authority)],
+    agents: [...new Set(agents)],
+    ci,
+  };
+}
+
+/** Return task-specific rule delivery for an existing or prospective path. */
+export function instructionsForPath(snapshot, ruleEntries, requestedPath, task) {
+  if (!POTETO_TASKS.includes(task)) {
+    throw new PotetoProjectError([`task must be one of ${POTETO_TASKS.join(', ')}.`]);
+  }
+  const selectedPath = normalizeRulePath(requestedPath);
+  const resolve = createRulePathResolver(snapshot);
+  const result = { path: selectedPath, task, matches: [], excluded: [], uncertain: [], skippedTask: [] };
+  for (const entry of ruleEntries) {
+    const scope = resolve(entry.rule ?? entry, selectedPath);
+    const rule = entry.rule ?? entry;
+    const stale = Boolean(entry.stale);
+    const item = {
+      ruleId: rule.id,
+      title: rule.title,
+      status: scope.status,
+      reason: scope.reason,
+      instruction: scope.status === 'applies' && !stale ? rule.instructions?.[task] ?? null : null,
+      evidenceReferences: rule.evidence ?? [],
+      source: entry.source ?? 'unknown',
+      stale,
+      matchedBy: scope.matchedBy,
+      excludedBy: scope.excludedBy,
+    };
+    if (stale) result.uncertain.push({ ...item, status: 'uncertain', reason: 'The last valid rule is stale and is advisory until its project file is repaired.' });
+    else if (scope.status === 'excluded') result.excluded.push(item);
+    else if (scope.status === 'uncertain') result.uncertain.push(item);
+    else if (scope.status === 'applies' && item.instruction) result.matches.push(item);
+    else if (scope.status === 'applies') result.skippedTask.push(item);
+  }
+  return result;
+}
+
+function recoverPrevious({ previous, profilePath, rulesPath, profileRaw, errors }) {
+  if (!previous?.profile) {
+    return { present: true, profile: null, profilePath, rulesPath, profileRaw, rules: [], errors };
+  }
+  return {
+    present: true,
+    profile: previous.profile,
+    profilePath,
+    rulesPath,
+    profileRaw,
+    rules: (previous.rules ?? []).filter((entry) => entry.source === 'project').map((entry) => ({
+      ...entry,
+      stale: true,
+    })),
+    errors,
+  };
+}
+
+async function optionalRuleNames(directory, errors) {
+  try {
+    const resolved = await realpath(directory);
+    if (path.resolve(resolved) !== path.resolve(directory))
+      throw new Error('Poteto rules directory must not be a symbolic link.');
+    const names = await readdir(directory);
+    for (const name of names.filter((item) => /\.ya?ml$/i.test(item) && !/^[a-zA-Z0-9_.-]+\.ya?ml$/i.test(item))) {
+      errors.push(`.poteto/rules/${name} — Rule filename contains unsupported characters.`);
+    }
+    return names.filter((name) => /^[a-zA-Z0-9_.-]+\.ya?ml$/i.test(name)).sort();
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return [];
+    }
+    errors.push(`.poteto/rules — ${error.message}`);
+    return [];
+  }
+}
+
+async function assertLocalFile(root, filename, maxBytes, label) {
+  const resolved = await realpath(filename);
+  const relative = path.relative(root, resolved);
+  if (!relative || relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) {
+    throw new Error(`${label} must be a regular file inside the repository.`);
+  }
+  if (path.resolve(resolved) !== path.resolve(filename)) throw new Error(`${label} must not be a symbolic link.`);
+  const info = await stat(filename);
+  if (!info.isFile() || info.size > maxBytes) throw new Error(`${label} exceeds its supported size.`);
+}
+
+async function assertAuthorityFile(root, filename, authority) {
+  const label = `Authority document ${authority}`;
+  await assertLocalFile(root, filename, 2 * 1024 * 1024, label);
+  const bytes = await readFile(filename);
+  if (bytes.includes(0)) throw new Error(`${label} is not a supported text file.`);
+  try {
+    new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8 text.`);
+  }
+}
+
+function messages(error) {
+  return error instanceof PotetoProjectError ? error.errors : [error.message];
+}
+
+function required(value, field, errors) {
+  if (typeof value !== 'string' || !value.trim()) {
+    errors.push(`${field} must be a non-empty string.`);
+    return '';
+  }
+  return value.trim();
+}
+
+function strings(value, field, errors) {
+  if (!Array.isArray(value)) {
+    errors.push(`${field} must be an array.`);
+    return [];
+  }
+  return value.flatMap((item, index) => {
+    if (typeof item !== 'string' || !item.trim()) {
+      errors.push(`${field}[${index}] must be a non-empty string.`);
+      return [];
+    }
+    return [item.trim()];
+  });
+}
+
+function localPaths(value, field, errors) {
+  return strings(value, field, errors).filter((item) => {
+    const normalized = item.replaceAll('\\', '/');
+    const safe = normalized === item && !path.posix.isAbsolute(item) &&
+      !item.split('/').some((part) => part === '..' || part === '') && !/^[a-zA-Z]:/.test(item);
+    if (!safe) errors.push(`${field} contains an unsafe repository-relative path: ${item}`);
+    return safe;
+  });
+}
+
+function record(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}

@@ -2,14 +2,17 @@ import http from 'node:http';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
 import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
+import { deliveryPreview, projectRulePatch } from './poteto-program.js';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
+const iconDirectory = path.join(path.dirname(createRequire(import.meta.url).resolve('lucide-static/package.json')), 'icons');
 const compress = promisify(gzip);
 const example = new URL('../../examples/component-boundary.yaml', import.meta.url);
 const types = {
@@ -81,6 +84,7 @@ export function createApp(workspace, initialError = '') {
           app: 'Cthru',
           apiVersion: 2,
           scannerVersion: SCANNER_VERSION,
+          potetoProfileVersion: 1,
           agentAnalysisSchemaVersion: 1,
           workspaceBase: workspace.workspaceBase,
           viewerUrl: 'http://' + host,
@@ -160,6 +164,10 @@ export function createApp(workspace, initialError = '') {
               return data.compactResponse
                 ? pageRuleEvaluation(workspace.preview(data.raw, data.name), data)
                 : workspace.preview(data.raw, data.name);
+            case '/api/poteto-delivery':
+              return deliveryPreview(workspace.state(), data);
+            case '/api/poteto-rule-patch':
+              return projectRulePatch(workspace.state(), data);
             case '/api/rules':
               return result(
                 await workspace.saveRule(data.raw, data.name, data.previousRaw, data.stateRevision)
@@ -190,7 +198,7 @@ export function createApp(workspace, initialError = '') {
       else if (/^\/(app\.(js|css)|fonts\/[\w.-]+\.woff2)$/.test(url.pathname))
         filename = path.join(project, 'dist', url.pathname.slice(1));
       else if (/^\/icons\/[a-z0-9-]+\.svg$/.test(url.pathname))
-        filename = path.join(project, 'node_modules/lucide-static', url.pathname.slice(1));
+        filename = path.join(iconDirectory, path.basename(url.pathname));
       else if (url.pathname === '/favicon.svg') filename = path.join(project, 'src/web/favicon.svg');
       else return send(404, { error: 'File not found.' });
       const bytes = await readFile(filename);

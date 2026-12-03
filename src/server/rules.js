@@ -11,6 +11,8 @@ export const POTETO_CATEGORIES = Object.freeze([
 const RULE_ID = /^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$/;
 const MAX_RULE_BYTES = 256 * 1024;
 const IMPORT_KINDS = new Set(['import', 're-export', 'dynamic-import', 'require']);
+export const POTETO_TASKS = Object.freeze(['implement', 'review', 'test']);
+const COMPONENT_ROOTS = new Set(['src', 'app', 'lib', 'server', 'client', 'test', 'tests']);
 
 /** Parse and normalize one editable Cthru YAML rule. */
 export function parseRule(text) {
@@ -80,6 +82,26 @@ export function parseRule(text) {
   }
 
   const evidence = normalizeStringList(value.evidence, 'evidence', errors, { optional: true });
+  let instructions;
+  if (value.instructions !== undefined) {
+    if (!isRecord(value.instructions)) {
+      errors.push('instructions must be an object.');
+    } else {
+      instructions = {};
+      for (const task of POTETO_TASKS) {
+        if (value.instructions[task] === undefined) continue;
+        if (typeof value.instructions[task] !== 'string' || !value.instructions[task].trim()) {
+          errors.push(`instructions.${task} must be a non-empty string.`);
+        } else if (value.instructions[task].length > 8_000) {
+          errors.push(`instructions.${task} must be at most 8,000 characters.`);
+        } else {
+          instructions[task] = value.instructions[task].trim();
+        }
+      }
+      const unknown = Object.keys(value.instructions).filter((task) => !POTETO_TASKS.includes(task));
+      for (const task of unknown) errors.push(`Unknown instruction task "${task}".`);
+    }
+  }
 
   if (errors.length > 0) {
     throw new RuleValidationError(errors);
@@ -95,7 +117,80 @@ export function parseRule(text) {
     rationale: value.rationale.trim(),
     ...(check ? { check } : {}),
     ...(evidence.length > 0 ? { evidence: [...new Set(evidence)] } : {}),
+    ...(instructions && Object.keys(instructions).length ? { instructions } : {}),
   };
+}
+
+/** Resolve a saved rule for an existing or prospective repository-relative path. */
+export function ruleScopeForPath(snapshot, rule, requestedPath) {
+  if (!snapshot || !rule) throw new TypeError('A structural snapshot and rule are required.');
+  return ruleScopeWithIndex(snapshot, createSnapshotIndex(snapshot), rule, requestedPath);
+}
+
+/** Build one path resolver for applying multiple rules without rebuilding the structural index. */
+export function createRulePathResolver(snapshot) {
+  if (!snapshot) throw new TypeError('A structural snapshot is required.');
+  const index = createSnapshotIndex(snapshot);
+  return (rule, requestedPath) => ruleScopeWithIndex(snapshot, index, rule, requestedPath);
+}
+
+export function normalizeRulePath(value) {
+  return validRelativePath(value);
+}
+
+function ruleScopeWithIndex(snapshot, index, rule, requestedPath) {
+  const filePath = validRelativePath(requestedPath);
+  const existing = snapshot.files.find((file) => normalizePath(file.path) === filePath);
+  const file = existing ?? { id: null, path: filePath };
+  const includes = rule.include.filter((selector) => selectorMatchesProspective(selector, file, index));
+  if (!includes.length) {
+    const uncertain = rule.include.some((selector) => prospectiveSelectorUncertain(selector, file, index));
+    return {
+      path: filePath,
+      status: uncertain ? 'uncertain' : 'not-applicable',
+      reason: uncertain
+        ? 'The path does not exist yet and an ID-based selector cannot establish its membership.'
+        : 'No scope inclusion matches this path.',
+      matchedBy: [],
+      excludedBy: [],
+      existingFileId: existing?.id ?? null,
+    };
+  }
+  const exclusions = rule.exclude.filter((selector) => selectorMatchesProspective(selector, file, index));
+  const uncertainExclusion = !existing && rule.exclude.some(
+    (selector) => prospectiveSelectorUncertain(selector, file, index)
+  );
+  if (!exclusions.length && uncertainExclusion) {
+    return {
+      path: filePath,
+      status: 'uncertain',
+      reason: 'The prospective path matches the rule, but an ID-based exclusion cannot be resolved before the file exists.',
+      matchedBy: includes,
+      excludedBy: [],
+      existingFileId: null,
+    };
+  }
+  return {
+    path: filePath,
+    status: exclusions.length ? 'excluded' : 'applies',
+    reason: exclusions.length
+      ? `Excluded by ${exclusions.join(', ')}.`
+      : `Included by ${includes.join(', ')}.`,
+    matchedBy: includes,
+    excludedBy: exclusions,
+    existingFileId: existing?.id ?? null,
+  };
+}
+
+function validRelativePath(value) {
+  const raw = String(value ?? '').trim();
+  const filePath = normalizePath(raw);
+  const segments = filePath.split('/');
+  if (!filePath || filePath === '.' || filePath.includes('\0') || pathIsAbsolute(filePath) ||
+      raw.startsWith('\\\\') || segments.some((part) => !part || part === '.' || part === '..')) {
+    throw new RuleValidationError(['path must be a safe repository-relative file path.']);
+  }
+  return filePath;
 }
 
 /**
@@ -469,6 +564,68 @@ function selectorMatchesFile(selector, file, index) {
     return normalizedGlob(selector.slice('file:'.length))(normalizePath(file.path));
   }
   return normalizedGlob(selector)(normalizePath(file.path));
+}
+
+function selectorMatchesProspective(selector, file, index) {
+  if (file.id && index.filesById.has(file.id)) return selectorMatchesFile(selector, file, index);
+  const filePath = normalizePath(file.path);
+  if (selector.startsWith('package:')) {
+    const owner = nearestProspectivePackage(index.packages, filePath);
+    return Boolean(owner && matchingPackages(selector, index).includes(owner));
+  }
+  if (selector.startsWith('component:')) {
+    const owner = prospectiveComponentPath(filePath);
+    return matchingComponents(selector, index).some((component) => normalizePath(component.path) === owner);
+  }
+  if (selector.startsWith('file:')) {
+    const body = selector.slice('file:'.length);
+    if (index.filesById.has(selector)) return false;
+    return normalizedGlob(body)(filePath);
+  }
+  return normalizedGlob(selector)(filePath);
+}
+
+function prospectiveSelectorUncertain(selector, file, index) {
+  if (file.id) return false;
+  if (selector.startsWith('file:') && index.filesById.has(selector)) return false;
+  if (selector.startsWith('package:') && !selectorBodyIsGlob(selector)) {
+    return matchingPackages(selector, index).some((pkg) => !pkg.path);
+  }
+  if (selector.startsWith('component:') && !selectorBodyIsGlob(selector)) {
+    return matchingComponents(selector, index).some((component) => !component.path);
+  }
+  return false;
+}
+
+function nearestProspectivePackage(packages, filePath) {
+  return packages
+    .filter((pkg) => pathInside(pkg.path, filePath))
+    .sort((left, right) => pathDepth(right.path) - pathDepth(left.path))[0] ?? null;
+}
+
+function pathDepth(value) {
+  const normalized = normalizePath(value);
+  return normalized === '.' ? 0 : normalized.split('/').length;
+}
+
+function prospectiveComponentPath(filePath) {
+  const parts = normalizePath(filePath).split('/');
+  if (parts.length === 1) return '.';
+  if ((parts[0] === 'packages' || parts[0] === 'apps') && parts.length >= 3) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  if (COMPONENT_ROOTS.has(parts[0]) && parts.length >= 3) return `${parts[0]}/${parts[1]}`;
+  return parts[0];
+}
+
+function pathInside(parent, filePath) {
+  if (typeof parent !== 'string' || !parent.trim()) return false;
+  const normalized = normalizePath(parent).replace(/\/$/, '');
+  return normalized === '.' || filePath === normalized || filePath.startsWith(normalized + '/');
+}
+
+function pathIsAbsolute(value) {
+  return value.startsWith('/') || /^[a-zA-Z]:\//.test(value);
 }
 
 function matchingPackages(selector, index) {

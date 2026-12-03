@@ -1,5 +1,17 @@
 # Cthru verification
 
+## Sharing Poteto rules across checkouts
+
+The release checks used the proposed tracked changes on top of `ffa8275992c13a0c032fdec513b0309fd1778110` on Windows with Node 24.18.1. Two unrelated local edits were excluded from the test checkout. `npm test` passed 190 of 191 tests, with one Windows symlink skip and zero failures. `npm run typecheck` and `npm run build` passed. After `npm pack`, a fresh offline installation of the 0.2.0 tarball retrieved the scoped rule and served the viewer HTML, JavaScript, CSS, search icon and example rule over loopback HTTP. The public fixtures contain synthetic applications and rules.
+
+**Agent handoff.** In an empty directory, `cthru poteto init --repo . --agent codex --agent claude` proposed a project profile and both agent instruction files. The directory stayed empty. Two Git checkouts retrieved identical implementation instructions for a prospective web file. This worked through the CLI with no model API key. The fixture preserved existing agent guidance, applied the proposed patch with Git, committed the profile, cloned it, and adopted the same stable rule ID in the second checkout. Adding a direct executable import there produced a confirmed finding in the browser and exit 4 from the headless check. A rule draft exported by the browser passed `git apply --check` while the project's on-disk YAML retained its original bytes.
+
+**Maintenance.** A fixture accepted one existing violation into its reviewed baseline. Moving the prohibited dependency to another source file reported one new finding and one resolved finding. `cthru poteto review --repo <fixture> --since HEAD` also compared the two source trees and found one added and one removed violation. Regression checks cover unresolved dependencies, policy changes, incomplete comparisons, and projection drift. Historical comparisons are bounded to 20,000 regular files and 256 MiB of Git blobs.
+
+**Desktop Chrome.** In the adopted fixture, **Rules → Who receives this rule?** showed different implementation and review instructions for the prospective path. An explicitly excluded test path received no instruction. The rule editor prepared a downloadable project patch. After an external rule edit, **Refresh** loaded the new instruction and reported that agent guidance needed synchronization. In the real Shello viewer, the same dialog showed a governed prospective API path, a workspace-local rule and no instruction for the review task. Shello's existing analysis reopened with seven groups, 22 roles and 12 relationships.
+
+**Read-only Shello acceptance.** The checkout at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2` was clean before and after adoption preview. With scope `**` and a 96 MiB budget, the scan took 19.453 seconds. Cthru inventoried 4,139 files, parsed 2,293 and classified 1,846 as unsupported. Zero files were excluded or skipped. The scanner resolved 13,049 internal references and reported 39 unresolved literal references and 84 computed references. Promoting one existing workspace rule produced a patch that passed `git apply --check`. Shello adoption remains a project decision. The check ran no Shello dependencies, applications, tests or CI jobs.
+
 ## Poteto evidence for the selected function or feature
 
 The checks ran on the modified working tree based on `7bca3b830dc8bc8230db44f9957b65c6a2229f8e`. On Node 24.18.1, `npm test` passed 170 tests, with one Windows symlink test skipped and zero failures. Both `npm run typecheck` and `npm run build` passed.

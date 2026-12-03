@@ -161,6 +161,19 @@ const request = (value, offset = 0, limit = 200) =>
     limit,
   });
 
+test('a stale team-rule assertion re-enters the attached area’s investigation queue', () => {
+  const view = state();
+  const link = { id: 'evidence:client-return', kind: 'test-assertion', title: 'Client return contract',
+    nodeId: client.id, ruleIds: ['verified-behavior'], stale: true,
+    staleReasons: ['Rule changed.'], evidence: [{ fileId: handler.id, startLine: 1, endLine: 1 }] };
+  view.agentAnalysis.evidenceLinks = [link];
+  const from = id => queryWorkspace(view, { collection: 'investigations', selection: { kind: 'file', id }, category: 'refresh' });
+  assert.ok(from(client.id).items.some(item => item.title.includes(link.title) && item.selectionId === client.id));
+  assert.ok(from(handler.id).items.every(item => !item.title.includes(link.title)));
+  link.stale = false;
+  assert.ok(from(client.id).items.every(item => !item.title.includes(link.title)));
+});
+
 test('investigation queries page honest dependency, contract, freshness, coverage, and rule gaps', () => {
   const first = request(state(), 0, 3);
   assert.equal(first.returned, 3);

@@ -314,14 +314,16 @@ function renderRuleDetail(view, entry) {
     evaluation.scope?.filter((item) => item.status === "applies") ?? [];
   const excluded =
     evaluation.scope?.filter((item) => item.status === "excluded") ?? [];
-  const path = workspaceRulePath(view.workspace, entry.name);
+  const projectRule = entry.source === 'project';
+  const path = projectRule ? entry.projectPath : workspaceRulePath(view.workspace, entry.name);
   const confirmed = (evaluation.findings ?? []).filter((finding) => finding.status === "violation-found").length;
   const unresolved = (evaluation.findings ?? []).filter((finding) => finding.status === "unresolved").length;
   return `<section class="panel rule-detail">
     <header class="panel-head"><div><span class="eyebrow">${esc(rule.id)}</span><h2>${esc(rule.title)}</h2></div><div class="panel-actions">${button("Show scope on map", "scope-map", "map", "button", rule.id, "rule")}${button("Edit rule", "edit-rule", "pencil", "button primary", rule.id, "rule")}</div></header>
     <div class="rule-copy"><p>${esc(rule.requirement)}</p><div class="category-list">${categoryBadges(rule.categories)}${entry.stale ? badge("Last valid version", "amber") : ""}</div></div>
+    <section class="delivery-links"><strong>${projectRule ? 'Project requirement' : 'Local workspace rule'}</strong>${button("Who receives this rule?", "rule-delivery", "users", "button", rule.id, "rule")}</section>
     <div class="rule-overview" aria-label="Rule evaluation summary"><div><span>Governed files</span><strong>${applied.length}</strong></div><div><span>Excluded</span><strong>${excluded.length}</strong></div><div class="${confirmed ? "danger" : ""}"><span>Confirmed violations</span><strong>${confirmed}</strong></div><div class="${unresolved ? "warning" : ""}"><span>Unresolved evidence</span><strong>${unresolved}</strong></div></div>
-    <dl class="kv"><div><dt>Rationale</dt><dd>${esc(rule.rationale)}</dd></div><div><dt>Workspace file</dt><dd><code>${esc(path)}</code></dd></div><div><dt>Scope includes</dt><dd>${list(rule.include)}</dd></div><div><dt>Scope excludes</dt><dd>${list(rule.exclude)}</dd></div><div><dt>Structural check</dt><dd>${rule.check ? `${badge(words(rule.check.kind), "blue")}${list(rule.check.targets)}` : '<span class="quiet">No supported check. Scope still applies and evaluation is labelled Not evaluated.</span>'}</dd></div></dl>
+    <dl class="kv"><div><dt>Rationale</dt><dd>${esc(rule.rationale)}</dd></div><div><dt>Rule file</dt><dd><code>${esc(path)}</code></dd></div><div><dt>Scope includes</dt><dd>${list(rule.include)}</dd></div><div><dt>Scope excludes</dt><dd>${list(rule.exclude)}</dd></div><div><dt>Structural check</dt><dd>${rule.check ? `${badge(words(rule.check.kind), "blue")}${list(rule.check.targets)}` : '<span class="quiet">No supported check. Scope still applies and evaluation is labelled Not evaluated.</span>'}</dd></div></dl>
     <section><h3>Scope result ${badge(evaluation.statusLabel ?? statusText(evaluation.status), statusTone(evaluation.status))}</h3><p class="quiet">Scope determines the files governed by the rule. Dependency targets remain context and do not enter scope automatically.</p>${renderScopeEntries(view, [...applied, ...excluded])}</section>
     <section><h3>Coverage by component</h3><p class="quiet">Partial coverage means only some members of the component are governed.</p>${renderCoverage(view, evaluation)}</section>
     <section><h3>Evaluation by file</h3>${renderEvaluations(view, evaluation.evaluations)}</section>
@@ -338,7 +340,7 @@ export function renderRules(view, selectedRuleId) {
     entries.find((entry) => entry.rule.id === selectedRuleId) ?? entries[0];
   const errors = view.ruleErrors ?? [];
   return `<div class="rules-view">
-    <section class="panel rule-list"><header class="panel-head"><div><h2>Requirements</h2><p class="quiet">YAML files in the Cthru analysis workspace</p></div><div class="panel-actions">${button("Use example", "example-rule", "file-plus-2")}${button("New rule", "new-rule", "plus", "button primary")}</div></header>
+    <section class="panel rule-list"><header class="panel-head"><div><h2>Requirements</h2><p class="quiet">${view.potetoProject?.profile ? 'Project profile · ' + esc(view.potetoProject.profile.projectId) : 'Local workspace rules'}</p></div><div class="panel-actions">${button("Use example", "example-rule", "file-plus-2")}${button("New rule", "new-rule", "plus", "button primary")}</div></header>
       ${errors.length ? `<div class="notice">${badge("Refresh issue", "amber")}<ul>${errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul><p>The last usable rule remains visible. Correct the workspace file, then use Refresh.</p></div>` : ""}
       <div class="rule-rows">${
         entries.length
@@ -351,7 +353,7 @@ export function renderRules(view, selectedRuleId) {
               .join("")
           : '<div class="empty"><p>No authored rules yet.</p><p class="quiet">Create one here or add a YAML file to the workspace rules directory, then use Refresh.</p></div>'
       }</div>
-      ${view.workspace ? `<footer><span class="quiet">Rule directory</span><code>${esc(workspaceRulePath(view.workspace, ""))}</code></footer>` : ""}
+      ${view.workspace ? `<footer><span class="quiet">${view.potetoProject?.profile ? 'Project rule directory' : 'Rule directory'}</span><code>${esc(view.potetoProject?.profile ? '.poteto/rules/' : workspaceRulePath(view.workspace, ""))}</code></footer>` : ""}
     </section>
     ${renderRuleDetail(view, selected)}
   </div>`;
@@ -416,9 +418,10 @@ export async function openRuleEditor({
     : raw
       ? "Import rule"
       : "New rule";
+  const projectEdit = entry ? entry.source === 'project' : Boolean(view.potetoProject?.profile);
   dialog.innerHTML = `<form class="rule-editor" method="dialog">
     <header class="panel-head"><div><span class="eyebrow">Poteto requirement</span><h2>${esc(title)}</h2></div>${button("Close", "close", "x")}</header>
-    <div class="editor-grid"><div class="editor-source"><label class="field"><span>Rule YAML</span><textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">This editor and manual edits use the same workspace file. Use Refresh after changing it outside Cthru.</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon("save")}Save rule</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
+    <div class="editor-grid"><div class="editor-source"><label class="field"><span>Rule YAML</span><textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">${projectEdit ? 'Prepare a patch for the project rule. Apply it in your checkout and refresh the map.' : 'This editor and manual edits use the same workspace file. Use Refresh after changing it outside Cthru.'}</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon(projectEdit ? "file-diff" : "save")}${projectEdit ? 'Prepare project patch' : 'Save rule'}</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
   </form>`;
 
   if (!dialog.open) dialog.showModal();
@@ -508,9 +511,30 @@ export async function openRuleEditor({
       previewButton.disabled = true;
       saveButton.disabled = true;
       try {
+        if (projectEdit) {
+          const currentText = textarea.value;
+          const result = await request("poteto-rule-patch", {
+            raw: currentText, ruleId: entry?.rule.id, previousRaw: entry?.diskRaw ?? entry?.raw ?? null,
+            stateRevision: view.stateRevision,
+          });
+          if (textarea.value !== currentText) return;
+          previewRegion.innerHTML = result.patch
+            ? `<h3>Project patch</h3><p><code>${esc(result.path)}</code></p><pre class="draft-source-review"><code>${esc(result.patch)}</code></pre><button type="button" class="button">Download patch</button>`
+            : '<p>The project rule already matches this draft.</p>';
+          previewRegion.querySelector('button')?.addEventListener('click', () => {
+            const url = URL.createObjectURL(new Blob([result.patch], { type: 'text/plain;charset=utf-8' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = result.ruleId + '.patch';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          });
+          return;
+        }
         const saved = await request("rules", {
           ...requestData(textarea.value),
           previousRaw: entry?.diskRaw ?? entry?.raw ?? null,
+          stateRevision: view.stateRevision,
         });
         const previousIds = new Set(
           (view.rules ?? []).map((item) => item.rule.id),

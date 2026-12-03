@@ -659,3 +659,9 @@
     padding-inline: 8px;
   }
 }
+.delivery-links, .delivery-form { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.delivery-links { justify-content: space-between; }
+.delivery-form { align-items: end; margin: 12px 0 18px; }
+.delivery-form .field:first-child { flex: 1 1 230px; min-width: 0; }
+.delivery-form select { padding: 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.delivery-result dd, .delivery-result code { overflow-wrap: anywhere; }

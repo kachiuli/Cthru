@@ -24,6 +24,7 @@ import {
 } from './items.js';
 import { inspector } from './inspector.js';
 import { renderRules, openRuleEditor } from './rule-view.js';
+import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import {
@@ -934,6 +935,11 @@ async function act(el) {
       graphNodeLimit = defaultGraphNodes;
       render();
       break;
+    case 'rule-delivery': {
+      const entry = view.rules.find(rule => rule.rule.id === id);
+      if (entry) await openDeliveryPreview({ view, entry, dialog, showDialog, request });
+      break;
+    }
     case 'edit-rule':
     case 'new-rule':
     case 'example-rule':

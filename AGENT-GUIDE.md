@@ -4,6 +4,12 @@ Use this workflow when the user asks for a repository map, a feature or function
 
 ## Investigate and submit
 
+For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients and exclusions before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
+
+For an adopted project, retrieve instructions **before editing or creating a file**. Run `cthru poteto instructions --repo <checkout> --path <relative-path> --task implement`. Use `review` during review and `test` when designing verification. Inspect the scope reason and authority references.
+
+After a meaningful batch of edits, run `cthru poteto review --repo <checkout> --since <commit>` at the Git root. Read `sourceFindingChanges` for changes since that commit and the baseline counts for previously accepted debt. Use `--limit` and `--offset` to page results. Refresh stale interpretations against cited source. Inspect agent-file drift with `cthru poteto sync --check --repo <checkout>` and use `init` to prepare a repair patch. Submit recorded execution outcomes with `verification-import`.
+
 1. Run `cthru scan <subject-path>`. If using an unlinked checkout, substitute `node <Cthru-installation>/src/cli.js` for `cthru` throughout. Verify the returned root. The viewer URL is loopback on the machine running that command. Installation and build commands belong in the **Cthru checkout**.
 2. Find IDs with `cthru snapshot --kind component` or `cthru snapshot --query <name>`. Page with `--offset` and `--limit`. Get `cthru context <id>` for the selection’s files, incident edges, evidence and rules. Read specific lines with `cthru source <file-id> --start 80 --end 115`. `cthru search <literal> --file <file-id>` reports the covered range and the next line to search. Cite the raw IDs returned by Cthru.
 3. For a first overview, group a few areas whose responsibilities you can explain from source. For a connection, read both ends. For example, trace a UI action through its request helper to the matching route and response. Describe the return value as a contract output. Add a call, API, event, or data-access edge when there is separate evidence for that relationship.

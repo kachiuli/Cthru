@@ -1,4 +1,4 @@
-import { recordRelevantToSelection } from '../selection.js';
+import { evidenceLinkRelevant, recordRelevantToSelection } from '../selection.js';
 
 const text = (value, maximum) => String(value ?? '').slice(0, maximum);
 const words = (value) => String(value ?? '').replaceAll('-', ' ');
@@ -271,6 +271,21 @@ export function buildInvestigationQueue(state, scope) {
     return recordRelevantToSelection(record, scope.resolved, selectedFileIds, filesForNode);
   };
   const items = [];
+
+  for (const link of agentAnalysis.evidenceLinks ?? []) {
+    if (!link.stale) continue;
+    const attached = evidenceLinkRelevant(link, scope.resolved, selectedFileIds, filesForNode);
+    if (!attached && (filesForNode(link.nodeId).length || !relevant(link))) continue;
+    const selection = recordSelection(link, filesById, filesForNode);
+    if (!selection) continue;
+    items.push(item({
+      category: 'refresh', subjectId: link.id, title: 'Review evidence for ' + link.title,
+      reason: (link.staleReasons ?? []).join(' ') || 'The cited evidence or its rule has changed.',
+      selectionId: selection.id, selectionKind: selection.kind, sourceEvidence: link.evidence,
+      guidance: 'Read the cited passages and current rule. Update the assertion or guidance link, or retract it.',
+      priority: 'high',
+    }));
+  }
 
   for (const record of [
     ...agentAnalysis.groups,

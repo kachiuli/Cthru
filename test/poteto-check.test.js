@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+import {
+  PotetoCheckError,
+  capturePotetoBaseline,
+  potetoCheck,
+  potetoReview,
+  readPotetoBaseline,
+} from '../src/server/poteto-check.js';
+import { parseRule } from '../src/server/rules.js';
+import { scanRepository } from '../src/analysis/scanner.js';
+
+const run = promisify(execFile);
+
+function subject(edges, coverage = {}) {
+  return {
+    revision: 'snapshot:current',
+    files: [
+      { id: 'file:app', path: 'src/app.js', supported: true },
+      { id: 'file:other', path: 'src/other.js', supported: true },
+      { id: 'file:target', path: 'src/internal/target.js', supported: true },
+    ],
+    components: [],
+    packages: [],
+    edges,
+    coverage: { inventoriedFiles: 3, parsedFiles: 3, skippedByLimit: 0, skippedByError: 0, ...coverage },
+  };
+}
+
+const boundary = parseRule(`
+id: internal-boundary
+title: Keep internal code private
+requirement: Application files cannot import internal implementation files.
+categories: [Codebase, Static analysis]
+scope: { include: [src/*.js], exclude: [] }
+rationale: Callers use the public interface.
+check: { kind: forbid-import, targets: [src/internal/**] }
+`);
+
+const violation = {
+  id: 'edge:app-target', sourceId: 'file:app', targetId: 'file:target',
+  specifier: './internal/target.js', kind: 'import', typeOnly: false,
+  moduleLoad: 'runtime', line: 1, resolution: 'internal',
+};
+
+test('check separates accepted debt, newly introduced findings, unresolved evidence, and advisory status', () => {
+  const base = { snapshot: subject([violation]), rules: [boundary], project: { projectId: 'demo', ci: 'advisory' } };
+  const advisory = potetoCheck(base);
+  assert.equal(advisory.status, 'findings');
+  assert.equal(advisory.exitCode, 0);
+  assert.equal(advisory.introduced.total, 1);
+  assert.equal(advisory.confirmed.items[0].selectionKind, 'edge');
+
+  const baseline = capturePotetoBaseline(base);
+  const accepted = potetoCheck({ ...base, baseline, project: { projectId: 'demo', ci: 'new' } });
+  assert.equal(accepted.existing.total, 1);
+  assert.equal(accepted.introduced.total, 0);
+  assert.equal(accepted.gateFailed, false);
+
+  const another = { ...violation, id: 'edge:other-target', sourceId: 'file:other', line: 2 };
+  const changed = potetoCheck({ ...base, snapshot: subject([violation, another]), baseline, project: { projectId: 'demo', ci: 'new' } });
+  assert.equal(changed.introduced.total, 1);
+  assert.equal(changed.exitCode, 4);
+
+  const missing = { ...violation, targetId: null, resolution: 'unresolved' };
+  const incomplete = potetoCheck({ ...base, snapshot: subject([missing]), baseline, project: { projectId: 'demo', ci: 'new' } });
+  assert.equal(incomplete.resolved.total, 0);
+  assert.equal(incomplete.uncertain.total, 1);
+  assert.equal(incomplete.unresolved.total, 1);
+  assert.equal(incomplete.exitCode, 2);
+});
+
+test('natural-language and allow-import rules do not turn unevaluated evidence into a failed gate', () => {
+  const prose = parseRule(`
+id: explain-result
+title: Explain the result
+requirement: Results have a user-facing explanation.
+categories: [Prose]
+scope: { include: [src/*.js] }
+rationale: Readers need context.
+`);
+  const permission = parseRule(`
+id: allow-target
+title: Permit the target
+requirement: Application files may import the selected target.
+categories: [Static analysis]
+scope: { include: [src/*.js] }
+rationale: This is an explicit exception.
+check: { kind: allow-import, targets: [src/internal/**] }
+`);
+  const result = potetoCheck({ snapshot: subject([]), rules: [prose, permission], project: { projectId: 'demo', ci: 'all' } });
+  assert.equal(result.status, 'not-evaluated');
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.coverage.deterministicRules, 0);
+  assert.equal(result.coverage.guidanceOnlyRules, 2);
+});
+
+test('lost baseline coverage stays uncertain when inventory is truncated', () => {
+  const base = { snapshot: subject([violation]), rules: [boundary], project: { projectId: 'demo' } };
+  const baseline = capturePotetoBaseline(base);
+  const result = potetoCheck({ ...base, snapshot: subject([], { inventoryTruncated: true }), baseline, project: { projectId: 'demo', ci: 'new' } });
+  assert.equal(result.resolved.total, 0);
+  assert.equal(result.uncertain.total, 1);
+  assert.equal(result.status, 'incomplete');
+});
+
+test('baseline reader is bounded and validates schema', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-baseline-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.equal(await readPotetoBaseline(root), null);
+  await mkdir(path.join(root, '.poteto'));
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), JSON.stringify({ schemaVersion: 1, profileId: 'demo', findings: [] }));
+  assert.equal((await readPotetoBaseline(root)).profileId, 'demo');
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), '{"schemaVersion":2}');
+  await assert.rejects(() => readPotetoBaseline(root), (error) => error instanceof PotetoCheckError && error.code === 'POTETO_BASELINE');
+});
+
+test('review includes renames, untracked files, configuration impact, rules, and selections', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'src'));
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal.js';\n");
+  await writeFile(path.join(root, 'src', 'internal.js'), 'export const value = 1;\n');
+  await writeFile(path.join(root, 'tsconfig.json'), '{}\n');
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'baseline'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  await rename(path.join(root, 'src', 'internal.js'), path.join(root, 'src', 'moved.js'));
+  await writeFile(path.join(root, 'tsconfig.json'), '{"compilerOptions":{"baseUrl":"."}}\n');
+  await run('git', ['add', '-A'], { cwd: root });
+  await writeFile(path.join(root, 'src', 'new.js'), 'export const next = 2;\n');
+
+  const snapshot = {
+    revision: 'snapshot:review',
+    files: [
+      { id: 'file:app', path: 'src/app.js', supported: true },
+      { id: 'file:moved', path: 'src/moved.js', supported: true },
+      { id: 'file:new', path: 'src/new.js', supported: true },
+    ],
+    components: [], packages: [],
+    edges: [{ ...violation, targetId: 'file:moved', specifier: './moved.js' }],
+    coverage: { inventoriedFiles: 3, parsedFiles: 3, skippedByLimit: 0, skippedByError: 0 },
+  };
+  const reviewRule = { ...boundary, include: ['src/*.js'], check: { kind: 'forbid-import', targets: ['src/moved.js'] } };
+  const review = await potetoReview({ root, snapshot, rules: [reviewRule], project: { projectId: 'demo' } }, { since: head.trim(), limit: 20 });
+  assert.ok(review.changed.items.some((item) => item.status === 'renamed' && item.previousPath === 'src/internal.js'));
+  assert.ok(review.changed.items.some((item) => item.status === 'untracked' && item.path === 'src/new.js'));
+  assert.equal(review.configurationChanges.total, 1);
+  assert.equal(review.affected.total, 3);
+  assert.equal(review.affectedRules.total, 1);
+  assert.equal(review.confirmed.items[0].selectionId, 'edge:app-target');
+  assert.equal(review.staleEvidence.total, 0);
+  assert.equal((await readFile(path.join(root, 'src', 'new.js'), 'utf8')), 'export const next = 2;\n');
+});
+
+test('review compares base and current source findings without invoking configured filters', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-delta-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, '.gitattributes'), '*.js filter=untrusted\n');
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/a.js';\n");
+  await writeFile(path.join(root, 'src', 'internal', 'a.js'), 'export const a = 1;\n');
+  await writeFile(path.join(root, 'src', 'internal', 'b.js'), 'export const b = 2;\n');
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'baseline'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  const sentinel = path.join(root, 'filter-ran');
+  const command = `node -e "require('fs').writeFileSync(${JSON.stringify(sentinel)},'bad')"`;
+  await run('git', ['config', 'filter.untrusted.clean', command], { cwd: root });
+  await run('git', ['config', 'filter.untrusted.required', 'true'], { cwd: root });
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/a.js';\nimport './internal/b.js';\n");
+  const snapshot = await scanRepository(root);
+  const review = await potetoReview({ root, snapshot, rules: [boundary], project: { projectId: 'demo' } }, { since: head.trim() });
+  assert.equal(review.sourceFindingChanges.status, 'compared');
+  assert.equal(review.sourceFindingChanges.counts.retained, 1);
+  assert.equal(review.sourceFindingChanges.counts.added, 1);
+  assert.equal(review.sourceFindingChanges.counts.removed, 0);
+  await assert.rejects(() => readFile(sentinel), (error) => error.code === 'ENOENT');
+});
+
+test('review attributes target-list changes to the rule and does not call removed debt fixed', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-rule-delta-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.poteto', 'rules'), { recursive: true });
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, '.poteto', 'project.yaml'), 'schemaVersion: 1\nprojectId: demo\nauthority: []\nagents: [codex]\nci: advisory\n');
+  const rule = (target) => `id: internal-boundary\ntitle: Keep internal code private\nrequirement: Use the selected interface.\ncategories: [Static analysis]\nscope: { include: [src/*.js] }\nrationale: Keep callers stable.\ncheck: { kind: forbid-import, targets: [${target}] }\n`;
+  await writeFile(path.join(root, '.poteto', 'rules', 'boundary.yaml'), rule('src/internal/a.js'));
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/a.js';\nimport './internal/b.js';\n");
+  await writeFile(path.join(root, 'src', 'internal', 'a.js'), 'export const a = 1;\n');
+  await writeFile(path.join(root, 'src', 'internal', 'b.js'), 'export const b = 2;\n');
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'baseline'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  const baseSnapshot = await scanRepository(root);
+  const acceptedBaseline = capturePotetoBaseline({ snapshot: baseSnapshot, rules: [parseRule(rule('src/internal/a.js'))], project: { projectId: 'demo' } });
+  await writeFile(path.join(root, '.poteto', 'rules', 'boundary.yaml'), rule('src/internal/b.js'));
+  const snapshot = await scanRepository(root);
+  const currentRule = parseRule(rule('src/internal/b.js'));
+  const accepted = potetoCheck({ snapshot, rules: [currentRule], project: { projectId: 'demo' }, baseline: acceptedBaseline });
+  assert.equal(accepted.resolved.total, 0);
+  assert.equal(accepted.uncertain.total, 1);
+  assert.match(accepted.uncertain.items[0].reason, /rule scope or deterministic check changed/i);
+  const review = await potetoReview(
+    { root, snapshot, rules: [{ name: 'boundary.yaml', rule: currentRule }], potetoProject: { present: true, profile: { projectId: 'demo', ci: 'advisory' } } },
+    { since: head.trim() }
+  );
+  assert.equal(review.sourceFindingChanges.counts.added, 1);
+  assert.equal(review.sourceFindingChanges.added.items[0].changeKind, 'rule-definition');
+  assert.equal(review.sourceFindingChanges.counts.removed, 0);
+  assert.equal(review.sourceFindingChanges.counts.uncertain, 1);
+  assert.equal(review.sourceFindingChanges.uncertain.items[0].changeKind, 'rule-definition');
+});
+
+test('review surfaces a new resolved target even when its importer is unchanged', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-target-delta-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/new.js';\n");
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'missing target'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  await writeFile(path.join(root, 'src', 'internal', 'new.js'), 'export const value = 1;\n');
+  const snapshot = await scanRepository(root);
+  const review = await potetoReview({ root, snapshot, rules: [boundary], project: { projectId: 'demo' } }, { since: head.trim() });
+  assert.equal(review.sourceFindingChanges.counts.added, 1);
+  assert.equal(review.sourceFindingChanges.added.items[0].sourcePath, 'src/app.js');
+  assert.equal(review.sourceFindingChanges.added.items[0].targetPath, 'src/internal/new.js');
+});
