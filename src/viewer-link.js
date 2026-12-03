@@ -1,10 +1,10 @@
 // @ts-check
 /**
  * @typedef {{focus?: string, mode?: 'semantic' | 'structural', external?: '1' | false,
- *   neighborhood?: string, limit?: number | false, rule?: string}} MapLinkOptions
+ *   neighborhood?: string, limit?: number | false, rule?: string, view?: 'investigations'}} MapLinkOptions
  */
 /** @type {ReadonlyArray<keyof MapLinkOptions>} */
-const linkOptions = ['focus', 'mode', 'external', 'neighborhood', 'limit', 'rule'];
+const linkOptions = ['focus', 'mode', 'external', 'neighborhood', 'limit', 'rule', 'view'];
 
 /**
  * Selection links apply only to the checkout that supplied the IDs.

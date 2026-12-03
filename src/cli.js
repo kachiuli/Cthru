@@ -11,11 +11,11 @@ import { selectionFragment } from './viewer-link.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
-  viewer: 'viewer [repository-path] [--selection NODE-ID]     Start or locate the viewer and link to a selection',
+  viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations]     Open the map or the selected investigation queue',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
-  query: 'query <collection> [--selection NODE-ID] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+  query: 'query <collection> [--selection NODE-ID] [--category CATEGORY] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
   source:
     'source <file-id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
@@ -238,6 +238,8 @@ async function main() {
       file: { type: 'string' },
       cursor: { type: 'string' },
       selection: { type: 'string' },
+      view: { type: 'string' },
+      category: { type: 'string' },
       rule: { type: 'string' },
       'budget-mib': { type: 'string' },
       scope: { type: 'string', multiple: true },
@@ -248,6 +250,10 @@ async function main() {
   if (!command || command === 'help' || values.help)
     return { name: 'Cthru', commands: usage, guide: path.join(installation, 'AGENT-GUIDE.md') };
   if (!Object.hasOwn(usage, command)) fail('Unknown command. Use help.');
+  if (values.view !== undefined && (command !== 'viewer' || values.view !== 'investigations'))
+    fail('Use --view investigations with viewer.');
+  if (values.category !== undefined && command !== 'query')
+    fail('--category is only valid for query investigations.');
   if (values.cursor && !['source', 'search'].includes(command))
     fail('--cursor is only valid for source and search.');
   if (values.stale && !['analysis', 'query'].includes(command))
@@ -288,15 +294,15 @@ async function main() {
     if (subject && (!same || (!started && command === 'scan')))
       metadata = await api(url, 'open', { path: subject, scanSettings, compactResponse: true });
     const info = summary(metadata, url);
-    if (command === 'viewer' && values.selection) {
-      await api(url, 'query', {
+    if (command === 'viewer' && (values.selection || values.view)) {
+      if (values.selection) await api(url, 'query', {
         root: info.root,
         revision: info.snapshotRevision,
         collection: 'files',
         selection: { kind: 'auto', id: values.selection },
         limit: 1,
       });
-      info.viewerUrl += '/' + selectionFragment(info.repositoryId, values.selection);
+      info.viewerUrl += '/' + selectionFragment(info.repositoryId, values.selection || 'repository', { view: values.view });
     }
     return info;
   }
@@ -327,6 +333,7 @@ async function main() {
         ...(await query(argument, {
           ...pageOptions(),
           ...(values.selection && { selection: { kind: 'auto', id: values.selection } }),
+          ...(values.category && { category: values.category }),
           ...(values.rule && { ruleId: values.rule }),
           ...(values.state && { stateRevision: values.state }),
         })),

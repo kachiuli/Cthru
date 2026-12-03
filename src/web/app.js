@@ -25,6 +25,13 @@ import { renderRules, openRuleEditor } from './rule-view.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import {
+  investigationChoices,
+  investigationNeedsWorkspaceRefresh,
+  investigationQuerySelection,
+  prepareInvestigationRequest,
+  renderInvestigations,
+} from './investigations.js';
+import {
   fileIdsFor,
   graphConnectionsForSelection,
   graphSelectionId,
@@ -36,6 +43,7 @@ import {
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
+const investigationPage = 'Needs investigation';
 let view, idx, focus, selected;
 let projectedSelectionId = '';
 let lensPages = {};
@@ -57,6 +65,9 @@ let graphMode = 'structural',
   currentGraph = null,
   lensRepositoryWide = false;
 let pendingMapFragment = '';
+let investigationScope = null;
+let investigationState = { status: 'idle', response: null, error: '', offset: 0, category: '' };
+let investigationReturn = null;
 let detailSnapshotRevision = '';
 const detailCache = new Map();
 const resize = new ResizeObserver((entries) => {
@@ -103,6 +114,7 @@ async function request(endpoint, data) {
 async function accept(next, reset = false, fragment = '') {
   const previousSnapshotRevision = view?.snapshot?.revision;
   const previousRepositoryId = view?.repositoryId;
+  const previousStateRevision = view?.stateRevision;
   view = next;
   if (
     previousSnapshotRevision !== view.snapshot?.revision ||
@@ -110,6 +122,31 @@ async function accept(next, reset = false, fragment = '') {
   ) {
     detailCache.clear();
     detailSnapshotRevision = view.snapshot?.revision ?? '';
+    investigationScope = null;
+    investigationState = { status: 'idle', response: null, error: '', offset: 0, category: '' };
+    investigationReturn = null;
+  } else if (previousStateRevision !== view.stateRevision) {
+    investigationState = { status: 'idle', response: null, error: '', offset: 0, category: investigationState.category ?? '' };
+    if (investigationScope) {
+      investigationScope = {
+        ...investigationScope,
+        snapshotRevision: view.snapshot?.revision,
+        stateRevision: view.stateRevision,
+      };
+    }
+    if (investigationReturn) {
+      investigationReturn = {
+        scope: {
+          ...investigationReturn.scope,
+          snapshotRevision: view.snapshot?.revision,
+          stateRevision: view.stateRevision,
+        },
+        state: {
+          status: 'idle', response: null, error: '', offset: 0,
+          category: investigationReturn.state.category ?? '',
+        },
+      };
+    }
   }
   if (view.snapshot) {
     idx = buildIndex(view.snapshot, view.agentAnalysis);
@@ -144,6 +181,7 @@ async function accept(next, reset = false, fragment = '') {
     if (view.snapshot) restoreMapLink(fragment);
     else pendingMapFragment = fragment;
   }
+  if (page === investigationPage && investigationScope) restoreInvestigationMapContext(investigationScope);
   if (selected) {
     try {
       selected = await ensureItemDetails(selected);
@@ -151,7 +189,22 @@ async function accept(next, reset = false, fragment = '') {
       notice(error.message);
     }
   }
-  render();
+  if (page === investigationPage && view.snapshot) {
+    if (projectedSelectionId) {
+      currentGraph = projectCurrentGraph();
+      selected = currentGraph.items.get(projectedSelectionId) ?? selected;
+      projectedSelectionId = '';
+    }
+    investigationScope ??= captureInvestigationScope();
+    if (investigationScope) await loadInvestigations(0);
+    else {
+      page = mapPage;
+      render();
+      showInvestigationScopeChoice();
+    }
+  } else {
+    render();
+  }
 }
 
 function restoreMapLink(fragment) {
@@ -186,18 +239,22 @@ function restoreMapLink(fragment) {
   neighborhoodId = fields.get('neighborhood') || (!fields.has('focus') && source ? id : '');
   activeRule = view.rules.find(entry => entry.rule.id === fields.get('rule'))?.rule.id ?? '';
   graphTransform = null;
-  page = mapPage;
+  page = fields.get('view') === 'investigations' ? investigationPage : mapPage;
 }
 
 function syncMapLink() {
   if (!view.snapshot || !selected || pendingMapFragment) return;
-  const fragment = selectionFragment(view.repositoryId, selected.id, {
+  const selectionId = page === investigationPage
+    ? investigationScope?.linkSelectionId ?? investigationScope?.mapSelectionId ?? selected.id
+    : selected.id;
+  const fragment = selectionFragment(view.repositoryId, selectionId, {
     focus: focus.id,
     mode: graphMode,
     external: includeExternal && '1',
     neighborhood: neighborhoodId,
     limit: graphNodeLimit > 34 && graphNodeLimit,
     rule: activeRule,
+    view: page === investigationPage ? 'investigations' : false,
   });
   if (location.hash !== fragment) history.replaceState(null, '', fragment);
 }
@@ -296,6 +353,143 @@ function showAgentRequest(item = selected) {
     'Prepare coding-agent request',
     `<div class="dialog-pad"><p>Cthru does not invoke your chat agent from this browser. Copy this request into the coding-agent conversation that can access the repository.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The agent uses Cthru's local command interface. No separate model API key is required.</p></div>`
   );
+}
+
+function showInvestigationRequest(record) {
+  const prompt = prepareInvestigationRequest(record, investigationScope, view.snapshot);
+  showDialog(
+    'Prepare bounded investigation',
+    `<div class="dialog-pad"><p>This request focuses the coding agent on one current queue item. Cthru does not invoke the agent from the browser.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The queue is derived from shared workspace state. A valid analysis submission or source refresh updates it.</p></div>`,
+    true
+  );
+}
+
+function investigationMapContext() {
+  return {
+    mapSelectionId: selected?.id ?? 'repository',
+    mapSelectionKind: selected?.kind ?? 'repository',
+    mapFocusId: focus?.id ?? 'repository',
+    mapFocusKind: focus?.kind ?? 'repository',
+    mapMode: graphMode,
+    mapExternal: includeExternal,
+    mapNeighborhoodId: neighborhoodId,
+    mapNodeLimit: graphNodeLimit,
+  };
+}
+
+function restoreInvestigationMapContext(scope) {
+  graphMode = scope.mapMode ?? graphMode;
+  includeExternal = scope.mapExternal ?? includeExternal;
+  neighborhoodId = scope.mapNeighborhoodId ?? '';
+  graphNodeLimit = scope.mapNodeLimit ?? 34;
+  focus = idx.get(scope.mapFocusKind, scope.mapFocusId) ?? idx.getAny(scope.mapFocusId) ?? idx.root;
+  currentGraph = projectCurrentGraph();
+  selected = idx.get(scope.mapSelectionKind, scope.mapSelectionId) ??
+    idx.getAny(scope.mapSelectionId) ??
+    currentGraph.items.get(scope.mapSelectionId) ??
+    focus;
+}
+
+function captureInvestigationScope() {
+  const selection = investigationQuerySelection(selected, idx, currentGraph);
+  if (!selection) return null;
+  const queryItem = idx.get(selection.kind, selection.id) ?? idx.getAny(selection.id);
+  const context = investigationMapContext();
+  return {
+    ...selection,
+    title: selected?.kind === 'connection' && queryItem
+      ? `${selected.title} · ${queryItem.title}`
+      : selected?.title || view.snapshot.name,
+    ...context,
+    linkSelectionId: selected?.kind === 'connection' ? selection.id : context.mapSelectionId,
+    snapshotRevision: view.snapshot.revision,
+    stateRevision: view.stateRevision,
+  };
+}
+
+function showInvestigationScopeChoice() {
+  const choices = investigationChoices(selected, idx, currentGraph);
+  const source = idx.getAny(selected?.record?.source);
+  const records = choices.slice(0, 20).map((choice) =>
+    `<button type="button" class="record" ${action('investigation-scope', choice.id, choice.kind)}>${icon(choice.icon || 'arrow-right-left', 16)}<span><strong>${esc(choice.title)}</strong><small>${esc(choice.subtitle || choice.kind)} · one underlying record</small></span></button>`
+  ).join('');
+  const sourceChoice = source
+    ? `<button type="button" class="record" ${action('investigation-scope', source.id, source.kind)}>${icon(source.icon, 16)}<span><strong>${esc(source.title)}</strong><small>Source area · includes all visible connection members in context</small></span></button>`
+    : '';
+  showDialog(
+    'Choose investigation scope',
+    `<div class="dialog-pad"><p>This canvas connection bundles ${choices.length} underlying records. Choose one record, or investigate the source area that contains the bundle.</p>${sourceChoice}${records}${choices.length > 20 ? `<p class="quiet">${choices.length - 20} additional members remain available through the source-area queue and connection inspector.</p>` : ''}</div>`,
+    true
+  );
+}
+
+async function openInvestigationQueue() {
+  investigationReturn = null;
+  investigationScope = captureInvestigationScope();
+  if (!investigationScope) {
+    // Opening from navigation sets the target page before this function runs. Keep the
+    // existing map usable when an aggregate requires a choice and the picker is cancelled.
+    page = mapPage;
+    render();
+    showInvestigationScopeChoice();
+    return;
+  }
+  page = investigationPage;
+  investigationState.category = '';
+  await loadInvestigations(0);
+}
+
+async function loadInvestigations(offset = 0) {
+  if (!view.snapshot || !investigationScope) return;
+  const category = investigationState.category ?? '';
+  const key = `${view.repositoryId}:${view.snapshot.revision}:${view.stateRevision}:${investigationScope.kind}:${investigationScope.id}:${category}:${offset}`;
+  investigationState = {
+    status: 'loading', response: null, error: '', offset,
+    key, scopeTitle: investigationScope.title, category,
+  };
+  render();
+  try {
+    const response = await request('query', {
+      collection: 'investigations',
+      selection: { kind: 'auto', id: investigationScope.id },
+      stateRevision: view.stateRevision,
+      ...(category ? { category } : {}),
+      offset,
+      limit: 20,
+    });
+    if (page !== investigationPage || investigationState.key !== key) return;
+    investigationState = {
+      status: 'ready', response, error: '', offset,
+      key, scopeTitle: investigationScope.title, category,
+    };
+  } catch (error) {
+    if (page !== investigationPage || investigationState.key !== key) return;
+    if (investigationNeedsWorkspaceRefresh(error)) {
+      try {
+        const previousSnapshot = view.snapshot.revision;
+        let next = await request('updates', { repositoryId: view.repositoryId });
+        if (!Object.hasOwn(next, 'snapshot')) {
+          next = next.repositoryId === view.repositoryId && next.snapshotRevision === previousSnapshot
+            ? { ...next, snapshot: view.snapshot, browser: view.browser }
+            : await request('browser-state');
+        }
+        const changedSnapshot = next.repositoryId !== view.repositoryId ||
+          next.snapshot?.revision !== previousSnapshot;
+        await accept(next, changedSnapshot);
+        notice(changedSnapshot
+          ? 'The active snapshot changed. Open an investigation scope in the refreshed map.'
+          : 'Workspace changes loaded. The investigation queue restarted at its first page.');
+        return;
+      } catch (refreshError) {
+        error = refreshError;
+      }
+    }
+    investigationState = {
+      status: 'error', response: null, error: error.message, offset,
+      key, scopeTitle: investigationScope.title, category,
+    };
+  }
+  render();
 }
 
 function showOmittedNodes() {
@@ -411,8 +605,13 @@ async function act(el) {
     return;
   }
   if (a === 'agent' || a === 'agent-request') return showAgentRequest(item);
+  if (a === 'investigation-agent') {
+    const record = investigationState.response?.items?.find((entry) => entry.id === id);
+    if (record) showInvestigationRequest(record);
+    return;
+  }
   if (!view.snapshot) return openPath();
-  if (item && ['select', 'select-graph', 'locate', 'drill', 'drill-graph'].includes(a))
+  if (item && ['select', 'select-graph', 'locate', 'drill', 'drill-graph', 'investigation-locate'].includes(a))
     item = await ensureItemDetails(item);
   switch (a) {
     case 'page':
@@ -421,7 +620,11 @@ async function act(el) {
       page = id;
       offset = 0;
       app.classList.remove('nav-open');
-      render();
+      if (id === investigationPage) {
+        await openInvestigationQueue();
+      } else {
+        render();
+      }
       break;
     case 'copy-agent': {
       const text = document.querySelector('#agent-request-text')?.value;
@@ -431,6 +634,61 @@ async function act(el) {
     }
     case 'search':
       showSearch();
+      break;
+    case 'return-map':
+      page = mapPage;
+      if (investigationScope) restoreInvestigationMapContext(investigationScope);
+      render();
+      break;
+    case 'return-investigation':
+      if (investigationReturn) {
+        investigationScope = investigationReturn.scope;
+        investigationState = investigationReturn.state;
+        investigationReturn = null;
+        page = investigationPage;
+        restoreInvestigationMapContext(investigationScope);
+        const current = investigationScope.snapshotRevision === view.snapshot.revision &&
+          investigationScope.stateRevision === view.stateRevision;
+        if (current && investigationState.status === 'ready') render();
+        else await loadInvestigations(0);
+      }
+      break;
+    case 'investigation-scope':
+      if (item) {
+        const context = investigationMapContext();
+        investigationScope = {
+          kind: item.kind,
+          id: item.id,
+          title: `${selected?.title || 'Connection'} · ${item.title}`,
+          ...context,
+          linkSelectionId: item.id,
+          snapshotRevision: view.snapshot.revision,
+          stateRevision: view.stateRevision,
+        };
+        investigationState.category = '';
+        if (dialog.open) dialog.close();
+        page = investigationPage;
+        await loadInvestigations(0);
+      }
+      break;
+    case 'investigation-locate':
+      if (item) {
+        investigationReturn = {
+          scope: { ...investigationScope },
+          state: { ...investigationState },
+        };
+        locate(item, false);
+      }
+      break;
+    case 'investigation-retry':
+      await loadInvestigations(investigationState.offset ?? 0);
+      break;
+    case 'investigation-page':
+      if (!el.disabled) await loadInvestigations(Number(id));
+      break;
+    case 'investigation-category':
+      investigationState.category = id;
+      await loadInvestigations(0);
       break;
     case 'select':
     case 'select-graph':
@@ -650,9 +908,23 @@ window.addEventListener('hashchange', () => {
   if (view?.snapshot) {
     restoreMapLink(location.hash);
     ensureItemDetails(selected)
-      .then((detailed) => {
+      .then(async (detailed) => {
         selected = detailed;
-        render();
+        investigationScope = null;
+        if (page === investigationPage) {
+          if (projectedSelectionId) {
+            currentGraph = projectCurrentGraph();
+            selected = currentGraph.items.get(projectedSelectionId) ?? selected;
+            projectedSelectionId = '';
+          }
+          investigationScope = captureInvestigationScope();
+          if (investigationScope) await loadInvestigations(0);
+          else {
+            page = mapPage;
+            render();
+            showInvestigationScopeChoice();
+          }
+        } else render();
       })
       .catch((error) => {
         notice(error.message);
@@ -692,18 +964,18 @@ function render() {
     <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong></div>
     <div class="side-inner"><div class="nav-label">Repository</div>
     <button class="repo-switch" ${action('open')}><span class="repo-icon">${icon('folder-git-2', 18)}</span><strong>${esc(s?.name || 'Open repository')}</strong>${icon('chevrons-up-down', 14)}</button>
-    <div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav('Rules', 'notebook-tabs', null, view.rules?.length || 0)}
+    <div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(investigationPage, 'list-todo', null, investigationState.response?.total)}${nav('Rules', 'notebook-tabs', null, view.rules?.length || 0)}
     <div class="nav-label views-label">Poteto views</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</div>
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 17)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <div class="main-shell"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" aria-label="Toggle navigation" ${action('mobile')}>${icon('menu')}</button>${icon('panels-top-left', 16)}<span>Workspace</span><b>/</b><strong>${esc(s?.name || 'Repositories')}</strong></div><span class="local-status"><i></i> Local workspace</span></header>
-    <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s ? button('Refresh', 'refresh', 'refresh-cw') + button('Rescan source', 'rescan', 'scan-line') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
+    <main><div class="page-head"><div><h1>${esc(page)}</h1><p>${esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s && page === mapPage ? button('Needs investigation', 'page', 'list-todo', 'button', investigationPage) : ''}${s ? button('Refresh', 'refresh', 'refresh-cw') + button('Rescan source', 'rescan', 'scan-line') : ''}${button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${(view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${view.validationErrors?.length ? `<details class="warning-details"><summary>Recent rejected agent updates (${view.validationErrors.length})</summary>${view.validationErrors.slice(-3).map((e) => `<p>${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}</details>` : ''}
     ${staleExplanations()}
     ${s?.warnings?.length ? `<details class="warning-details"><summary>${s.warnings.length} scanner notice(s)</summary>${s.warnings.map((x) => `<p>${esc(x.path || '')} ${esc(x.message ?? x)}</p>`).join('')}</details>` : ''}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide })}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');

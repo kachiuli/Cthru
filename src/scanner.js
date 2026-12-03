@@ -121,14 +121,16 @@ export async function scan(requestedRoot, options = {}) {
 
     if (bytes) {
       try {
-        const source = bytes.toString("utf8");
-        if (source.includes("\0")) {
+        const source = decodeUtf8(bytes);
+        if (source === null || hasDenseNul(source)) {
           file.supported = false;
           file.analysisStatus = "skipped-error";
           warnings.push({
             code: "binary-source",
             path: entry.relative,
-            message: "Skipped structural analysis because the file appears binary",
+            message: source === null
+              ? "Skipped structural analysis because the file is not valid UTF-8 text"
+              : "Skipped structural analysis because the file contains dense NUL bytes",
           });
         } else {
           const sourceFile = ts.createSourceFile(
@@ -138,26 +140,36 @@ export async function scan(requestedRoot, options = {}) {
             true,
             supportedType[1],
           );
-          analyzedBytes += bytes.length;
-          file.lineCount = sourceFile.getLineStarts().length;
-          const extracted = extractDeclarations(sourceFile, entry.relative);
-          file.symbols = extracted.symbols;
-          file.exports = extracted.exports;
-          file.exportRecords = extracted.exportRecords;
-          file.parseDiagnostics = (sourceFile.parseDiagnostics ?? []).map((diagnostic) => ({
-            line: sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1,
-            message: ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-          }));
-          file.analysisComplete = file.parseDiagnostics.length === 0;
-          file.analysisStatus = file.analysisComplete ? "parsed" : "partial";
-          referencesByFile.set(entry.relative, extractReferences(sourceFile, compilerContext));
-          for (const diagnostic of file.parseDiagnostics) {
+          if (hasInvalidNul(source, sourceFile)) {
+            file.supported = false;
+            file.analysisStatus = "skipped-error";
             warnings.push({
-              code: "parse-diagnostic",
+              code: "binary-source",
               path: entry.relative,
-              line: diagnostic.line,
-              message: diagnostic.message,
+              message: "Skipped structural analysis because NUL bytes occur outside valid source text",
             });
+          } else {
+            analyzedBytes += bytes.length;
+            file.lineCount = sourceFile.getLineStarts().length;
+            const extracted = extractDeclarations(sourceFile, entry.relative);
+            file.symbols = extracted.symbols;
+            file.exports = extracted.exports;
+            file.exportRecords = extracted.exportRecords;
+            file.parseDiagnostics = (sourceFile.parseDiagnostics ?? []).map((diagnostic) => ({
+              line: sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1,
+              message: ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+            }));
+            file.analysisComplete = file.parseDiagnostics.length === 0;
+            file.analysisStatus = file.analysisComplete ? "parsed" : "partial";
+            referencesByFile.set(entry.relative, extractReferences(sourceFile, compilerContext));
+            for (const diagnostic of file.parseDiagnostics) {
+              warnings.push({
+                code: "parse-diagnostic",
+                path: entry.relative,
+                line: diagnostic.line,
+                message: diagnostic.message,
+              });
+            }
           }
         }
       } catch (error) {
@@ -399,11 +411,51 @@ export async function readSource(snapshot, requestedPath) {
     throw new Error("Snapshot source has changed and must be refreshed");
   }
 
-  const source = buffer.toString("utf8");
-  if (source.includes("\0")) {
+  const source = decodeUtf8(buffer);
+  if (source === null || hasDenseNul(source)) {
     throw new Error("Binary files cannot be read as source");
   }
+  if (source.includes("\0")) {
+    const supportedType = SUPPORTED_EXTENSIONS.get(path.extname(normalized).toLowerCase());
+    if (!supportedType) throw new Error("Binary files cannot be read as source");
+    const sourceFile = ts.createSourceFile(
+      normalized,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      supportedType[1],
+    );
+    if (hasInvalidNul(source, sourceFile)) throw new Error("Binary files cannot be read as source");
+  }
   return source;
+}
+
+function decodeUtf8(buffer) {
+  try {
+    // Keep a leading BOM in the text so declaration/source offsets retain the
+    // same coordinates as the byte-decoding behavior used by older snapshots.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
+  } catch {
+    return null;
+  }
+}
+
+function hasDenseNul(source) {
+  let count = 0;
+  for (let index = source.indexOf("\0"); index !== -1; index = source.indexOf("\0", index + 1)) {
+    count += 1;
+  }
+  return count >= 32 && count * 256 > source.length;
+}
+
+function hasInvalidNul(source, sourceFile) {
+  if (!source.includes("\0")) return false;
+  return (sourceFile.parseDiagnostics ?? []).some((diagnostic) => {
+    const start = diagnostic.start ?? -1;
+    const end = start + Math.max(1, diagnostic.length ?? 1);
+    const nul = source.indexOf("\0", Math.max(0, start));
+    return nul !== -1 && nul < end;
+  });
 }
 
 async function inventory(requestedRoot, options) {
@@ -1123,6 +1175,7 @@ function extractReferences(sourceFile, compilerContext) {
   const references = [];
   const declarationFile = sourceFile.isDeclarationFile;
   const nonVerbatimLoads = analyzeNonVerbatimImportLoads(sourceFile, compilerContext);
+  const requireBindings = collectRequireBindings(sourceFile);
   const add = (
     node,
     specifier,
@@ -1276,7 +1329,8 @@ function extractReferences(sourceFile, compilerContext) {
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "require" &&
-      node.arguments.length >= 1
+      node.arguments.length >= 1 &&
+      requireCallIsModuleLoad(node, requireBindings)
     ) {
       const literal = literalText(node.arguments[0]);
       add(node, literal ?? node.arguments[0].getText(sourceFile), "require", declarationFile, [], {
@@ -1289,6 +1343,162 @@ function extractReferences(sourceFile, compilerContext) {
   }
   visit(sourceFile);
   return references;
+}
+
+function collectRequireBindings(sourceFile) {
+  const bindings = new Map();
+  const createRequireNames = new Set();
+  const moduleNamespaces = new Set();
+  const factoryImportBindings = new WeakSet();
+
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement) || !["module", "node:module"].includes(literalText(statement.moduleSpecifier))) {
+      continue;
+    }
+    if (statement.importClause?.isTypeOnly) continue;
+    const named = statement.importClause?.namedBindings;
+    if (named && ts.isNamedImports(named)) {
+      for (const element of named.elements) {
+        if (!element.isTypeOnly && (element.propertyName?.text ?? element.name.text) === "createRequire") {
+          createRequireNames.add(element.name.text);
+          factoryImportBindings.add(element);
+        }
+      }
+    } else if (named && ts.isNamespaceImport(named)) {
+      moduleNamespaces.add(named.name.text);
+      factoryImportBindings.add(named);
+    }
+  }
+
+  const add = (scope, kind) => {
+    if (scope && !bindings.has(scope)) bindings.set(scope, kind);
+  };
+  const variableScope = (node) => {
+    if (ts.isCatchClause(node.parent)) return node.parent;
+    const list = node.parent;
+    const blockScoped = ts.isVariableDeclarationList(list) && Boolean(list.flags & ts.NodeFlags.BlockScoped);
+    return enclosingBindingScope(list, blockScoped);
+  };
+  const factoryNames = new Set([...createRequireNames, ...moduleNamespaces]);
+  const factoryShadows = new Map();
+  const importClauseFor = (node) => ts.isImportSpecifier(node) ? node.parent.parent : node.parent;
+  const addFactoryShadow = (scope, names) => {
+    const matching = names.filter((name) => factoryNames.has(name));
+    if (!scope || !matching.length) return;
+    const existing = factoryShadows.get(scope) ?? new Set();
+    for (const name of matching) existing.add(name);
+    factoryShadows.set(scope, existing);
+  };
+  const factoryVisible = (node, name) => {
+    for (let current = node.parent; current; current = current.parent) {
+      if (factoryShadows.get(current)?.has(name)) return false;
+    }
+    return true;
+  };
+  const createRequireInitializer = (node) => {
+    if (!node || !ts.isCallExpression(node)) return false;
+    if (ts.isIdentifier(node.expression)) {
+      return createRequireNames.has(node.expression.text)
+        && factoryVisible(node, node.expression.text);
+    }
+    return ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "createRequire"
+      && ts.isIdentifier(node.expression.expression)
+      && moduleNamespaces.has(node.expression.expression.text)
+      && factoryVisible(node, node.expression.expression.text);
+  };
+
+  function collectFactoryShadows(node) {
+    if (ts.isVariableDeclaration(node)) {
+      addFactoryShadow(variableScope(node), bindingNames(node.name));
+    } else if (ts.isParameter(node)) {
+      addFactoryShadow(node.parent, bindingNames(node.name));
+    } else if (
+      (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))
+      && node.name
+    ) {
+      addFactoryShadow(enclosingBindingScope(node, true), [node.name.text]);
+    } else if (
+      (ts.isFunctionExpression(node) || ts.isClassExpression(node))
+      && node.name
+    ) {
+      addFactoryShadow(node, [node.name.text]);
+    } else if (ts.isImportClause(node) && !node.isTypeOnly && node.name) {
+      addFactoryShadow(sourceFile, [node.name.text]);
+    } else if (ts.isImportSpecifier(node) && !node.isTypeOnly
+      && !importClauseFor(node).isTypeOnly && !factoryImportBindings.has(node)) {
+      addFactoryShadow(sourceFile, [node.name.text]);
+    } else if (ts.isNamespaceImport(node)
+      && !importClauseFor(node).isTypeOnly && !factoryImportBindings.has(node)) {
+      addFactoryShadow(sourceFile, [node.name.text]);
+    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly) {
+      addFactoryShadow(enclosingBindingScope(node, true), [node.name.text]);
+    }
+    ts.forEachChild(node, collectFactoryShadows);
+  }
+  collectFactoryShadows(sourceFile);
+
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && bindingNames(node.name).includes("require")) {
+      const scope = variableScope(node);
+      const moduleLoader = ts.isIdentifier(node.name)
+        && createRequireInitializer(node.initializer);
+      add(scope, moduleLoader ? "module" : "local");
+    } else if (ts.isParameter(node) && bindingNames(node.name).includes("require")) {
+      add(node.parent, "local");
+    } else if (
+      (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))
+      && node.name?.text === "require"
+    ) {
+      add(enclosingBindingScope(node, true), "local");
+    } else if (
+      (ts.isFunctionExpression(node) || ts.isClassExpression(node))
+      && node.name?.text === "require"
+    ) {
+      add(node, "local");
+    } else if (ts.isCatchClause(node) && node.variableDeclaration?.name
+      && bindingNames(node.variableDeclaration.name).includes("require")) {
+      add(node, "local");
+    } else if (ts.isImportClause(node) && !node.isTypeOnly && node.name?.text === "require") {
+      add(sourceFile, "local");
+    } else if (
+      (ts.isImportSpecifier(node) || ts.isNamespaceImport(node))
+      && node.name.text === "require"
+      && !importClauseFor(node).isTypeOnly
+      && (!ts.isImportSpecifier(node) || !node.isTypeOnly)
+    ) {
+      add(sourceFile, "local");
+    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && node.name.text === "require") {
+      add(enclosingBindingScope(node, true), "local");
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return bindings;
+}
+
+function enclosingBindingScope(node, blockScoped) {
+  for (let current = node?.parent; current; current = current.parent) {
+    if (ts.isSourceFile(current) || ts.isFunctionLike(current)) return current;
+    if (blockScoped && (
+      ts.isBlock(current)
+      || ts.isModuleBlock(current)
+      || ts.isCaseBlock(current)
+      || ts.isCatchClause(current)
+      || ts.isForStatement(current)
+      || ts.isForInStatement(current)
+      || ts.isForOfStatement(current)
+    )) return current;
+  }
+  return null;
+}
+
+function requireCallIsModuleLoad(node, bindings) {
+  for (let current = node.parent; current; current = current.parent) {
+    const binding = bindings.get(current);
+    if (binding) return binding === "module";
+  }
+  return true;
 }
 
 function staticImportModuleLoad(node, sourceFile, compilerContext, nonVerbatimLoads) {

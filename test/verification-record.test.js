@@ -53,6 +53,17 @@ test('compact repository records cover large inventories and retries are idempot
   assert.equal(retry.runs, first.runs);
 });
 
+test('recorded CI provenance survives a retry and validates the supplied link and commit', () => {
+  const add = (fields, existing = []) => appendVerificationRecord(existing, { ...repositoryRun, ...fields }, context(), '2026-12-02T10:00:00.000Z');
+  const fields = { sourceUrl: 'https://ci.example.test/runs/7', sourceCommit: 'a'.repeat(40) };
+  const first = add(fields);
+  assert.equal(first.record.sourceUrl, fields.sourceUrl);
+  assert.equal(first.record.sourceCommit, fields.sourceCommit);
+  assert.equal(add(fields, first.runs).changed, false);
+  assert.throws(() => add({ sourceUrl: 'javascript:void(0)' }), /sourceUrl/);
+  assert.throws(() => add({ sourceCommit: 'main' }), /sourceCommit/);
+});
+
 test('scoped records snapshot group membership and reject identity or ID conflicts', () => {
   const scoped = {
     ...repositoryRun,

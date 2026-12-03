@@ -14,6 +14,16 @@ Give the user a link to the selection you investigated with `cthru viewer --sele
 
 ## Larger workspaces
 
+Use the queue to pick one investigation that advances the user's selected feature. The same items appear under **Needs investigation** in the browser.
+
+```powershell
+cthru query investigations --selection '<node-id>' --limit 10
+cthru query investigations --selection '<node-id>' --category contract --limit 10
+cthru viewer --selection '<node-id>' --view investigations
+```
+
+Each item gives a reason, `selectionId`, suggested next step and available source ranges. Use `cthru context <selectionId>` and read a bounded window on each relevant side. Submit the supported conclusion using a fresh template. When a computed or unresolved reference has no established target, attach a role to that exact edge with `basis: "unresolved"` and the inspected evidence. Its structural status stays visible. After submitting, start the queue again at offset zero. For paging without edits, pass the original `--snapshot` and `--state` with the returned `nextOffset`.
+
 After rescanning, use `cthru analysis --stale --limit 25` to retrieve the interpretations that need investigation. Read each record's reason and evidence, check current source and submit the appropriate replacement. Page through a stable state before making updates, or restart at offset 0 after each batch so completed items do not cause the next page to skip work.
 
 If an older workspace points two private declarations at the same symbol ID, look them up by qualified name and source location. Retract the obsolete role or relationship and submit its verified replacement using the current ID. Inspect a dependency's `moduleLoad` before drawing a runtime conclusion. It records whether the source indicates a runtime load, an erased reference, or uncertainty under the importing project's configuration.
@@ -89,6 +99,8 @@ To replace a group with a different ID, retract the old ID in `remove.groups` an
 If an external edit leaves invalid YAML, Refresh loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. If another edit has intervened, refresh and compare the new disk content before retrying.
 
 ## Record an execution result
+
+For an existing CI run, compare the checkout's full commit and worktree status with the run's tested commit before binding the result to the snapshot. Read the actual job or step outcome, scope and command. The optional `sourceUrl` and `sourceCommit` fields preserve that provenance. Supply numeric test counts only when the execution record provides them.
 
 Capture the subject identity before running an authorized check. Use the actual outcome of that run. This PowerShell example is for a subject whose `npm test` command you have permission to execute.
 

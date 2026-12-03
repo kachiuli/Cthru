@@ -30,6 +30,8 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 ## Explore the map
 
+Select a feature and open **Needs investigation** to see which dependencies, communication contracts and responsibilities still need evidence. Each item explains why it appeared and offers a source or map target and a focused request to copy to your coding agent. The queue updates from saved analysis and the current scan. To open it directly, use `node src/cli.js viewer --selection "<node-id>" --view investigations`.
+
 Start with the workspace applications and packages, then expand a directory, file, or declaration. The browser loads an overview first and requests details for the file or connection you inspect. Search can locate declarations outside the loaded area. Selecting a semantic feature takes you to its feature map. When several contracts share a connection, expand their individual records to inspect operations, evidence and freshness. Use **Neighbors** to focus on a node or connection, and **Inspect omissions** to reach areas beyond the display limit.
 
 The scanner extracts imports and re-exports. Binding types and runtime module loads are recorded separately. For example, TypeScript can erase an ordinary import used only as a type. With verbatim module syntax, an inline type specifier can leave a side-effect import in the emitted program. Cthru shows uncertainty when the effective emit behavior cannot be determined. The agent can add calls, HTTP requests, events, and data access with evidence from the relevant source.
@@ -39,6 +41,8 @@ When an expanded module has a contract on the module itself, the canvas keeps a 
 The four **Poteto** lenses follow the selection. **Codebase** shows structure, **Static analysis** shows references and check results, **Verification** shows relevant test candidates and evidence, and **Prose** shows guidance and requirements. The repository-wide option restores the full inventory. Agent assessments carry their reasoning and uncertainty. Discovered tests have unknown execution status.
 
 When you already have an execution result, your agent can import its command, outcome, scope and source revision with `cthru verification-import result.json`. The Verification lens labels it as a supplied result and marks results from older snapshots. Cthru treats the command as evidence text. [Agent instructions](AGENT-GUIDE.md#record-an-execution-result)
+
+For a CI result, include the original HTTPS run link in `sourceUrl` and the full tested Git commit in `sourceCommit`. The Verification lens links back to the execution record. Its recorded scope and outcome describe what the job reported.
 
 Use **Previous** and **Next** under each evidence list to browse every match. Filtering searches the whole list and preserves the map selection. Map search accepts a directory's full repository-relative path or its stable ID. For an investigated connection, the lenses include supporting citations and show rules for the endpoint files.
 

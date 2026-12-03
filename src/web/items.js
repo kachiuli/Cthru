@@ -16,6 +16,7 @@ export const cats = ['Codebase', 'Static analysis', 'Verification', 'Prose'];
 export const catIcons = ['layers', 'scan-line', 'list-checks', 'book-open'];
 export const descriptions = {
   'Architecture map': 'Explore components, source files, and the connections between them.',
+  'Needs investigation': 'Work through prioritized structural gaps and missing source-backed explanations.',
   Rules: 'Inspect requirements, preview their scope, and review structural findings.',
   Codebase: 'Inspect source structure and requirements attached to the code.',
   'Static analysis': 'Trace extracted imports and review structural check results.',

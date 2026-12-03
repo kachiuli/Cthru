@@ -12,6 +12,8 @@
  * @property {VerificationStatus} status
  * @property {VerificationScope} scope
  * @property {string | undefined} summary
+ * @property {string | undefined} sourceUrl
+ * @property {string | undefined} sourceCommit
  * @property {VerificationCounts | undefined} counts
  * @property {string | undefined} startedAt
  * @property {string | undefined} completedAt
@@ -62,6 +64,16 @@ function requiredString(value, field, maximum) {
 function optionalString(value, field, maximum) {
   if (value === undefined) return undefined;
   return requiredString(value, field, maximum);
+}
+
+/** @param {unknown} value */
+export function verificationSourceUrl(value) {
+  if (typeof value !== 'string' || value.length > 2_048) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch { /* Malformed or relative source URL. */ }
+  return undefined;
 }
 
 /** @param {unknown} value @param {string} field @param {number} maximum */
@@ -197,6 +209,12 @@ function normalize(value, context) {
       throw new VerificationRecordError('exitCode must be a supported integer.');
     exitCode = candidate;
   }
+  const sourceUrl = verificationSourceUrl(input.sourceUrl);
+  if (input.sourceUrl !== undefined && !sourceUrl)
+    throw new VerificationRecordError('sourceUrl must be an absolute HTTPS link without credentials.');
+  const sourceCommit = optionalString(input.sourceCommit, 'sourceCommit', 64)?.toLowerCase();
+  if (sourceCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sourceCommit))
+    throw new VerificationRecordError('sourceCommit must be a full Git commit hash.');
   const record = {
     schemaVersion: /** @type {const} */ (1),
     id,
@@ -206,6 +224,8 @@ function normalize(value, context) {
     status: /** @type {VerificationStatus} */ (status),
     scope: scope(input.scope, context),
     summary: optionalString(input.summary, 'summary', 4_000),
+    sourceUrl,
+    sourceCommit,
     counts: counts(input.counts),
     startedAt,
     completedAt,

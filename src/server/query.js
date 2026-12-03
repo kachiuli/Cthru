@@ -7,6 +7,7 @@ import {
   selectionFiles,
 } from '../selection.js';
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
+import { buildInvestigationQueue } from './investigations.js';
 
 const COLLECTIONS = new Set([
   'nodes',
@@ -20,7 +21,17 @@ const COLLECTIONS = new Set([
   'assessments',
   'rules',
   'findings',
+  'investigations',
   'errors',
+]);
+const INVESTIGATION_CATEGORIES = new Set([
+  'contract',
+  'dependency',
+  'explanation',
+  'refresh',
+  'coverage',
+  'rule-assessment',
+  'verification',
 ]);
 
 function integer(value, fallback, minimum, maximum, name) {
@@ -429,6 +440,13 @@ function recordsFor(state, request, scope) {
       }))
       .filter((finding) => !fileIds || fileIds.has(finding.fileId));
   }
+  if (request.collection === 'investigations') {
+    return buildInvestigationQueue(state, scope ?? {
+      resolved: { kind: 'repository', id: 'repository', title: snapshot.name },
+      subjectFileIds: new Set(snapshot.files.map((file) => file.id)),
+      filesForNode: createFilesForNode(snapshot, state.agentAnalysis),
+    });
+  }
   return (state.validationErrors ?? []).map((error, index) => ({
     kind: 'validation-error',
     id: `${index}:${error.at}`,
@@ -474,10 +492,17 @@ export function workspaceMetadata(state) {
 export function queryWorkspace(state, request) {
   if (!COLLECTIONS.has(request?.collection))
     throw new AgentAnalysisError('Choose a supported query collection.');
+  if (request.category !== undefined) {
+    if (request.collection !== 'investigations')
+      throw new AgentAnalysisError('category is only supported for investigation queries.');
+    if (!INVESTIGATION_CATEGORIES.has(request.category))
+      throw new AgentAnalysisError('Choose a supported investigation category.');
+  }
   const offset = integer(request.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
   const limit = integer(request.limit, 40, 1, 200, 'limit');
   const scope = selectionScope(state, request.selection);
   let records = recordsFor(state, request, scope);
+  if (request.category) records = records.filter((record) => record.category === request.category);
   if (request.kind) records = records.filter((record) => record.kind === request.kind);
   if (request.stale !== undefined && typeof request.stale !== 'boolean') {
     throw new AgentAnalysisError('stale must be a boolean when supplied.');

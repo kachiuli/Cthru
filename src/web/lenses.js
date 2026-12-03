@@ -2,6 +2,7 @@ import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import {
   verificationRecordApplies,
   verificationRecordIsStale,
+  verificationSourceUrl,
 } from "../verification-record.js";
 import {
   action,
@@ -160,6 +161,7 @@ function verificationRunText(run) {
     run.command,
     run.status,
     run.summary,
+    run.sourceCommit,
     run.scope.label,
     run.scope.nodeId,
     ...run.scope.fileIds,
@@ -168,6 +170,7 @@ function verificationRunText(run) {
 }
 
 function verificationRunCard(run, view, selectedFileIds, repositoryWide) {
+  const sourceUrl = verificationSourceUrl(run.sourceUrl);
   const stale = verificationRecordIsStale(run, view.snapshot.revision);
   const overlap = run.scope.kind === "repository"
     ? selectedFileIds.length
@@ -178,7 +181,7 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide) {
   const currentContext = repositoryWide
     ? "Shown repository-wide"
     : run.scope.kind === "repository"
-      ? "Covers the current selection as part of the repository"
+        ? "Repository-wide result. Individual file coverage was not recorded."
       : `${overlap} scope ${overlap === 1 ? "file overlaps" : "files overlap"} the current selection`;
   const statusTone = run.status === "passed" ? "teal" : run.status === "cancelled" ? "slate" : "amber";
   const counts = run.counts
@@ -188,6 +191,8 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide) {
     <header>${badge("Recorded execution", "blue")}${badge(words(run.status), statusTone)}${stale ? badge("Stale snapshot", "amber") : badge("Current snapshot", "teal")}</header>
     <h3>${esc(scope)}</h3><p>${esc(currentContext)}</p>
     <p><code>${esc(run.command)}</code></p>${run.summary ? `<p>${esc(run.summary)}</p>` : ""}${counts}
+      ${run.sourceCommit ? `<p class="quiet">Recorded commit <code>${esc(run.sourceCommit)}</code></p>` : ""}
+      ${sourceUrl ? `<a href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">Open execution record</a>` : ""}
     <p class="quiet">Imported ${esc(run.importedAt)}${run.scope.ruleIds.length ? ` · Rules: ${run.scope.ruleIds.map(esc).join(", ")}` : ""}</p>
   </article>`;
 }

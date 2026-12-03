@@ -163,7 +163,11 @@ test('Verification lens separates imported runs, stale snapshots, discovered tes
     reasoning: 'A coding-agent assessment is not a test run.', evidence: [], stale: false,
   });
 
+  view.verificationRuns[0].sourceUrl = 'https://ci.example.test/7';
+  view.verificationRuns[0].sourceCommit = 'b'.repeat(40);
   const selected = renderLens(view, 'Verification', idx.getAny(client), idx);
+  assert.match(selected, /href="https:\/\/ci\.example\.test\/7"/);
+  assert.ok(selected.includes(view.verificationRuns[0].sourceCommit));
   assert.match(selected, /Recorded execution results <small>2<\/small>/);
   assert.match(selected, /Repository run/);
   assert.match(selected, /Current snapshot/);

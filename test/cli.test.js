@@ -69,6 +69,11 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   const fragment = new URLSearchParams(new URL(linked.viewerUrl).hash.slice(1));
   assert.equal(fragment.get('repository'), located.repositoryId);
   assert.equal(fragment.get('selection'), page.items[0].id);
+  assert.equal(fragment.has('view'), false);
+  const queueLink = await cmd('viewer', '--selection', page.items[0].id, '--view', 'investigations');
+  const queueFragment = new URLSearchParams(new URL(queueLink.viewerUrl).hash.slice(1));
+  assert.equal(queueFragment.get('view'), 'investigations');
+  assert.equal(queueFragment.get('selection'), page.items[0].id);
   await assert.rejects(cmd('viewer', '.', '--selection', 'group:missing'), /missing from the current workspace/);
   const laterPage = await cmd('snapshot', '--kind', 'file', '--offset', '40', '--limit', '10');
   assert.equal(laterPage.total, 56);
@@ -92,6 +97,19 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal(selectedPage.total, 56);
   assert.equal(selectedPage.returned, 2);
   assert.equal(selectedPage.nextOffset, 42);
+  const investigations = await cmd(
+    'query',
+    'investigations',
+    '--selection',
+    packages.items[0].id,
+    '--category',
+    'explanation',
+    '--limit',
+    '2'
+  );
+  assert.equal(investigations.returned, 2);
+  assert.ok(investigations.total > investigations.returned);
+  assert.ok(investigations.items.every((entry) => entry.category === 'explanation'));
   assert.equal((await cmd('snapshot', '--full')).snapshot.files.length, 56);
   const context = await cmd('context', page.items[0].id);
   assert.equal(context.snapshotRevision, located.snapshotRevision);

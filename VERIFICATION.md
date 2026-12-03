@@ -1,5 +1,21 @@
 # Cthru verification
 
+## Investigation queue and evidence coverage
+
+The starting revision was `c854e78bdee47175047325c47f97cbdc5424fad4`. Use `cthru query investigations --selection <node-id> --limit 10` and `cthru viewer --selection <node-id> --view investigations` to inspect the same selection. After submitting an interpretation or importing evidence, reload the first page against the new state revision.
+
+Synthetic fixtures distinguish locally bound functions named `require` from CommonJS module loads. Additional fixtures exercise valid UTF-8 TypeScript containing a NUL inside a literal and source that cannot safely be decoded or parsed. Imported CI results can now link to their original HTTPS execution record and identify the tested commit. The host checks that the execution and the selected checkout correspond before importing.
+
+The read-only Shello checkout was clean at `19449fbe2e7582d5364f452b05c15b0d1d5ab1d2`. The final full `**` scan with a 96 MiB budget took 22.835 seconds. It inventoried 4,139 files, parsed 2,293 (61,803,731 bytes), classified 1,846 as unsupported, and excluded or skipped zero. Of 17,652 references, 13,049 resolved internally, 4,480 were external, 39 literals remained unresolved and 84 were computed. The previous scanner reported 471 computed references and skipped one source file. Eight references still had uncertain runtime-load behavior. The external Expo base configuration remained unavailable.
+
+The coding agent used bounded source reads and the normal CLI to add four private feature groups across the web, worker, mobile and admin applications, ten responsibilities, two conclusions about specific imports, and five relationships. A worker file initially had two candidate package boundaries. For one boundary, source established a call and a separate constant re-export. Submitting the call and recording the re-export left one candidate for that file. An admin declaration file had two unresolved dependencies queued. Recording the conclusion for one edge left one queue item while the scanner still reported both unresolved targets.
+
+The agent imported an existing successful test step from the Ubuntu workspace CI job for the exact clean checkout commit. Chrome displayed the tested commit, execution link and repository scope. The step record supplied no individual test counts. The subject's applications, dependencies and CI were left untouched. Reopening the viewer recovered seven groups, 22 roles, 12 relationships, one assessment and the imported execution result. The scoped agent query and browser agreed on the remaining worker contract candidate. The stale-analysis query returned zero records.
+
+In Chrome, the repository explanation queue showed items 1–20 and 21–25. Returning to the first page restored the original first item. From the worker queue, opening evidence and inspecting an edge kept its originating file and category available on return. Refresh after a real CLI submission preserved that scope and displayed the updated result. Aggregate connections offered a choice of member records.
+
+On Node 24.18.1, `npm test` passed 149 tests, skipped one Windows symlink test and reported zero failures. `npm run typecheck` and `npm run build` passed. The public regression fixtures and this record contain no generated private maps.
+
 ## Project review corrections against `b6327cc`
 
 The starting checkout was `b6327ccee1f308b227f9dcc5e131eeb8619902d7` with an existing rule-test change. The checks in this section exercised the modified working tree before commit. Private subject records stayed in the local analysis workspace.
