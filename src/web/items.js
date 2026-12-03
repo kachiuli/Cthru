@@ -152,6 +152,7 @@ function physicalTree(snapshot) {
 export function buildIndex(s, analysis = {}) {
   const items = new Map();
   const byId = new Map();
+  const nestedDeclarations = new Map();
   const files = new Map(s.files.map((file) => [file.id, file]));
   const physical = physicalTree(s);
   const add = (kind, id, title, subtitle, glyph, color, record, file, extra = {}) => {
@@ -229,7 +230,13 @@ export function buildIndex(s, analysis = {}) {
       f,
       parent
     );
-    for (const sym of f.symbols) add('symbol', sym.id, sym.name, words(sym.kind), 'braces', 'teal', sym, f);
+    for (const sym of f.symbols) {
+      const item = add('symbol', sym.id, sym.name, words(sym.kind), 'braces', 'teal', sym, f);
+      if (sym.parentId) {
+        if (!nestedDeclarations.has(sym.parentId)) nestedDeclarations.set(sym.parentId, []);
+        nestedDeclarations.get(sym.parentId).push(item);
+      }
+    }
   }
   for (const e of s.edges)
     add('edge', e.id, e.specifier, edgeLabel(e), 'git-pull-request', 'violet', e, files.get(e.sourceId));
@@ -277,6 +284,7 @@ export function buildIndex(s, analysis = {}) {
     roles,
     get,
     getAny,
+    declarationChildren: (id) => nestedDeclarations.get(id) ?? [],
     filesForNode: createFilesForNode(s, analysis),
     physicalChildren,
     physicalForPath,
@@ -316,6 +324,7 @@ export function childrenOf(item, idx, snapshot) {
         : item.record.fileIds.map((id) => idx.get('file', id));
   }
   if (item.kind === 'file') return item.record.symbols.map((s) => idx.get('symbol', s.id));
+  if (item.kind === 'symbol') return idx.declarationChildren(item.id);
   return [];
 }
 export function ancestry(item, idx) {
@@ -359,7 +368,17 @@ export function ancestry(item, idx) {
           : idx.get(current.record.parentKind, current.record.parentId);
     }
     result.push(...chain, fileItem);
-    if (item.kind !== 'file') result.push(item);
+    if (item.kind === 'symbol') {
+      const parents = [];
+      const seen = new Set();
+      let declaration = item;
+      while (declaration && !seen.has(declaration.id) && declaration.file.id === item.file.id) {
+        parents.unshift(declaration);
+        seen.add(declaration.id);
+        declaration = idx.get('symbol', declaration.record.parentId);
+      }
+      result.push(...parents);
+    } else if (item.kind !== 'file') result.push(item);
   }
   return result.filter(Boolean);
 }

@@ -4,6 +4,7 @@ export interface StructuralSymbolRecord {
   id: string;
   name?: string;
   qualifiedName?: string;
+  parentId?: string | null;
   kind?: string;
   startLine?: number;
   endLine?: number;

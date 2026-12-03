@@ -25,9 +25,15 @@ function containerNode(item, extra = {}) {
   };
 }
 
-function visibleLevel(snapshot, analysis, idx, focus, mode) {
-  const groups = new Map((analysis.groups ?? []).map((group) => [group.id, group]));
-  const knownFiles = new Set(snapshot.files.map((file) => file.id));
+function projectionContext(snapshot, analysis) {
+  return {
+    groups: new Map((analysis.groups ?? []).map((group) => [group.id, group])),
+    knownFiles: new Set(snapshot.files.map((file) => file.id)),
+  };
+}
+
+function visibleLevel(snapshot, analysis, idx, focus, mode, context = projectionContext(snapshot, analysis)) {
+  const { groups, knownFiles } = context;
   const groupNode = (group, extra = {}) => {
     const valid = group.fileIds.filter((id) => knownFiles.has(id));
     const missing = group.fileIds.length - valid.length;
@@ -114,7 +120,60 @@ function visibleLevel(snapshot, analysis, idx, focus, mode) {
     );
     return nodes;
   }
+  if (focus.kind === 'symbol')
+    return [containerNode(focus), ...idx.declarationChildren(focus.id).map((child) => containerNode(child, { declaration: true }))];
   return [containerNode(focus)];
+}
+
+const childKindLabels = {
+  group: ['feature', 'features'],
+  component: ['module', 'modules'],
+  package: ['package', 'packages'],
+  directory: ['folder', 'folders'],
+  file: ['file', 'files'],
+  symbol: ['declaration', 'declarations'],
+};
+
+/**
+ * Describe the nodes revealed by drilling into an item at the current map level.
+ * The calculation deliberately uses the same projection as the focused graph so
+ * the affordance never promises children that the next view cannot display.
+ */
+export function graphChildSummary(
+  item,
+  snapshot,
+  analysis,
+  idx,
+  mode = 'structural',
+  context = projectionContext(snapshot, analysis)
+) {
+  if (!item || !childKindLabels[item.kind]) return { count: 0, label: '', breakdown: '' };
+  if (item.kind === 'symbol' || item.kind === 'file') {
+    const count = item.kind === 'symbol'
+      ? idx.declarationChildren(item.id).length
+      : Number(item.record.symbolCount ?? item.record.symbols?.length) || 0;
+    const label = count ? `${count} ${count === 1 ? 'declaration' : 'declarations'}` : '';
+    return {
+      count,
+      label,
+      breakdown: label,
+    };
+  }
+  const children = visibleLevel(snapshot, analysis, idx, item, mode, context).filter(
+    (node) => node && node.id !== item.id && !node.boundaryAnchor
+  );
+  const counts = new Map();
+  for (const child of children) counts.set(child.kind, (counts.get(child.kind) ?? 0) + 1);
+  const breakdown = Object.keys(childKindLabels)
+    .filter((kind) => counts.has(kind))
+    .map((kind) => {
+      const count = counts.get(kind);
+      const names = childKindLabels[kind];
+      return `${count} ${names[count === 1 ? 0 : 1]}`;
+    })
+    .join(' · ');
+  const label = counts.size > 1 ? `${children.length} items` : breakdown;
+  return { count: children.length, label, breakdown };
 }
 
 function makeOverlay(evaluation) {
@@ -330,7 +389,8 @@ export function projectGraph({
   scopeOnly = false,
   maxNodes = 34,
 }) {
-  const base = visibleLevel(snapshot, analysis, idx, focus, mode).filter(Boolean);
+  const navigationContext = projectionContext(snapshot, analysis);
+  const base = visibleLevel(snapshot, analysis, idx, focus, mode, navigationContext).filter(Boolean);
   const nodes = new Map(base.map((node) => [node.id, node]));
   const levelIds = new Set(nodes.keys());
   const fileToNode = new Map();
@@ -608,6 +668,15 @@ export function projectGraph({
         (edge) => edge.source === boundaryAnchorId || edge.target === boundaryAnchorId
       )
     : [];
+  for (const node of nodes.values()) {
+    const childSummary = node.boundaryAnchor
+      ? { count: 0, label: '', breakdown: '' }
+      : graphChildSummary(node.item, snapshot, analysis, idx, mode, navigationContext);
+    node.childCount = childSummary.count;
+    node.childLabel = childSummary.label;
+    node.childBreakdown = childSummary.breakdown;
+    node.opened = node.id === focus.id;
+  }
   const itemMap = new Map([...nodes.values()].map((node) => [node.id, node.item]));
   for (const edge of [...edges, ...omittedBoundaryEdges]) {
     const relationship =
@@ -727,7 +796,7 @@ export function layoutDirectedGraph(model) {
     layers.set(layer, list);
   }
   const cardWidth = 196;
-  const cardHeight = 86;
+  const cardHeight = 98;
   const colGap = 80;
   const laneGap = 26;
   const rowGap = 30;
@@ -1104,10 +1173,8 @@ export function mountArchitectureGraph(host, model, options = {}) {
     .map((node) => {
       const pos = layout.positions.get(node.id);
       const presentation = presentations.get(node.id);
-      const expand =
-        interactive &&
-        !node.boundaryAnchor &&
-        ['group', 'component', 'package', 'directory', 'file', 'symbol'].includes(node.kind);
+      const canOpen =
+        interactive && !node.boundaryAnchor && !node.opened && Number(node.childCount) > 0;
       const coverage = node.overlay?.coverage
         ? `<span class="coverage">${esc(node.overlay.coverage)} governed</span>`
         : '';
@@ -1138,7 +1205,12 @@ export function mountArchitectureGraph(host, model, options = {}) {
       const displayedSubtitle = node.contextOnly
         ? [presentation.subtitle, 'dependency context'].filter(Boolean).join(' · ')
         : presentation.subtitle;
-      const aria = [presentation.roleTitle, presentation.fullTitle, displayedSubtitle, breakdown]
+      const childDescription = node.childBreakdown || node.childLabel;
+      const description = [
+        presentation.roleTitle !== presentation.fullTitle ? presentation.roleTitle : '',
+        displayedSubtitle !== childDescription ? displayedSubtitle : '',
+        breakdown,
+      ]
         .filter(Boolean)
         .filter((value, index, values) => values.indexOf(value) === index)
         .join('. ');
@@ -1149,7 +1221,23 @@ export function mountArchitectureGraph(host, model, options = {}) {
       const membership = node.partial
         ? '<span class="membership-note" title="Some files are grouped elsewhere at this level">Some files elsewhere</span>'
         : '';
-      return `<article class="${nodeClass(node, selectedId, focus)}" style="left:${pos.x}px;top:${pos.y}px;width:${pos.width}px;height:${pos.height}px" data-node-id="${esc(node.id)}"${breakdown ? ` title="${esc(breakdown)}"` : ''}><button class="node-select" aria-label="${esc(aria)}" title="${esc(title)}" ${interactive ? action('select-graph', node.id, node.kind) : 'disabled'}><span class="tile ${node.color}">${icon(node.icon, 18)}</span><span class="node-copy"><strong>${esc(presentation.title)}</strong><small>${esc(displayedSubtitle)}</small></span></button>${markers ? `<span class="rule-markers" aria-hidden="true">${markers}</span>` : ''}${membership}${coverage}${expand ? `<button class="node-expand" aria-label="Expand ${esc(node.title)}" title="Expand" ${action('drill-graph', node.id, node.kind)}>${icon('maximize-2', 13)}</button>` : ''}</article>`;
+      const childText = node.childLabel
+        ? `<small class="node-child-count" title="${esc(node.childBreakdown || node.childLabel)}">${esc(node.childLabel)}</small>`
+        : '';
+      const primaryLabel = canOpen
+        ? [`Open ${presentation.fullTitle}`, childDescription, description].filter(Boolean).join('. ')
+        : [`Inspect ${presentation.fullTitle}`, description].filter(Boolean).join('. ');
+      const primaryTitle = canOpen
+        ? [`Open ${title}`, node.childBreakdown].filter(Boolean).join(' · ')
+        : title;
+      const primaryAction = canOpen ? 'drill-graph' : 'inspect-graph';
+      const details = canOpen
+        ? `<button type="button" class="node-details" aria-label="Inspect details for ${esc(presentation.fullTitle)}" title="Inspect details" ${action('inspect-graph', node.id, node.kind)}>Details</button>`
+        : '';
+      const footer = [childText, membership, markers ? `<span class="rule-markers" aria-hidden="true">${markers}</span>` : '', details]
+        .filter(Boolean)
+        .join('');
+      return `<article class="${nodeClass(node, selectedId, focus)}${canOpen ? ' can-open' : ''}${footer ? ' has-footer' : ''}" style="left:${pos.x}px;top:${pos.y}px;width:${pos.width}px;height:${pos.height}px" data-node-id="${esc(node.id)}"${breakdown ? ` title="${esc(breakdown)}"` : ''}><button type="button" class="node-select" aria-label="${esc(primaryLabel)}" title="${esc(primaryTitle)}" ${interactive ? action(primaryAction, node.id, node.kind) : 'disabled'}><span class="tile ${node.color}">${icon(node.icon, 18)}</span><span class="node-copy"><strong>${esc(presentation.title)}</strong><small>${esc(displayedSubtitle)}</small></span></button>${footer ? `<div class="node-footer">${footer}</div>` : ''}${coverage}</article>`;
     })
     .join('');
   const summary = graphTextSummary(model);

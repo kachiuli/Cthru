@@ -11,6 +11,7 @@ function compactSymbol(symbol) {
     name: symbol.name,
     qualifiedName: symbol.qualifiedName,
     kind: symbol.kind,
+    ...(symbol.parentId ? { parentId: symbol.parentId } : {}),
     startLine: symbol.startLine,
     endLine: symbol.endLine,
     detailState: 'summary',

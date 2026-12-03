@@ -30,8 +30,8 @@ export function renderUserGuide() {
 
         <section>
           <h3 id="guide-explore" tabindex="-1">Explore a function and its connections</h3>
-          <p>Begin in <strong>Structure</strong>. Use <strong>Expand</strong> on a package or directory, then on a file. Select a function to see its signature and declared inputs. If you see <strong>No explanation yet</strong>, choose <strong>Prepare agent request</strong> to ask what the function does. When your agent has grouped files by purpose, choose <strong>Features</strong> to explore those groups.</p>
-          <p>Select a line on the canvas or a row under <strong>Connections</strong> to inspect its direction, type, operation, and evidence. Use <strong>Neighbors</strong> for nearby dependencies, <strong>Fit</strong> to reset the canvas, and <strong>Browse hidden nodes</strong> when a busy map omits items.</p>
+          <p>In <strong>Structure</strong>, click or tap a folder, then a file with declarations. The count shows how many items you can explore. Open a class to see its methods, or select a function with no children to read its signature, inputs, and explanation. Choose <strong>Details</strong> to inspect a node at the current level. <strong>Back</strong> restores your previous selection and zoom.</p>
+          <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. <strong>Browse hidden nodes</strong> lists items outside the display limit.</p>
         </section>
 
         <section>

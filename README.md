@@ -53,7 +53,9 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 ## Explore the map
 
-Use **Search repository** (Ctrl+K or ⌘K) to find a feature, file, function, or full directory path. Select a node or connection to open its details. Use the breadcrumbs to move up, **Neighbors** to focus on nearby dependencies, **Fit** to reset the canvas, and **Browse hidden nodes** when a busy map omits items.
+Click or tap a package, folder, or feature to open it. A count on the node tells you what is inside. Click a file to see its declarations, then a class to see its methods. To inspect a container while keeping the surrounding map on screen, choose **Details** on the node. Selecting a leaf function or a connection opens its inspector. Keyboard users can Tab to the same controls and activate them with Enter or Space.
+
+Choose **Back** to return to the selection, pan, and zoom you left. You can also use your browser’s Back and Forward controls. Breadcrumbs take you directly to a parent. Use **Search repository** (Ctrl+K or ⌘K) to find a feature, file, function, or full directory path, **Neighbors** to focus on dependencies, and **Browse hidden nodes** to reach items outside the visible map.
 
 Switch between **Structure** for physical directories and packages and **Features** for agent-defined areas. On a narrow screen, **Map**, **Details**, and **Connections** keep the same selection while changing the visible panel.
 

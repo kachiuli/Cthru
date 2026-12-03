@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { ancestry, buildIndex, memberIds } from '../src/web/items.js';
 import {
+  graphChildSummary,
   graphConnectionsForSelection,
   graphSelectionId,
   layoutDirectedGraph,
@@ -53,9 +54,12 @@ test('projects directed aggregate dependencies and semantic relationships', () =
   assert.ok(structural.edges.some((edge) => edge.source === webNodeId && edge.target === serverNodeId && edge.origin === 'extracted'));
   assert.ok(structural.edges.some((edge) => edge.source === webNodeId && edge.target === serverNodeId && edge.origin === 'agent' && edge.operation === 'POST /orders'));
   assert.equal(structural.hiddenInternal, 2);
+  assert.equal(structural.nodes.find((node) => node.id === webNodeId).childLabel, '1 file');
+  assert.equal(structural.nodes.find((node) => node.id === serverNodeId).childLabel, '2 files');
 
   const semantic = projectGraph({ snapshot, analysis, idx, focus: idx.root, mode: 'semantic' });
   assert.ok(semantic.nodes.some((node) => node.id === 'group:checkout'));
+  assert.equal(semantic.nodes.find((node) => node.id === 'group:checkout').childLabel, '2 files');
   assert.ok(semantic.nodes.some((node) => node.id === serverNodeId && node.partial));
   const expanded = projectGraph({
     snapshot,
@@ -68,6 +72,56 @@ test('projects directed aggregate dependencies and semantic relationships', () =
   assert.equal(expanded.items.get(agentEdge.id).id, 'relationship:create-order');
   const database = projectGraph({ snapshot, analysis, idx, focus: idx.get('file', 'file:db') });
   assert.equal(database.edges.some((edge) => edge.members.includes('relationship:create-order')), false);
+});
+
+test('describes only the children that the next physical or semantic view reveals', () => {
+  const compactSnapshot = {
+    ...snapshot,
+    files: snapshot.files.map((file) =>
+      file.id === 'file:web'
+        ? {
+            ...file,
+            symbolCount: 2,
+            symbols: [
+              { id: 'symbol:web:load', name: 'load', kind: 'function' },
+              { id: 'symbol:web:save', name: 'save', kind: 'function' },
+            ],
+          }
+        : file
+    ),
+  };
+  const nestedAnalysis = {
+    ...analysis,
+    groups: [
+      analysis.groups[0],
+      {
+        id: 'group:checkout-ui',
+        title: 'Checkout UI',
+        parentId: 'group:checkout',
+        fileIds: ['file:web'],
+        stale: false,
+      },
+    ],
+  };
+  const idx = buildIndex(compactSnapshot, nestedAnalysis);
+  assert.deepEqual(
+    graphChildSummary(idx.get('file', 'file:web'), compactSnapshot, nestedAnalysis, idx),
+    { count: 2, label: '2 declarations', breakdown: '2 declarations' }
+  );
+  assert.deepEqual(
+    graphChildSummary(
+      idx.get('group', 'group:checkout'),
+      compactSnapshot,
+      nestedAnalysis,
+      idx,
+      'semantic'
+    ),
+    { count: 2, label: '2 items', breakdown: '1 feature · 1 file' }
+  );
+  assert.deepEqual(
+    graphChildSummary(idx.get('symbol', 'symbol:web:load'), compactSnapshot, nestedAnalysis, idx),
+    { count: 0, label: '', breakdown: '' }
+  );
 });
 
 test('maps component selections to physical nodes without showing unrelated connections', () => {

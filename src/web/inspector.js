@@ -559,7 +559,7 @@ export function inspector(view, item, idx) {
   return `<aside class="inspector panel"><header class="panel-head"><span>${icon("panel-right")} Inspector</span></header>
     <div class="inspector-body">
       <div class="inspect-kind"><b class="tile ${item.color}">${icon(item.icon, 20)}</b><span>${esc(item.kind)}</span></div>
-      <h2>${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
+      <h2 tabindex="-1">${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
       ${primaryAnalysis || `<div class="agent-empty"><span>${icon("bot", 15)} ${item.kind === "connection" || item.kind === "edge" ? "No contract recorded yet" : "No explanation yet"}</span><p>${item.kind === "connection" || item.kind === "edge" ? "Ask your coding agent what passes between these endpoints." : "Ask your coding agent what this part does and where the source shows it."}</p>${button("Prepare agent request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>`}
       ${renderPotetoSummary(potetoRows(view, item, idx, fileIds, links), item, true, links)}
       <div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}

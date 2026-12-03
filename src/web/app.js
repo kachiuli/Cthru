@@ -8,6 +8,11 @@ import './user-guide.css';
 import { selectionFragment } from '../viewer-link.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import {
+  mapHistoryEntry,
+  restorableMapState,
+  withMapHistory,
+} from './map-history.js';
+import {
   esc,
   icon,
   action,
@@ -72,6 +77,10 @@ let graphMode = 'structural',
   currentGraph = null,
   lensRepositoryWide = false;
 let workbenchPane = 'map';
+let actionGeneration = 0;
+let mapHistorySession = newMapHistorySession();
+let restoringMapHistory = false;
+let mapHistoryTimer = null;
 let revealOnDraw = false;
 let totalsExpanded = false;
 let pendingMapFragment = '';
@@ -90,6 +99,124 @@ const resize = new ResizeObserver((entries) => {
     drawGraph();
   }
 });
+
+function newMapHistorySession() {
+  return globalThis.crypto?.randomUUID?.() ?? (Date.now() + ':' + Math.random());
+}
+
+function captureMapState() {
+  if (!view?.snapshot || page !== mapPage || !focus || !selected) return null;
+  return {
+    repositoryId: view.repositoryId,
+    snapshotRevision: view.snapshot.revision,
+    focus: { kind: focus.kind, id: focus.id },
+    selection: { kind: selected.kind, id: selected.id },
+    graphMode,
+    includeExternal,
+    neighborhoodId,
+    graphNodeLimit,
+    graphTransform: graphTransform ? { ...graphTransform } : null,
+    activeRule,
+    workbenchPane,
+    connectionLimit,
+    totalsExpanded,
+    scrollY: window.scrollY,
+  };
+}
+
+function currentMapHistoryEntry() {
+  const entry = mapHistoryEntry(history.state, mapHistorySession);
+  return restorableMapState(entry, {
+    session: mapHistorySession,
+    repositoryId: view?.repositoryId,
+    snapshotRevision: view?.snapshot?.revision,
+  })
+    ? entry
+    : null;
+}
+
+function replaceMapHistoryState(url = location.href) {
+  if (!view?.snapshot || pendingMapFragment) return;
+  const current = mapHistoryEntry(history.state, mapHistorySession);
+  history.replaceState(
+    withMapHistory(history.state, {
+      session: mapHistorySession,
+      depth: current?.depth ?? 0,
+      map: captureMapState(),
+    }),
+    '',
+    url
+  );
+}
+
+function scheduleMapHistoryState() {
+  if (page !== mapPage || restoringMapHistory || pendingMapFragment) return;
+  clearTimeout(mapHistoryTimer);
+  mapHistoryTimer = setTimeout(() => {
+    mapHistoryTimer = null;
+    replaceMapHistoryState();
+  }, 120);
+}
+
+function flushMapHistoryState() {
+  clearTimeout(mapHistoryTimer);
+  mapHistoryTimer = null;
+  replaceMapHistoryState();
+}
+
+function beginMapHistoryNavigation() {
+  flushMapHistoryState();
+  const depth = (currentMapHistoryEntry()?.depth ?? 0) + 1;
+  history.pushState(
+    withMapHistory(history.state, { session: mapHistorySession, depth, map: null }),
+    '',
+    location.href
+  );
+}
+
+function resetMapHistory() {
+  clearTimeout(mapHistoryTimer);
+  mapHistoryTimer = null;
+  mapHistorySession = newMapHistorySession();
+  restoringMapHistory = false;
+}
+
+async function restoreMapHistory(map, generation) {
+  const targetFocus = idx.get(map.focus.kind, map.focus.id);
+  if (!targetFocus) return false;
+  let restoredSelection =
+    idx.get(map.selection.kind, map.selection.id) ?? idx.getAny(map.selection.id);
+  try {
+    if (restoredSelection) restoredSelection = await ensureItemDetails(restoredSelection);
+  } catch (error) {
+    if (generation !== actionGeneration) return false;
+    notice(error.message);
+  }
+  if (generation !== actionGeneration) return false;
+  pendingMapFragment = '';
+  page = mapPage;
+  focus = targetFocus;
+  graphMode = map.graphMode === 'semantic' ? 'semantic' : 'structural';
+  includeExternal = Boolean(map.includeExternal);
+  neighborhoodId = map.neighborhoodId ?? '';
+  graphNodeLimit = Math.max(defaultGraphNodes, Math.min(200, Number(map.graphNodeLimit) || defaultGraphNodes));
+  graphTransform = map.graphTransform ? { ...map.graphTransform } : null;
+  activeRule = view.rules.some((entry) => entry.rule.id === map.activeRule) ? map.activeRule : '';
+  workbenchPane = ['map', 'details', 'connections'].includes(map.workbenchPane) ? map.workbenchPane : 'map';
+  connectionLimit = Math.max(8, Number(map.connectionLimit) || 8);
+  totalsExpanded = Boolean(map.totalsExpanded);
+  currentGraph = projectCurrentGraph();
+  selected = restoredSelection ?? currentGraph.items.get(map.selection.id) ?? focus;
+  revealOnDraw = false;
+  const restoredScroll = Math.max(0, Number(map.scrollY) || 0);
+  render();
+  requestAnimationFrame(() => {
+    if (generation !== actionGeneration) return;
+    window.scrollTo(0, restoredScroll);
+    replaceMapHistoryState();
+  });
+  return true;
+}
 
 function notice(message) {
   const el = document.querySelector('#notice');
@@ -133,6 +260,7 @@ async function accept(next, reset = false, fragment = '') {
     previousSnapshotRevision !== view.snapshot?.revision ||
     previousRepositoryId !== view.repositoryId;
   const stateChanged = !snapshotChanged && previousStateRevision !== view.stateRevision;
+  if (snapshotChanged || reset) resetMapHistory();
   if (snapshotChanged || stateChanged) {
     ruleMaintenanceGeneration++;
     ruleMaintenance = { status: 'idle', response: null, error: '', offset: 0 };
@@ -304,7 +432,7 @@ function syncMapLink() {
     rule: activeRule,
     view: page === investigationPage ? 'investigations' : false,
   });
-  if (location.hash !== fragment) history.replaceState(null, '', fragment);
+  replaceMapHistoryState(fragment);
 }
 
 function showDialog(title, body, wide = false) {
@@ -663,19 +791,26 @@ function openPath() {
     }
   };
 }
-function locate(item, drill) {
+function locate(item, drill, remember = page === mapPage) {
   if (!item) return;
   pendingMapFragment = '';
   if (dialog.open) dialog.close();
-  if (prefersSemanticMode(item, idx)) graphMode = 'semantic';
+  const nextMode = prefersSemanticMode(item, idx) ? 'semantic' : graphMode;
   const parents = ancestry(item, idx);
-  focus =
+  const nextFocus =
     drill &&
       ['file', 'component', 'package', 'directory', 'group', 'repository', 'symbol'].includes(
         item.kind
       )
       ? item
       : parents.at(-2) || idx.root;
+  if (
+    remember &&
+    (nextFocus.id !== focus?.id || nextFocus.kind !== focus?.kind || nextMode !== graphMode)
+  )
+    beginMapHistoryNavigation();
+  graphMode = nextMode;
+  focus = nextFocus;
   selected = item;
   page = mapPage;
   workbenchPane = 'map';
@@ -690,6 +825,8 @@ function locate(item, drill) {
 }
 
 async function act(el) {
+  const generation = ++actionGeneration;
+  restoringMapHistory = false;
   const { action: a, id, kind } = el.dataset;
   let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (a === 'close') {
@@ -707,6 +844,13 @@ async function act(el) {
     dialog.innerHTML = renderUserGuide();
     dialog.showModal();
     dialog.scrollTop = 0;
+    return;
+  }
+  if (a === 'map-back') {
+    if (currentMapHistoryEntry()?.depth > 0) {
+      flushMapHistoryState();
+      history.back();
+    }
     return;
   }
   if (a === 'open') return openPath();
@@ -735,8 +879,11 @@ async function act(el) {
     return;
   }
   if (!view.snapshot) return openPath();
-  if (item && ['select', 'select-graph', 'locate', 'drill', 'drill-graph', 'investigation-locate'].includes(a))
+  if (item && ['select', 'select-graph', 'inspect-graph', 'locate', 'drill', 'drill-graph', 'investigation-locate'].includes(a)) {
+    const sourceIndex = idx;
     item = await ensureItemDetails(item);
+    if (generation !== actionGeneration || sourceIndex !== idx) return;
+  }
   switch (a) {
     case 'page':
       lensPages = {};
@@ -821,19 +968,21 @@ async function act(el) {
       break;
     case 'select':
     case 'select-graph':
+    case 'inspect-graph':
       if (item) {
         pendingMapFragment = '';
-        if (prefersSemanticMode(item, idx)) graphMode = 'semantic';
+        if (a === 'select' && prefersSemanticMode(item, idx)) graphMode = 'semantic';
         selected = item;
         revealOnDraw = Boolean(el.closest('.connections'));
-        const fromList = revealOnDraw && window.matchMedia('(max-width: 1000px)').matches;
-        if (fromList) workbenchPane = 'details';
+        const inspect = a === 'inspect-graph' || a === 'select-graph';
+        const compact = inspect && window.matchMedia('(max-width: 1000px)').matches;
+        if (compact) workbenchPane = 'details';
         connectionLimit = 8;
         render();
-        if (fromList) {
-          const details = document.querySelector('[data-action="workbench-pane"][data-id="details"]');
-          details.focus({ preventScroll: true });
-          details.scrollIntoView({ block: 'nearest' });
+        if (inspect) {
+          const heading = document.querySelector('.inspector-body h2');
+          heading?.focus({ preventScroll: true });
+          if (compact) document.querySelector('.workbench-views')?.scrollIntoView({ block: 'nearest' });
         }
       }
       break;
@@ -1057,6 +1206,10 @@ function setNavigation(open) {
   }
 }
 narrowNavigation.addEventListener('change', () => setNavigation(false));
+window.addEventListener('scroll', scheduleMapHistoryState, { passive: true });
+document.addEventListener('pointerup', (event) => {
+  if (event.target.closest?.('.graph-viewport')) flushMapHistoryState();
+});
 document.addEventListener('keydown', event => {
   if (dialog.open) return;
   if (app.classList.contains('nav-open')) {
@@ -1088,23 +1241,17 @@ document.addEventListener('click', (event) => {
   if (menu && (el || !menu.contains(event.target))) menu.open = false;
   if (!el) return;
   event.preventDefault();
+  if (event.detail > 1 && el.closest('.arch-node')) return;
   const keyboard = event.detail === 0 && document.activeElement === el;
   act(el).then(() => {
     if (keyboard && !el.isConnected && !dialog.open && document.activeElement === document.body) {
       const selector = ['action', 'id', 'kind'].map(key => `[data-${key}="${CSS.escape(el.dataset[key] ?? '')}"]`).join('');
-      const replacement = [...app.querySelectorAll(selector)].find(button => button.offsetWidth);
+      const replacement = el.dataset.action === 'drill-graph'
+        ? app.querySelector('.crumbs [aria-current="location"]')
+        : [...app.querySelectorAll(selector)].find(button => button.offsetWidth);
       replacement?.focus({ preventScroll: true });
     }
   }).catch((error) => notice(error.message));
-});
-document.addEventListener('dblclick', (event) => {
-  const el = event.target.closest('.arch-node');
-  if (el) {
-    const item = currentGraph?.items.get(el.dataset.nodeId) ?? idx.getAny(el.dataset.nodeId);
-    ensureItemDetails(item)
-      .then((detailed) => locate(detailed, true))
-      .catch((error) => notice(error.message));
-  }
 });
 app.addEventListener('input', (event) => {
   if (event.target.id === 'lens-search') {
@@ -1139,33 +1286,68 @@ dialog.addEventListener('click', (e) => {
   }
 });
 dialog.addEventListener('close', () => dialog.removeAttribute('aria-labelledby'));
-window.addEventListener('hashchange', () => {
-  if (view?.snapshot) {
-    restoreMapLink(location.hash);
-    ensureItemDetails(selected)
-      .then(async (detailed) => {
-        selected = detailed;
-        investigationScope = null;
-        if (page === investigationPage) {
-          if (projectedSelectionId) {
-            currentGraph = projectCurrentGraph();
-            selected = currentGraph.items.get(projectedSelectionId) ?? selected;
-            projectedSelectionId = '';
-          }
-          investigationScope = captureInvestigationScope();
-          if (investigationScope) await loadInvestigations(0);
-          else {
-            page = mapPage;
-            render();
-            showInvestigationScopeChoice();
-          }
-        } else render();
-      })
-      .catch((error) => {
-        notice(error.message);
+async function restoreMapFragment(generation) {
+  if (!view?.snapshot) return;
+  restoreMapLink(location.hash);
+  const sourceIndex = idx;
+  try {
+    const detailed = await ensureItemDetails(selected);
+    if (generation !== actionGeneration || sourceIndex !== idx) return;
+    selected = detailed;
+    investigationScope = null;
+    if (page === investigationPage) {
+      if (projectedSelectionId) {
+        currentGraph = projectCurrentGraph();
+        selected = currentGraph.items.get(projectedSelectionId) ?? selected;
+        projectedSelectionId = '';
+      }
+      investigationScope = captureInvestigationScope();
+      if (investigationScope) await loadInvestigations(0);
+      else {
+        page = mapPage;
         render();
-      });
+        showInvestigationScopeChoice();
+      }
+    } else render();
+  } catch (error) {
+    if (generation !== actionGeneration || sourceIndex !== idx) return;
+    notice(error.message);
+    render();
   }
+}
+
+window.addEventListener('popstate', (event) => {
+  if (!view?.snapshot) return;
+  const generation = ++actionGeneration;
+  clearTimeout(mapHistoryTimer);
+  mapHistoryTimer = null;
+  restoringMapHistory = true;
+  const entry = mapHistoryEntry(event.state, mapHistorySession);
+  const map = restorableMapState(entry, {
+    session: mapHistorySession,
+    repositoryId: view.repositoryId,
+    snapshotRevision: view.snapshot.revision,
+  });
+  const pending = map
+    ? restoreMapHistory(map, generation).then((restored) =>
+        restored || generation !== actionGeneration ? restored : restoreMapFragment(generation)
+      )
+    : restoreMapFragment(generation);
+  pending
+    .catch((error) => notice(error.message))
+    .finally(() =>
+      setTimeout(() => {
+        if (generation === actionGeneration) restoringMapHistory = false;
+      }, 0)
+    );
+});
+
+window.addEventListener('hashchange', () => {
+  if (restoringMapHistory) return;
+  const generation = ++actionGeneration;
+  clearTimeout(mapHistoryTimer);
+  mapHistoryTimer = null;
+  restoreMapFragment(generation);
 });
 request('browser-state')
   .then((data) => accept(data, true, location.hash))
@@ -1233,7 +1415,7 @@ function render() {
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');
-    observedWidth = 0;
+    observedWidth = Math.floor(canvas.getBoundingClientRect().width);
     resize.observe(canvas);
     drawGraph();
   }
@@ -1269,7 +1451,8 @@ function architectureAncestry(item) {
   };
   const chain = candidates.map(chainFor).sort((a, b) => b.length - a.length)[0];
   const file = item.kind === 'file' ? item : idx.get('file', fileId);
-  return [idx.root, ...chain, file, ...(item.kind === 'symbol' ? [item] : [])].filter(Boolean);
+  const declarations = item.kind === 'symbol' ? ancestry(item, idx).filter((node) => node.kind === 'symbol') : [];
+  return [idx.root, ...chain, file, ...declarations].filter(Boolean);
 }
 
 function projectCurrentGraph() {
@@ -1287,6 +1470,7 @@ function projectCurrentGraph() {
 }
 
 function mapContent(s) {
+  const canGoBack = (mapHistoryEntry(history.state, mapHistorySession)?.depth ?? 0) > 0;
   const architecturePath = architectureAncestry(focus);
   const crumbs = architecturePath
     .map(
@@ -1338,8 +1522,8 @@ function mapContent(s) {
     <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Directed relationships', (s.importReferenceCount ?? s.edges.length) + (view.agentAnalysis?.relationships?.length ?? 0), 'git-pull-request', 'amber')}</div>
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
-    <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
-    <div class="map-toolbar"><span class="map-hint">Select a node or connection</span><div class="graph-tools"><button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
+    <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><div class="map-location">${canGoBack ? `<button type="button" class="map-back" aria-label="Back to previous map view" title="Back to previous map view" ${action('map-back')}>${icon('arrow-left', 15)}<span>Back</span></button>` : ''}<nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav></div><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
+    <div class="map-toolbar"><span class="map-hint">Open a node to explore. Choose Details to inspect it here.</span><div class="graph-tools"><button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
     <div id="map-window" aria-label="Directed architecture graph"></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}</div></div></section>
     <div class="map-context-actions">${currentGraph.hiddenNodes ? button(`Browse hidden nodes (${currentGraph.hiddenNodes})`, 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Show ${Math.min(200 - graphNodeLimit, defaultGraphNodes, currentGraph.hiddenNodes)} more`, 'show-omitted', 'plus', 'subtle-button') : ''}</div>
@@ -1373,6 +1557,7 @@ function drawGraph() {
     transform: graphTransform,
     onTransform(next) {
       graphTransform = next;
+      scheduleMapHistoryState();
     },
   });
   if (revealOnDraw) {

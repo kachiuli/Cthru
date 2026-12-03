@@ -94,10 +94,9 @@
 }
 
 .graph-viewport .membership-note {
-  position: absolute;
-  right: 7px;
-  bottom: 4px;
-  max-width: calc(100% - 14px);
+  min-width: 0;
+  flex: 1 1 auto;
+  max-width: 100%;
   overflow: hidden;
   color: #7b612c;
   font: 550 11px Inter, sans-serif;

@@ -3,7 +3,8 @@ import test from 'node:test';
 
 import { browserDetail, compactBrowserState } from '../src/server/browser-state.js';
 import { createApp } from '../src/server/http.js';
-import { applyBrowserDetail, buildIndex } from '../src/web/items.js';
+import { ancestry, applyBrowserDetail, buildIndex } from '../src/web/items.js';
+import { projectGraph } from '../src/web/graph.js';
 
 const symbol = {
   id: 'symbol:load', name: 'load', qualifiedName: 'Reader.load', kind: 'method',
@@ -64,6 +65,23 @@ test('compact browser state preserves navigation identities and completeness wit
   assert.equal(compactEdge.conditionContext, undefined);
   assert.equal(compact.browser.staged, true);
   assert.ok(JSON.stringify(compact).length < JSON.stringify(state).length);
+});
+
+test('a compact map opens a class with its declared methods and leaves unrelated functions outside', () => {
+  const fixture = structuredClone(state);
+  const [reader] = fixture.snapshot.files;
+  const owner = { id: 'symbol:Reader', name: 'Reader', kind: 'class', startLine: 1, endLine: 15 };
+  const method = { ...symbol, parentId: owner.id };
+  const outside = { id: 'symbol:outside', name: 'outside', kind: 'function', startLine: 16, endLine: 17 };
+  reader.symbols = [owner, method, outside];
+  const { snapshot, agentAnalysis: analysis } = compactBrowserState(fixture);
+  const idx = buildIndex(snapshot, analysis);
+  const graph = (id) => projectGraph({ snapshot, analysis, idx, focus: idx.getAny(id) });
+  assert.equal(graph(reader.id).nodes.find((node) => node.id === owner.id).childLabel, '1 declaration');
+  const inside = graph(owner.id);
+  assert.ok(inside.nodes.some((node) => node.id === method.id && node.childCount === 0));
+  assert.ok(!inside.nodes.some((node) => node.id === outside.id));
+  assert.deepEqual(ancestry(idx.getAny(method.id), idx).slice(-3).map((item) => item.id), [reader.id, owner.id, method.id]);
 });
 
 test('browser details return one revision-pinned declaration or dependency contract', () => {

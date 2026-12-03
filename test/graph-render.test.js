@@ -42,6 +42,69 @@ function assertFitContains(bounds, transform, viewport, tolerance = 0.001) {
   );
 }
 
+function renderMarkup(model, interactive = true) {
+  let markup = '';
+  const stage = { style: {} };
+  const hint = { setAttribute() {}, removeAttribute() {} };
+  const viewport = {
+    clientWidth: 640,
+    clientHeight: 400,
+    classList: { add() {}, remove() {} },
+    addEventListener() {},
+    getBoundingClientRect: () => ({ width: 640, height: 400, left: 0, top: 0 }),
+  };
+  const host = {
+    get innerHTML() { return markup; },
+    set innerHTML(value) { markup = value; },
+    querySelector(selector) {
+      if (selector === '.graph-viewport') return viewport;
+      if (selector === '.graph-readable-hint') return hint;
+      return stage;
+    },
+    querySelectorAll() { return []; },
+  };
+  mountArchitectureGraph(host, model, { interactive, navigable: false });
+  return markup;
+}
+
+test('uses the primary node action to open real children and keeps details independently reachable', () => {
+  const model = graph(
+    [
+      {
+        id: 'directory:src',
+        kind: 'directory',
+        title: 'src',
+        childCount: 3,
+        childLabel: '3 items',
+        childBreakdown: '2 folders · 1 file',
+      },
+      { id: 'symbol:leaf', kind: 'symbol', title: 'load', childCount: 0, childLabel: '' },
+    ],
+    []
+  );
+  const markup = renderMarkup(model);
+  assert.match(
+    markup,
+    /class="node-select"[^>]*data-action="drill-graph" data-id="directory:src" data-kind="directory"/
+  );
+  assert.match(markup, /class="node-child-count" title="2 folders · 1 file">3 items<\/small>/);
+  assert.match(markup, /aria-label="Open src\. 2 folders · 1 file\. Fixture component"/);
+  assert.match(markup, /title="Open src · 2 folders · 1 file"/);
+  assert.match(
+    markup,
+    /class="node-details"[^>]*data-action="inspect-graph" data-id="directory:src" data-kind="directory">Details<\/button>/
+  );
+  assert.match(
+    markup,
+    /class="node-select"[^>]*data-action="inspect-graph" data-id="symbol:leaf" data-kind="symbol"/
+  );
+  assert.doesNotMatch(markup, /node-details[^>]*data-id="symbol:leaf"/);
+
+  const preview = renderMarkup(model, false);
+  assert.doesNotMatch(preview, /data-action="(?:drill|inspect)-graph"/);
+  assert.match(preview, /class="node-select"[^>]*disabled/);
+});
+
 test("wraps wide layers and fits an entire 46-node chain in a compact viewport", () => {
   const independent = graph(
     Array.from({ length: 34 }, (_, index) => ({

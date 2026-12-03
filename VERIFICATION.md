@@ -1,5 +1,13 @@
 # Cthru verification
 
+## Opening map nodes and returning to a view
+
+Tested on Windows with Node 24.18.1, on the modified checkout based on `48fd879`. In Chrome, clicking **Details** on a feature kept the surrounding map in place. Clicking the feature opened its children. After panning and zooming at both levels, the map’s **Back** restored the original selection and camera transform. Browser Forward restored the child view and its own transform.
+
+An isolated TypeScript checkout exercised the full path from `reader.ts` to the `Reader` class and its `load` method. Enter opened the file, Space opened the class, and selecting the method displayed its input in the inspector. A separate top-level function remained on the file map. In Chrome’s 390-pixel touch emulation, tapping the file opened it and tapping **Details** on the class opened the inspector at the same map level.
+
+`npm test` passed 211 tests with one Windows symlink test skipped. `npm run typecheck` and `npm run build` passed.
+
 ## Browser user guide and README quick start
 
 Tested on Windows with Node 24.18.1, using the guide changes on top of `d0dbe01`. With a temporary analysis workspace, `node ./src/cli.js viewer .` opened Cthru’s own checkout and returned a working viewer address. The scan found the README walkthrough’s `extractReferences` function in `src/scanner.js`.
