@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 
 import { scanRepository } from '../src/analysis/scanner.js';
+import { runPotetoCli } from '../src/poteto-cli.js';
 import {
   buildAdoptionPlan,
   checkPotetoSync,
@@ -16,6 +17,31 @@ import { loadPotetoProject } from '../src/server/poteto-project.js';
 import { parseRule } from '../src/server/rules.js';
 
 const exec = promisify(execFile);
+
+test('init inventories every category with resumable counts pinned to the checkout', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-inventory-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'tests'));
+  const filenames = Array.from({ length: 125 }, (_, n) => 'tests/test-' + String(n).padStart(3, '0') + '.js');
+  await Promise.all(filenames.map(file => writeFile(path.join(root, file), 'export {};')));
+  const scripts = Object.fromEntries(Array.from({ length: 101 }, (_, n) => ['lint-' + n, 'echo example']));
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'sample', scripts }));
+  const args = ['init', '--repo', root];
+  const first = await runPotetoCli(args);
+  const page = first.inventory.pages.tests;
+  assert.deepEqual(page, { offset: 0, limit: 100, total: 125, returned: 100, remaining: 25, nextOffset: 100 });
+  assert.equal(first.inventory.truncated, true);
+  assert.equal(first.inventory.inventoryTruncated, false);
+  assert.equal(first.inventory.pages.lintScripts.total, 101);
+  const continuation = [...args, '--offset', String(page.nextOffset), '--snapshot', first.snapshotRevision];
+  const last = await runPotetoCli(continuation);
+  assert.equal(last.inventory.pages.tests.nextOffset, null);
+  assert.equal(last.inventory.pages.tests.returned, 25);
+  assert.deepEqual([...first.inventory.tests, ...last.inventory.tests], filenames);
+  assert.deepEqual(last.inventory.lintScripts.map(script => script.name), ['lint-100']);
+  await writeFile(path.join(root, filenames[0]), 'export const changed = true;');
+  await assert.rejects(runPotetoCli(continuation), { code: 'SNAPSHOT_STALE' });
+});
 const ruleRaw = `id: web-storage
 title: Web storage stays behind the service
 requirement: Web code must access storage through its service interface.

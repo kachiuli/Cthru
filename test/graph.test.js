@@ -5,6 +5,7 @@ import { ancestry, buildIndex, memberIds } from '../src/web/items.js';
 import {
   graphChildSummary,
   graphConnectionsForSelection,
+  graphNodeAction,
   graphSelectionId,
   layoutDirectedGraph,
   projectGraph,
@@ -122,6 +123,80 @@ test('describes only the children that the next physical or semantic view reveal
     graphChildSummary(idx.get('symbol', 'symbol:web:load'), compactSnapshot, nestedAnalysis, idx),
     { count: 0, label: '', breakdown: '' }
   );
+});
+
+test('semantic projection follows group parentage regardless of record order', () => {
+  const ordered = {
+    groups: [
+      {
+        id: 'group:child',
+        title: 'Child',
+        parentId: 'group:parent',
+        fileIds: ['file:api'],
+        stale: false,
+      },
+      {
+        id: 'group:parent',
+        title: 'Parent',
+        parentId: 'repository',
+        fileIds: ['file:api', 'file:db'],
+        stale: false,
+      },
+    ],
+    roles: [],
+    relationships: [],
+  };
+  const idx = buildIndex(snapshot, ordered);
+  const module = projectGraph({
+    snapshot,
+    analysis: ordered,
+    idx,
+    focus: idx.get('component', 'component:server'),
+    mode: 'semantic',
+  });
+  assert.ok(module.nodes.some((node) => node.id === 'group:parent' && !node.partial));
+  assert.ok(!module.nodes.some((node) => node.id === 'group:child'));
+
+  const parent = projectGraph({
+    snapshot,
+    analysis: ordered,
+    idx,
+    focus: idx.get('group', 'group:parent'),
+    mode: 'semantic',
+  });
+  assert.ok(parent.nodes.some((node) => node.id === 'group:child'));
+});
+
+test('omitted projection-only dependencies retain an inspectable item and navigation metadata', () => {
+  const externalSnapshot = {
+    ...snapshot,
+    edges: [
+      ...snapshot.edges,
+      {
+        id: 'edge:web-crypto',
+        sourceId: 'file:web',
+        targetId: null,
+        kind: 'import',
+        resolution: 'external',
+        typeOnly: false,
+        specifier: 'node:crypto',
+      },
+    ],
+  };
+  const idx = buildIndex(externalSnapshot, analysis);
+  const graph = projectGraph({
+    snapshot: externalSnapshot,
+    analysis,
+    idx,
+    focus: idx.root,
+    includeExternal: true,
+    maxNodes: 2,
+  });
+  const omitted = graph.omittedNodes.find((node) => node.id === 'external:node:crypto');
+  assert.equal(omitted.childCount, 0);
+  assert.equal(omitted.item.kind, 'external');
+  assert.equal(graph.items.get(omitted.id), omitted.item);
+  assert.equal(graphNodeAction(omitted), 'inspect-graph');
 });
 
 test('maps component selections to physical nodes without showing unrelated connections', () => {
@@ -345,6 +420,76 @@ test('keeps same-file function endpoints distinct when a function is the graph f
     )
   );
   assert.equal(graph.hiddenInternal, 0);
+});
+
+test('projects hidden method relationships to visible classes without losing method identity', () => {
+  const methodSnapshot = {
+    name: 'methods',
+    packages: [],
+    components: [{ id: 'component:src', name: 'src', path: 'src', fileIds: ['file:classes'] }],
+    files: [
+      {
+        id: 'file:classes',
+        path: 'src/classes.ts',
+        componentId: 'component:src',
+        supported: true,
+        language: 'typescript',
+        symbols: [
+          { id: 'symbol:C', name: 'C', kind: 'class', startLine: 1, endLine: 5 },
+          { id: 'symbol:C.m', name: 'm', kind: 'method', parentId: 'symbol:C', startLine: 2, endLine: 4 },
+          { id: 'symbol:D', name: 'D', kind: 'class', startLine: 7, endLine: 11 },
+          { id: 'symbol:D.n', name: 'n', kind: 'method', parentId: 'symbol:D', startLine: 8, endLine: 10 },
+        ],
+        exports: [],
+      },
+    ],
+    edges: [],
+  };
+  const methodAnalysis = {
+    groups: [],
+    roles: [],
+    relationships: [
+      {
+        id: 'relationship:C.m-D.n',
+        sourceId: 'symbol:C.m',
+        targetId: 'symbol:D.n',
+        type: 'call',
+        operation: 'n()',
+        basis: 'documented',
+        stale: false,
+      },
+    ],
+  };
+  const idx = buildIndex(methodSnapshot, methodAnalysis);
+  const file = projectGraph({
+    snapshot: methodSnapshot,
+    analysis: methodAnalysis,
+    idx,
+    focus: idx.get('file', 'file:classes'),
+  });
+  assert.ok(
+    file.edges.some(
+      (edge) =>
+        edge.source === 'symbol:C' &&
+        edge.target === 'symbol:D' &&
+        edge.members.includes('relationship:C.m-D.n'),
+    ),
+  );
+
+  const method = projectGraph({
+    snapshot: methodSnapshot,
+    analysis: methodAnalysis,
+    idx,
+    focus: idx.get('symbol', 'symbol:C.m'),
+  });
+  assert.ok(
+    method.edges.some(
+      (edge) =>
+        edge.source === 'symbol:C.m' &&
+        edge.target === 'symbol:D.n' &&
+        edge.members.includes('relationship:C.m-D.n'),
+    ),
+  );
 });
 
 test('keeps whole focused-container contracts on a boundary anchor at the display limit', () => {

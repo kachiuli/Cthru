@@ -259,30 +259,23 @@ function renderDependencyContext(view, dependencies = []) {
   return `<div class="table-scroll"><table><thead><tr><th>Connection</th><th>Target</th><th>Resolution</th></tr></thead><tbody>${dependencies.map((dependency) => `<tr><td>${locate(`${dependency.kind ?? "dependency"} · ${dependency.specifier ?? ""}`, dependency.edgeId, "edge")}</td><td>${dependency.targetFileId ? locate(dependency.targetPath ?? dependency.targetFileId, dependency.targetFileId, "file") : esc(dependency.targetPath ?? dependency.specifier ?? "Unknown")}</td><td>${badge(`${moduleLoadLabel(dependency)} · ${words(dependency.resolution)}`, dependency.resolution === "unresolved" || dependency.moduleLoad === "uncertain" ? "amber" : "slate")}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
+function renderConflict(conflict) {
+  const potential = conflict.status === "potential";
+  const rules = (conflict.ruleIds ?? [conflict.ruleId]).filter(Boolean);
+  return `<div class="notice">${badge(potential ? "Potential conflict" : "Policy conflict", potential ? "amber" : "red")}<p>${esc(conflict.message)}</p>${rules.map(id => `<button type="button" class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(" ")}</div>`;
+}
+
 function renderRelationships(view, ruleId) {
   const relationships = view.relationships ?? {};
   const overlaps = (relationships.overlaps ?? []).filter((item) =>
     item.ruleIds?.includes(ruleId),
   );
-  const conflicts = (relationships.conflicts ?? []).filter(
+  const conflicts = [...(relationships.conflicts ?? []), ...(relationships.potentialConflicts ?? [])].filter(
     (item) => item.ruleId === ruleId || item.ruleIds?.includes(ruleId),
   );
   if (!overlaps.length && !conflicts.length)
     return '<p class="quiet">No overlapping or contradictory requirements detected.</p>';
-  return `<div class="rule-relationships">${conflicts
-    .map(
-      (conflict) =>
-        `<div class="notice">${badge("Conflict", "red")}<p>${esc(conflict.message)}</p>${(
-          conflict.ruleIds ?? [conflict.ruleId]
-        )
-          .filter(Boolean)
-          .map(
-            (id) =>
-              `<button class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`,
-          )
-          .join(" ")}</div>`,
-    )
-    .join("")}${overlaps
+  return `<div class="rule-relationships">${conflicts.map(renderConflict).join("")}${overlaps
     .map((overlap) => {
       const others = overlap.ruleIds.filter((id) => id !== ruleId);
       return `<div>${badge("Overlapping scope", "amber")} <span>${esc(overlap.fileIds.length)} shared ${overlap.fileIds.length === 1 ? "file" : "files"} with </span>${others.map((id) => `<button class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(", ")}</div>`;
@@ -397,9 +390,10 @@ export function renderProjectMaintenance(view, maintenance = { status: "idle" })
   if (!result) return profileCard;
   const counts = result.counts ?? {};
   const conflicts = result.conflicts ?? { items: [], total: 0 };
-  const conflictItems = maintenanceItems(conflicts);
+  const potentialConflicts = result.potentialConflicts ?? { items: [], total: 0 };
+  const conflictItems = [...maintenanceItems(conflicts), ...maintenanceItems(potentialConflicts)];
   const pages = [result.existing, result.introduced, result.resolved, result.uncertain,
-    result.unresolved, result.incompleteSubjects, result.conflicts];
+    result.unresolved, result.incompleteSubjects, conflicts, potentialConflicts];
   const nextOffsets = pages.map((page) => page.nextOffset).filter(Number.isSafeInteger);
   const nextOffset = nextOffsets.length ? Math.min(...nextOffsets) : null;
   const offset = pages.find((page) => Number.isSafeInteger(page.offset))?.offset ?? maintenance.offset ?? 0;
@@ -409,7 +403,8 @@ export function renderProjectMaintenance(view, maintenance = { status: "idle" })
     : "";
   return `${profileCard}<section class="panel maintenance-panel"><header class="panel-head"><div><span class="eyebrow">Project-wide maintenance</span><h2>Current gate and reviewed debt</h2><p class="quiet">These classifications use the same project snapshot and baseline as the headless check.</p></div>${badge(statusText(result.status), statusTone(result.status))}</header>
     <div class="rule-overview maintenance-overview"><div><span>Accepted findings</span><strong>${Number(counts.existing ?? maintenanceTotal(result.existing) ?? 0)}</strong></div><div class="${Number(counts.introduced ?? 0) ? "danger" : ""}"><span>New findings</span><strong>${Number(counts.introduced ?? maintenanceTotal(result.introduced) ?? 0)}</strong></div><div><span>Resolved debt</span><strong>${Number(counts.resolved ?? maintenanceTotal(result.resolved) ?? 0)}</strong></div><div class="${Number(counts.uncertain ?? 0) ? "warning" : ""}"><span>Uncertain debt</span><strong>${Number(counts.uncertain ?? maintenanceTotal(result.uncertain) ?? 0)}</strong></div><div class="${Number(counts.unresolved ?? 0) ? "warning" : ""}"><span>Unresolved evidence</span><strong>${Number(counts.unresolved ?? maintenanceTotal(result.unresolved) ?? 0)}</strong></div><div class="${maintenanceTotal(conflicts) ? "danger" : ""}"><span>Rule conflicts</span><strong>${maintenanceTotal(conflicts)}</strong></div></div>
-    ${conflictItems.length ? `<div class="maintenance-conflicts">${conflictItems.map((conflict) => `<div class="notice">${badge("Policy conflict", "red")}<p>${esc(conflict.message)}</p><p>${(conflict.ruleIds ?? []).map((id) => `<button type="button" class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(" ")}</p></div>`).join("")}</div>` : ""}
+    ${maintenanceTotal(potentialConflicts) ? `<p>${maintenanceTotal(potentialConflicts)} potential ${maintenanceTotal(potentialConflicts) === 1 ? "conflict" : "conflicts"} involving future files.</p>` : ""}
+    ${conflictItems.length ? `<div class="maintenance-conflicts">${conflictItems.map(renderConflict).join("")}</div>` : ""}
     <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
 }
 

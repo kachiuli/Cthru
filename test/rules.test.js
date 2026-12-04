@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderProjectMaintenance, renderRulePreview, renderRules, ruleCoverage } from '../src/web/rule-view.js';
 import { renderDeliveryResult } from '../src/web/poteto-delivery.js';
+import { instructionsForPath } from '../src/server/poteto-project.js';
+import { potetoCheck } from '../src/server/poteto-check.js';
 
 import {
   RuleValidationError,
@@ -366,6 +368,36 @@ test('does not report allow/forbid conflicts when only source or target scopes o
 
   const relationships = analyzeRuleRelationships(snapshot, [forbidden, differentTarget, differentSource]);
   assert.equal(relationships.conflicts.length, 0);
+  assert.equal(relationships.potentialConflicts.length, 0);
+});
+
+test('prospective target conflicts warn agents and reviewers before they affect the gate', () => {
+  const subject = { ...snapshot, files: [snapshot.files[0]], edges: [] };
+  const deny = parseRule(ruleText.replace('src/analysis/**', 'src/**'));
+  const allow = { ...deny, id: 'allow-internal', check: { kind: 'allow-import', targets: ['src/internal/**'] } };
+  const rules = [allow, deny];
+  const context = { snapshot: subject, rules, project: { projectId: 'demo', ci: 'all' } };
+  const check = potetoCheck(context);
+  assert.equal(check.exitCode, 0);
+  assert.equal(check.conflicts.total, 0);
+  assert.equal(check.potentialConflicts.total, 1);
+  const warning = check.potentialConflicts.items[0];
+  assert.deepEqual(warning.targetSelectors, ['src/internal/**', 'src/**']);
+  assert.deepEqual(warning.targetFileIds, []);
+  assert.match(warning.exampleTargetPath, /^src\/internal\//);
+  const instructions = instructionsForPath(subject, rules, 'src/server/future.js', 'implement');
+  assert.equal(instructions.conflicts[0].status, 'potential');
+  assert.deepEqual(instructions.skippedTask[0].potentiallyConflictingRuleIds, [deny.id]);
+  assert.deepEqual(instructions.skippedTask[0].conflictingRuleIds, []);
+  assert.deepEqual(instructions.conflicts[0].sourceFileIds, []);
+  const view = { snapshot: subject, rules: [{ rule: deny, evaluation: evaluateRule(subject, deny) }],
+    relationships: analyzeRuleRelationships(subject, rules) };
+  assert.match(renderRules(view, deny.id), /Potential conflict/);
+  subject.files.push({ id: 'internal', path: 'src/internal/adapter.ts', supported: true });
+  const updated = potetoCheck(context);
+  assert.equal(updated.conflicts.total, 1);
+  assert.equal(updated.potentialConflicts.total, 0);
+  assert.equal(updated.exitCode, 2);
 });
 
 test('resolves stable package, component, and file IDs without changing path selectors', () => {

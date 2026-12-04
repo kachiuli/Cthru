@@ -14,6 +14,9 @@ export interface PotetoFinding {
 export interface PotetoConflict {
   ruleIds: string[];
   message: string;
+  status?: "potential";
+  exampleTargetPath?: string;
+  targetSelectors?: string[];
   sourceFileIds?: string[];
   targetFileIds?: string[];
   externalTargets?: string[];
@@ -40,6 +43,7 @@ export interface PotetoMaintenanceResult {
   unresolved: PotetoPage<PotetoFinding>;
   incompleteSubjects: PotetoPage<PotetoFinding>;
   conflicts: PotetoPage<PotetoConflict>;
+  potentialConflicts: PotetoPage<PotetoConflict>;
   sync?: {
     ok: boolean;
     files: Array<string | { path: string }>;
@@ -82,6 +86,7 @@ export function maintenancePresentation(value: unknown): PotetoMaintenanceResult
     unresolved: page<PotetoFinding>(value.unresolved, "unresolved findings"),
     incompleteSubjects: page<PotetoFinding>(value.incompleteSubjects, "incomplete subjects"),
     conflicts: page<PotetoConflict>(value.conflicts, "rule conflicts"),
+    potentialConflicts: page<PotetoConflict>(value.potentialConflicts ?? { items: [], total: 0 }, "potential conflicts"),
   } as unknown as PotetoMaintenanceResult;
   return result;
 }

@@ -417,3 +417,91 @@ test('review surfaces a new resolved target even when its importer is unchanged'
   assert.equal(review.status, 'failed');
   assert.equal(review.exitCode, 4);
 });
+
+test('review exposes accepted-debt baseline changes without failing an intentional approval', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-baseline-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.poteto'), { recursive: true });
+  await mkdir(path.join(root, 'src', 'internal'), { recursive: true });
+  await writeFile(path.join(root, 'src', 'app.js'), "import './internal/target.js';\n");
+  await writeFile(path.join(root, 'src', 'other.js'), "import './internal/target.js';\n");
+  await writeFile(path.join(root, 'src', 'unrelated.js'), "import './internal/target.js';\n");
+  await writeFile(path.join(root, 'src', 'internal', 'target.js'), 'export const target = 1;\n');
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), JSON.stringify({
+    schemaVersion: 1,
+    profileId: 'demo',
+    findings: [],
+  }));
+  await run('git', ['init'], { cwd: root });
+  await run('git', ['config', 'user.email', 'cthru@example.invalid'], { cwd: root });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: root });
+  await run('git', ['add', '.'], { cwd: root });
+  await run('git', ['commit', '-m', 'unaccepted findings'], { cwd: root });
+  const { stdout: head } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+
+  let snapshot = await scanRepository(root);
+  const capturedBaseline = capturePotetoBaseline({ snapshot, rules: [boundary], project: { projectId: 'demo' } });
+  const baseline = {
+    ...capturedBaseline,
+    findings: capturedBaseline.findings.filter((item) => item.sourcePath !== 'src/unrelated.js'),
+  };
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), JSON.stringify(baseline, null, 2) + '\n');
+  snapshot = await scanRepository(root);
+
+  const context = { root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'new' }, baseline };
+  const first = await potetoReview(context, { since: head.trim(), limit: 1 });
+  assert.equal(first.status, 'baseline-changed');
+  assert.equal(first.exitCode, 0);
+  assert.equal(first.gateFailed, false);
+  assert.equal(first.configurationChanges.total, 0);
+  assert.equal(first.baselineChanges.status, 'changed');
+  assert.deepEqual(first.baselineChanges.counts, { added: 2, removed: 0, modified: 0, retained: 0 });
+  assert.equal(first.baselineChanges.added.total, 2);
+  assert.equal(first.baselineChanges.added.returned, 1);
+  assert.equal(first.baselineChanges.added.nextOffset, 1);
+  assert.equal(first.baselineChanges.added.items[0].changeKind, 'accepted-debt-added');
+  assert.equal(first.counts.baselineAdded, 2);
+  assert.equal(first.existing.total, 2);
+  assert.equal(first.confirmed.total, 2);
+  assert.equal(first.confirmed.items.some((item) => item.sourcePath === 'src/unrelated.js'), false);
+
+  const second = await potetoReview(context, { since: head.trim(), limit: 1, offset: 1 });
+  assert.equal(second.baselineChanges.added.returned, 1);
+  assert.equal(second.baselineChanges.added.nextOffset, null);
+  assert.notEqual(second.baselineChanges.added.items[0].id, first.baselineChanges.added.items[0].id);
+
+  await run('git', ['add', '.poteto/baseline.json'], { cwd: root });
+  await run('git', ['commit', '-m', 'accept reviewed debt'], { cwd: root });
+  const { stdout: acceptedHead } = await run('git', ['rev-parse', 'HEAD'], { cwd: root });
+  const emptyBaseline = { schemaVersion: 1, profileId: 'demo', findings: [] };
+  await writeFile(path.join(root, '.poteto', 'baseline.json'), JSON.stringify(emptyBaseline, null, 2) + '\n');
+  snapshot = await scanRepository(root);
+  const activeRemoval = await potetoReview(
+    { root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'new' }, baseline: emptyBaseline },
+    { since: acceptedHead.trim(), limit: 1 },
+  );
+  assert.equal(activeRemoval.status, 'failed');
+  assert.equal(activeRemoval.exitCode, 4);
+  assert.equal(activeRemoval.gateFailed, true);
+  assert.deepEqual(activeRemoval.baselineChanges.counts, { added: 0, removed: 2, modified: 0, retained: 0 });
+  assert.equal(activeRemoval.baselineChanges.removed.total, 2);
+  assert.equal(activeRemoval.baselineChanges.removed.returned, 1);
+  assert.equal(activeRemoval.baselineChanges.removed.nextOffset, 1);
+  assert.equal(activeRemoval.baselineChanges.removed.items[0].changeKind, 'accepted-debt-removed');
+  assert.equal(activeRemoval.introduced.total, 2);
+  assert.equal(activeRemoval.introduced.items.some((item) => item.sourcePath === 'src/unrelated.js'), false);
+
+  await writeFile(path.join(root, 'src', 'app.js'), 'export const app = 1;\n');
+  await writeFile(path.join(root, 'src', 'other.js'), 'export const other = 1;\n');
+  snapshot = await scanRepository(root);
+  const resolvedRemoval = await potetoReview(
+    { root, snapshot, rules: [boundary], project: { projectId: 'demo', ci: 'new' }, baseline: emptyBaseline },
+    { since: acceptedHead.trim(), limit: 1 },
+  );
+  assert.equal(resolvedRemoval.status, 'baseline-changed');
+  assert.equal(resolvedRemoval.exitCode, 0);
+  assert.equal(resolvedRemoval.gateFailed, false);
+  assert.equal(resolvedRemoval.baselineChanges.removed.total, 2);
+  assert.equal(resolvedRemoval.introduced.total, 0);
+  assert.equal(resolvedRemoval.confirmed.total, 0);
+});

@@ -433,6 +433,7 @@ export function analyzeRuleRelationships(snapshot, rules) {
   }));
   const overlaps = [];
   const conflicts = [];
+  const potentialConflicts = [];
 
   for (let left = 0; left < resolved.length; left += 1) {
     for (let right = left + 1; right < resolved.length; right += 1) {
@@ -443,10 +444,13 @@ export function analyzeRuleRelationships(snapshot, rules) {
         overlaps.push({ ruleIds: [a.rule.id, b.rule.id], fileIds });
       }
       const conflict = fileIds.length && importConflict(index, a.rule, b.rule);
-      if (conflict) conflicts.push({ ...conflict, sourceFileIds: fileIds });
+      if (conflict) {
+        const collection = conflict.status === 'potential' ? potentialConflicts : conflicts;
+        collection.push({ ...conflict, sourceFileIds: fileIds });
+      }
     }
   }
-  return { overlaps, conflicts };
+  return { overlaps, conflicts, potentialConflicts };
 }
 
 function importConflict(index, left, right) {
@@ -456,9 +460,32 @@ function importConflict(index, left, right) {
   const rightTargets = resolveTargetFileIds(index, right.check);
   const targetFileIds = [...leftTargets].filter(id => rightTargets.has(id));
   const externalTargets = overlappingExternalTargets(index.snapshot, left.check, right.check);
-  if (!targetFileIds.length && !externalTargets.length) return null;
+  if (!targetFileIds.length && !externalTargets.length) {
+    const example = prospectiveTargetOverlap(index, left.check, right.check);
+    if (!example) return null;
+    return { ruleIds: [left.id, right.id], status: 'potential', targetFileIds, externalTargets, ...example,
+      message: `Rules "${left.id}" and "${right.id}" would both forbid and allow a future target such as "${example.exampleTargetPath}".` };
+  }
   return { ruleIds: [left.id, right.id], targetFileIds, externalTargets,
     message: `Rules "${left.id}" and "${right.id}" both forbid and allow the same direct import boundary.` };
+}
+
+// Prove a possible overlap by matching a concrete example against both selectors.
+// More complex patterns without a witness stay unclassified.
+function prospectiveTargetOverlap(index, left, right) {
+  for (const selector of [...left.targets, ...right.targets]) {
+    if (/^(package|component|external):/.test(selector) || index.filesById.has(selector)) continue;
+    const pattern = normalizePath(selector.replace(/^file:/, ''));
+    if (!pattern || /[!{}()[\]]/.test(pattern)) continue;
+    const candidate = pattern.split('/').map(part => part === '**' || part === '*' ? 'example.ts' : part.replaceAll('*', 'example').replaceAll('?', 'x')).join('/');
+    if (candidate.split('/').some(part => !part || part === '..' || part === '.')) continue;
+    const matches = target => !target.startsWith('external:') && selectorMatchesProspective(target, { path: candidate }, index);
+    const leftSelector = left.targets.find(matches);
+    const rightSelector = right.targets.find(matches);
+    if (leftSelector && rightSelector)
+      return { targetSelectors: [leftSelector, rightSelector], exampleTargetPath: candidate };
+  }
+  return null;
 }
 
 // The caller resolves subject membership, including for files that do not exist yet.

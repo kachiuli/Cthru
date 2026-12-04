@@ -8,8 +8,10 @@ import './user-guide.css';
 import { selectionFragment } from '../viewer-link.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import {
+  captureMapViewState,
   mapHistoryEntry,
   restorableMapState,
+  restoredMapSettings,
   withMapHistory,
 } from './map-history.js';
 import {
@@ -44,6 +46,7 @@ import {
 import {
   fileIdsFor,
   graphConnectionsForSelection,
+  graphNodeAction,
   graphSelectionId,
   mountArchitectureGraph,
   projectGraph,
@@ -106,22 +109,22 @@ function newMapHistorySession() {
 
 function captureMapState() {
   if (!view?.snapshot || page !== mapPage || !focus || !selected) return null;
-  return {
+  return captureMapViewState({
     repositoryId: view.repositoryId,
     snapshotRevision: view.snapshot.revision,
-    focus: { kind: focus.kind, id: focus.id },
-    selection: { kind: selected.kind, id: selected.id },
+    focus,
+    selection: selected,
     graphMode,
     includeExternal,
     neighborhoodId,
     graphNodeLimit,
-    graphTransform: graphTransform ? { ...graphTransform } : null,
+    graphTransform,
     activeRule,
     workbenchPane,
     connectionLimit,
     totalsExpanded,
     scrollY: window.scrollY,
-  };
+  });
 }
 
 function currentMapHistoryEntry() {
@@ -196,19 +199,23 @@ async function restoreMapHistory(map, generation) {
   pendingMapFragment = '';
   page = mapPage;
   focus = targetFocus;
-  graphMode = map.graphMode === 'semantic' ? 'semantic' : 'structural';
-  includeExternal = Boolean(map.includeExternal);
-  neighborhoodId = map.neighborhoodId ?? '';
-  graphNodeLimit = Math.max(defaultGraphNodes, Math.min(200, Number(map.graphNodeLimit) || defaultGraphNodes));
-  graphTransform = map.graphTransform ? { ...map.graphTransform } : null;
-  activeRule = view.rules.some((entry) => entry.rule.id === map.activeRule) ? map.activeRule : '';
-  workbenchPane = ['map', 'details', 'connections'].includes(map.workbenchPane) ? map.workbenchPane : 'map';
-  connectionLimit = Math.max(8, Number(map.connectionLimit) || 8);
-  totalsExpanded = Boolean(map.totalsExpanded);
+  const settings = restoredMapSettings(map, {
+    defaultGraphNodes,
+    ruleIds: view.rules.map((entry) => entry.rule.id),
+  });
+  graphMode = settings.graphMode;
+  includeExternal = settings.includeExternal;
+  neighborhoodId = settings.neighborhoodId;
+  graphNodeLimit = settings.graphNodeLimit;
+  graphTransform = settings.graphTransform;
+  activeRule = settings.activeRule;
+  workbenchPane = settings.workbenchPane;
+  connectionLimit = settings.connectionLimit;
+  totalsExpanded = settings.totalsExpanded;
   currentGraph = projectCurrentGraph();
   selected = restoredSelection ?? currentGraph.items.get(map.selection.id) ?? focus;
   revealOnDraw = false;
-  const restoredScroll = Math.max(0, Number(map.scrollY) || 0);
+  const restoredScroll = settings.scrollY;
   render();
   requestAnimationFrame(() => {
     if (generation !== actionGeneration) return;
@@ -728,7 +735,7 @@ function showOmittedNodes() {
   const pageSize = 50;
   let page = 0;
   const details = omitted.map((node) => {
-    const item = idx.get(node.kind, node.id) ?? idx.getAny(node.id);
+    const item = node.item ?? idx.get(node.kind, node.id) ?? idx.getAny(node.id);
     return {
       node,
       item,
@@ -748,7 +755,7 @@ function showOmittedNodes() {
         .map(({ node, item, location }) => {
           const content = `${icon(item?.icon || 'circle-dot', 15)}<span><strong>${esc(node.title)}</strong><small>${esc(location)} · ${esc(node.kind)} · ${node.fileIds.length} files${node.scopeFileIds.length ? ` · ${node.scopeFileIds.length} in rule scope` : ''}</small></span>`;
           return item
-            ? `<button class="record" ${action('drill-graph', item.id, item.kind)}>${content}</button>`
+            ? `<button class="record" ${action(graphNodeAction(node), item.id, item.kind)}>${content}</button>`
             : `<div class="record">${content}</div>`;
         })
         .join('') || '<p>No omitted areas match this filter.</p>';
@@ -970,6 +977,7 @@ async function act(el) {
     case 'select-graph':
     case 'inspect-graph':
       if (item) {
+        if (dialog.open) dialog.close();
         pendingMapFragment = '';
         if (a === 'select' && prefersSemanticMode(item, idx)) graphMode = 'semantic';
         selected = item;

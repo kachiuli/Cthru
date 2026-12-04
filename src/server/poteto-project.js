@@ -228,8 +228,10 @@ function resolveInstructions(ruleEntries, selectedPath, task, resolve, resolveCo
   }
   result.conflicts = resolveConflicts(applicable, fileId);
   for (const item of [...result.matches, ...result.skippedTask]) {
-    item.conflictingRuleIds = result.conflicts.flatMap(conflict => conflict.ruleIds.includes(item.ruleId)
-      ? conflict.ruleIds.filter(id => id !== item.ruleId) : []);
+    const relevant = result.conflicts.filter(conflict => conflict.ruleIds.includes(item.ruleId));
+    const otherIds = conflict => conflict.ruleIds.filter(id => id !== item.ruleId);
+    item.conflictingRuleIds = relevant.filter(conflict => conflict.status !== 'potential').flatMap(otherIds);
+    item.potentiallyConflictingRuleIds = relevant.filter(conflict => conflict.status === 'potential').flatMap(otherIds);
   }
   return result;
 }

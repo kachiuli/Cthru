@@ -22,6 +22,8 @@ node ./src/cli.js viewer "C:\path\to\repository"
 
 The command prints JSON containing `viewerUrl`. Open that address in a browser on the same machine. The first scan may take a little longer for a large repository.
 
+After upgrading Cthru, restart an older viewer process and choose **Rescan source** from the menu beside **Refresh** to rebuild the dependency map.
+
 In the browser, choose **User guide** in the header whenever you need a walkthrough. It explains how to navigate the map, read evidence, use the four Poteto lenses, and keep the map current.
 
 For a remote coding environment, use an authorized port forward or run Cthru and the repository checkout on your own machine. A loopback URL printed on a remote machine is available only on that machine.
@@ -116,6 +118,8 @@ Use `instructions` before coding, `review` after a meaningful batch of edits, `c
 
 The `init` result includes an inventory and a prompt for investigating one feature. Promote an existing local rule with repeatable `--promote <rule-id>`. Review recipients and exclusions before applying the patch.
 
+For each inventory list, `inventory.pages` shows how many entries matched and how many remain. For example, if `inventory.pages.tests.nextOffset` is 100, run `cthru poteto init --repo . --offset 100 --snapshot <snapshotRevision>` to get the next page for the same checkout.
+
 Rule categories select the relevant Poteto lenses. Optional `instructions` provide task guidance for `implement`, `review`, and `test`. A `check` defines mechanical evaluation. The project profile's `authority` paths identify accepted guidance documents.
 
 Repeat `--path` for up to 32 paths, including files that do not exist yet. Add shared scan settings to `.poteto/project.yaml` when fresh clones need the same scope and budget.
@@ -131,6 +135,10 @@ Command options override project settings for that run. Otherwise an adopted pro
 The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
 
 `review --since <commit>` reports source finding changes, including changes from untracked source files. A governed file outside the parsing scope remains unevaluated. A stale checkout requires a retry.
+
+The review also shows which findings a baseline edit accepts or removes under `baselineChanges`. Under `ci: new`, approving a finding is reported as a baseline change. Removing approval for an active violation makes it fail the gate again.
+
+When two import rules would disagree about a future file, Cthru can flag a **potential conflict** and show an example path matching both selectors. It stays advisory until a target in the scanned project establishes the conflict.
 
 To pin Cthru for teammates or CI, create a versioned package with `npm pack --pack-destination <existing-directory>`, install that tarball as a development dependency, and commit the consumer lockfile. Use `npm exec --offline -- cthru poteto help` from the consumer.
 
@@ -174,10 +182,12 @@ Default limits are 10,000 files, 2 MiB per analyzed or viewable file, and 30 MiB
 
 Workspace manifests and each importing file's TypeScript project supply package boundaries, inherited aliases, and public exports. When a public export names an unbuilt output, Cthru preserves that declaration and can associate source using configured `rootDir` and `outDir`.
 
+Cthru follows local TypeScript project references to find the configuration that owns a source file. Missing or ambiguous ownership can leave dependency resolution incomplete. An unmatched alias replacement still permits package resolution, including a package's own `#imports`. Executable references use implementation files, while erased type references can point at declarations.
+
 Cthru follows `rootDirs`, ordered `moduleSuffixes`, and supported package `imports`. Conditional exports use the importing file's project, module format, and active conditions. Unavailable targets, computed imports, blocked exports, and missing configuration remain visible as unresolved or uncertain.
 
 </details>
 
 The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent without a separate model key.
 
-Run `npm test`, `npm run typecheck`, and `npm run build` to verify a Cthru checkout. [Real-repository verification](VERIFICATION.md)
+Run `npm test`, `npm run typecheck`, and `npm run build` to verify a Cthru checkout. To exercise Back, Forward, and hidden-node inspection in Chrome, run `npm run test:browser-navigation`. Set `CHROME_PATH` if the browser is installed outside its usual location. [Real-repository verification](VERIFICATION.md)

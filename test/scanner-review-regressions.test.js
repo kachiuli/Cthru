@@ -1,0 +1,376 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import ts from "typescript";
+
+import { scanRepository } from "../src/analysis/scanner.js";
+import { potetoCheck } from "../src/server/poteto-check.js";
+import { parseRule } from "../src/server/rules.js";
+
+async function write(root, relative, contents) {
+  const filename = path.join(root, ...relative.split("/"));
+  await mkdir(path.dirname(filename), { recursive: true });
+  await writeFile(filename, contents);
+}
+
+function parsedOptions(root, configName) {
+  const configPath = path.join(root, configName);
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  assert.equal(loaded.error, undefined);
+  return ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath).options;
+}
+
+function typescriptTarget(root, importer, specifier, options) {
+  const resolved = ts.resolveModuleName(
+    specifier,
+    path.join(root, ...importer.split("/")),
+    options,
+    ts.sys,
+  ).resolvedModule?.resolvedFileName;
+  return resolved ? path.relative(root, resolved).replaceAll("\\", "/") : null;
+}
+
+test("runtime relative imports select implementations while erased imports may select declarations", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-runtime-relative-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "runtime-relative", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext", allowJs: true },
+  }));
+  await write(root, "src/app.ts", [
+    "import { value } from './impl.js';",
+    "import type { Shape } from './types.js';",
+    "export const result: Shape = { value: value() };",
+  ].join("\n"));
+  await write(root, "src/impl.js", "export const value = () => 1;\n");
+  await write(root, "src/impl.d.ts", "export declare const value: () => number;\n");
+  await write(root, "src/types.d.ts", "export interface Shape { value: number }\n");
+
+  const snapshot = await scanRepository(root);
+  const runtime = snapshot.edges.find((edge) => edge.specifier === "./impl.js" && edge.moduleLoad === "runtime");
+  const erased = snapshot.edges.find((edge) => edge.specifier === "./types.js" && edge.moduleLoad === "erased");
+  assert.equal(runtime.to, "src/impl.js");
+  assert.equal(erased.to, "src/types.d.ts");
+
+  const rule = parseRule(`
+id: runtime-boundary
+title: Keep the implementation behind its public API
+requirement: The application must not load the implementation directly.
+categories: [Static analysis]
+scope: { include: [src/app.ts], exclude: [] }
+rationale: Preserve the runtime boundary.
+check: { kind: forbid-import, targets: [src/impl.js] }
+`);
+  const check = potetoCheck({ snapshot, rules: [rule], project: { projectId: "fixture", ci: "all" } });
+  assert.equal(check.status, "failed");
+  assert.equal(check.exitCode, 4);
+  assert.equal(check.confirmed.total, 1);
+});
+
+test("a referenced TypeScript project owns its included files and supplies aliases", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-project-reference-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "project-reference", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    files: [],
+    references: [{ path: "./tsconfig.app.json" }],
+  }));
+  await write(root, "tsconfig.app.json", JSON.stringify({
+    compilerOptions: {
+      composite: true,
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      baseUrl: ".",
+      paths: { "@data": ["src/data.ts"] },
+    },
+    include: ["src"],
+  }));
+  await write(root, "src/app.ts", "import { value } from '@data'; export const result = value;\n");
+  await write(root, "src/data.ts", "export const value = 1;\n");
+  await write(root, "src/data-next.ts", "export const value = 2;\n");
+
+  assert.equal(
+    typescriptTarget(root, "src/app.ts", "@data", parsedOptions(root, "tsconfig.app.json")),
+    "src/data.ts",
+  );
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find((candidate) => candidate.specifier === "@data");
+  assert.equal(edge.to, "src/data.ts");
+  assert.equal(edge.configContext.path, "tsconfig.app.json");
+  assert.equal(edge.configContext.complete, true);
+  assert.equal(snapshot.dependencyResolutionComplete, true);
+
+  await write(root, "tsconfig.app.json", JSON.stringify({
+    compilerOptions: {
+      composite: true,
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      baseUrl: ".",
+      paths: { "@data": ["src/data-next.ts"] },
+    },
+    include: ["src"],
+  }));
+  const refreshed = await scanRepository(root);
+  assert.notEqual(refreshed.revision, snapshot.revision);
+  assert.equal(refreshed.edges.find((candidate) => candidate.specifier === "@data").to, "src/data-next.ts");
+});
+
+test("a missing referenced TypeScript project leaves dependency coverage incomplete", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-missing-reference-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "missing-reference", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    files: [],
+    references: [{ path: "./tsconfig.missing.json" }],
+  }));
+  await write(root, "src/app.ts", "import { value } from '@data'; export const result = value;\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find((candidate) => candidate.specifier === "@data");
+  assert.equal(edge.resolutionKind, "missing-config");
+  assert.equal(snapshot.dependencyResolutionComplete, false);
+  assert.ok(snapshot.warnings.some((warning) => warning.code === "config-reference-skipped"));
+});
+
+test("project ownership follows explicit and inherited membership without choosing a conflicting sibling", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multi-project-reference-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "multi-project-reference", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    files: [],
+    references: [
+      { path: "./packages/a" },
+      { path: "./packages/b" },
+      { path: "./packages/c" },
+    ],
+  }));
+  await write(root, "packages/a/tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      composite: true,
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      baseUrl: ".",
+      paths: { "@data": ["data.ts"] },
+    },
+    files: ["../../shared/conflict.ts", "../../shared/only-a.ts"],
+  }));
+  await write(root, "packages/b/tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      composite: true,
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      baseUrl: ".",
+      paths: { "@data": ["data.ts"] },
+    },
+    files: ["../../shared/conflict.ts"],
+  }));
+  await write(root, "configs/base.json", JSON.stringify({
+    files: ["../shared/inherited-explicit.ts"],
+    include: ["../shared/inherited"],
+    exclude: ["../shared/inherited/excluded"],
+  }));
+  await write(root, "packages/c/tsconfig.json", JSON.stringify({
+    extends: "../../configs/base.json",
+    compilerOptions: {
+      composite: true,
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      baseUrl: ".",
+      paths: { "@inherited": ["data.ts"] },
+    },
+  }));
+  await write(root, "packages/a/data.ts", "export const value = 'a';\n");
+  await write(root, "packages/b/data.ts", "export const value = 'b';\n");
+  await write(root, "packages/c/data.ts", "export const value = 'c';\n");
+  await write(root, "shared/conflict.ts", "import { value } from '@data'; export { value };\n");
+  await write(root, "shared/only-a.ts", "import { value } from '@data'; export { value };\n");
+  await write(root, "shared/inherited/app.ts", "import { value } from '@inherited'; export { value };\n");
+  await write(root, "shared/inherited-explicit.ts", "import { value } from '@inherited'; export { value };\n");
+  await write(root, "shared/inherited/excluded/app.ts", "import { value } from '@inherited'; export { value };\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = (from) => snapshot.edges.find((candidate) => candidate.from === from);
+  assert.equal(edge("shared/only-a.ts").to, "packages/a/data.ts");
+  assert.equal(edge("shared/only-a.ts").configContext.path, "packages/a/tsconfig.json");
+  assert.equal(edge("shared/inherited/app.ts").to, "packages/c/data.ts");
+  assert.equal(edge("shared/inherited-explicit.ts").to, "packages/c/data.ts");
+
+  const conflict = edge("shared/conflict.ts");
+  assert.equal(conflict.targetId, null);
+  assert.equal(conflict.resolutionKind, "config-incomplete");
+  assert.equal(conflict.configContext.status, "ambiguous");
+  assert.deepEqual(conflict.configContext.candidatePaths, [
+    "packages/a/tsconfig.json",
+    "packages/b/tsconfig.json",
+  ]);
+  const excluded = edge("shared/inherited/excluded/app.ts");
+  assert.equal(excluded.targetId, null);
+  assert.equal(excluded.resolutionKind, "missing-config");
+  assert.equal(snapshot.dependencyResolutionComplete, false);
+});
+
+test("an explicit declaration-file specifier cannot certify a runtime dependency", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-explicit-declaration-runtime-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "declaration-runtime", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "ESNext", moduleResolution: "Bundler", allowImportingTsExtensions: true },
+  }));
+  await write(root, "src/app.ts", "import './contract.d.ts';\n");
+  await write(root, "src/contract.d.ts", "export declare const value: number;\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find((candidate) => candidate.specifier === "./contract.d.ts");
+  assert.equal(edge.moduleLoad, "runtime");
+  assert.equal(edge.targetId, null);
+  assert.equal(edge.resolutionKind, "relative-unresolved");
+  assert.equal(snapshot.dependencyResolutionComplete, false);
+});
+
+test("package imports remain available after the selected paths replacement misses", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-path-package-fallback-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({
+    name: "path-package-fallback",
+    type: "module",
+    imports: {
+      "#data": "./src/data.js",
+      "#only": "./src/only.js",
+    },
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      baseUrl: ".",
+      paths: { "*": ["overrides/*"] },
+    },
+  }));
+  await write(root, "src/app.ts", [
+    "import { value } from '#data';",
+    "import type { Shape } from '#data';",
+    "import '#only';",
+    "import type { Only } from '#only';",
+    "export const result: Shape = { value };",
+  ].join("\n"));
+  await write(root, "src/data.js", "export const value = 1;\n");
+  await write(root, "src/data.d.ts", [
+    "export declare const value: number;",
+    "export interface Shape { value: number }",
+  ].join("\n"));
+  await write(root, "src/only.d.ts", "export interface Only { id: string }\n");
+
+  assert.equal(
+    typescriptTarget(root, "src/app.ts", "#data", parsedOptions(root, "tsconfig.json")),
+    "src/data.d.ts",
+  );
+  const snapshot = await scanRepository(root);
+  const edges = snapshot.edges.filter((candidate) => candidate.specifier === "#data");
+  const runtime = edges.find((candidate) => candidate.moduleLoad === "runtime");
+  const erased = edges.find((candidate) => candidate.moduleLoad === "erased");
+  assert.equal(runtime.to, "src/data.js");
+  assert.equal(runtime.resolutionKind, "package-import");
+  assert.equal(erased.to, "src/data.d.ts");
+  assert.equal(erased.resolutionKind, "package-import");
+  const only = snapshot.edges.filter((candidate) => candidate.specifier === "#only");
+  assert.equal(only.find((candidate) => candidate.moduleLoad === "runtime").targetId, null);
+  assert.equal(only.find((candidate) => candidate.moduleLoad === "runtime").reason, "package-import-target-missing");
+  assert.equal(only.find((candidate) => candidate.moduleLoad === "erased").to, "src/only.d.ts");
+  assert.equal(snapshot.dependencyResolutionComplete, false);
+});
+
+test("workspace exports keep runtime and type targets separate when declarations are adjacent", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-workspace-export-runtime-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "workspace-export-runtime", private: true }));
+  await write(root, "pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n  - 'packages/*'\n");
+  await write(root, "packages/model/package.json", JSON.stringify({
+    name: "@fixture/model",
+    type: "module",
+    exports: {
+      ".": {
+        types: "./src/index.d.ts",
+        import: "./src/index.js",
+      },
+      "./only": {
+        types: "./src/only.d.ts",
+        import: "./src/only.js",
+      },
+    },
+  }));
+  await write(root, "packages/model/src/index.js", "export const value = 1;\n");
+  await write(root, "packages/model/src/index.d.ts", [
+    "export declare const value: number;",
+    "export interface Shape { value: number }",
+  ].join("\n"));
+  await write(root, "packages/model/src/only.d.ts", "export interface Only { id: string }\n");
+  await write(root, "packages/declaration-main/package.json", JSON.stringify({
+    name: "@fixture/declaration-main",
+    main: "./src/index.d.ts",
+  }));
+  await write(root, "packages/declaration-main/src/index.d.ts", "export declare const value: number;\n");
+  await write(root, "apps/web/package.json", JSON.stringify({
+    name: "@fixture/web",
+    type: "module",
+    dependencies: {
+      "@fixture/model": "workspace:*",
+      "@fixture/declaration-main": "workspace:*",
+    },
+  }));
+  await write(root, "apps/web/tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" },
+  }));
+  await write(root, "apps/web/main.ts", [
+    "import { value } from '@fixture/model';",
+    "import type { Shape } from '@fixture/model';",
+    "import '@fixture/model/only';",
+    "import type { Only } from '@fixture/model/only';",
+    "import '@fixture/declaration-main';",
+    "export const result: Shape = { value };",
+  ].join("\n"));
+
+  const snapshot = await scanRepository(root);
+  const edges = snapshot.edges.filter((candidate) => candidate.from === "apps/web/main.ts");
+  const index = edges.filter((candidate) => candidate.specifier === "@fixture/model");
+  assert.equal(index.find((candidate) => candidate.moduleLoad === "runtime").to, "packages/model/src/index.js");
+  assert.equal(index.find((candidate) => candidate.moduleLoad === "erased").to, "packages/model/src/index.d.ts");
+  const only = edges.filter((candidate) => candidate.specifier === "@fixture/model/only");
+  assert.equal(only.find((candidate) => candidate.moduleLoad === "runtime").targetId, null);
+  assert.equal(only.find((candidate) => candidate.moduleLoad === "runtime").reason, "export-target-not-in-inventory");
+  assert.equal(only.find((candidate) => candidate.moduleLoad === "erased").to, "packages/model/src/only.d.ts");
+  const declarationMain = edges.find((candidate) => candidate.specifier === "@fixture/declaration-main");
+  assert.equal(declarationMain.targetId, null);
+  assert.equal(declarationMain.reason, "workspace-target-missing");
+});
+
+test("output-to-source associations reject runtime declarations and retain type evidence", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-relative-output-runtime-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "relative-output-runtime", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      rootDir: "src",
+      outDir: "dist",
+    },
+  }));
+  await write(root, "src/app.ts", [
+    "import '../dist/runtime.js';",
+    "export type Model = import('../dist/model.d.ts').Model;",
+  ].join("\n"));
+  await write(root, "src/runtime.d.ts", "export declare const runtime: true;\n");
+  await write(root, "src/model.ts", "export interface Model { id: string }\n");
+
+  const snapshot = await scanRepository(root);
+  const runtime = snapshot.edges.find((candidate) => candidate.specifier === "../dist/runtime.js");
+  const type = snapshot.edges.find((candidate) => candidate.specifier === "../dist/model.d.ts");
+  assert.equal(runtime.moduleLoad, "runtime");
+  assert.equal(runtime.targetId, null);
+  assert.equal(runtime.resolutionKind, "relative-unresolved");
+  assert.equal(type.moduleLoad, "erased");
+  assert.equal(type.to, "src/model.ts");
+  assert.equal(type.resolutionKind, "source-output");
+});

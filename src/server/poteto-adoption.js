@@ -262,20 +262,22 @@ function projectTextWithoutBlock(current) {
 }
 
 // Summarize common sources of structure from the existing bounded scanner inventory.
-export async function inspectPotetoRepository(requestedRoot, snapshot) {
+export async function inspectPotetoRepository(requestedRoot, snapshot, { offset = 0, limit = 100 } = {}) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+    throw new PotetoAdoptionError('Inventory offset must be non-negative and limit must be between 1 and 200.');
   const root = await realpath(path.resolve(requestedRoot));
   const files = [...new Set((snapshot?.files ?? []).map(file => unixPath(file.path)))].sort();
-  const matches = predicate => files.filter(predicate).slice(0, 100);
-  const packages = matches(file => path.posix.basename(file) === 'package.json');
-  const tests = matches(file => /(^|\/)(test|tests|__tests__)(\/|$)|\.(test|spec)\.[cm]?[jt]sx?$/i.test(file));
-  const documentation = matches(file =>
+  const packages = files.filter(file => path.posix.basename(file) === 'package.json');
+  const tests = files.filter(file => /(^|\/)(test|tests|__tests__)(\/|$)|\.(test|spec)\.[cm]?[jt]sx?$/i.test(file));
+  const documentation = files.filter(file =>
     /(^|\/)(readme|contributing|architecture|agents|claude)(\.[^/]*)?$/i.test(file) ||
     (/^(docs|documentation)\//i.test(file) && /\.mdx?$/i.test(file))
   );
-  const lint = matches(file =>
+  const lint = files.filter(file =>
     /(^|\/)(eslint\.config\.|\.eslintrc|biome\.json|deno\.json|tsconfig\.json)/i.test(file)
   );
   const lintScripts = [];
+  let scriptCount = 0;
   for (const manifestPath of packages) {
     const manifest = await safeText(root, manifestPath);
     if (!manifest.text) continue;
@@ -283,23 +285,33 @@ export async function inspectPotetoRepository(requestedRoot, snapshot) {
       const value = JSON.parse(manifest.text);
       for (const [name, command] of Object.entries(value.scripts ?? {})) {
         if (/lint|check|verify/i.test(name) && typeof command === 'string') {
-          lintScripts.push({ package: value.name ?? path.posix.dirname(manifestPath), path: manifestPath, name, command });
+          if (scriptCount >= offset && lintScripts.length < limit)
+            lintScripts.push({ package: value.name ?? path.posix.dirname(manifestPath), path: manifestPath, name, command });
+          scriptCount++;
         }
       }
     } catch {
       // Keep the manifest in the report for the adopting agent to inspect.
     }
   }
+  const collections = { packages, tests, documentation, lint };
+  const items = Object.fromEntries(Object.entries(collections).map(([key, list]) => [key, list.slice(offset, offset + limit)]));
+  items.lintScripts = lintScripts;
+  const pages = Object.fromEntries(Object.entries(items).map(([key, list]) => {
+    const total = key === 'lintScripts' ? scriptCount : collections[key].length;
+    const returned = list.length;
+    const remaining = Math.max(0, total - offset - returned);
+    return [key, { total, offset, limit, returned, remaining, nextOffset: remaining ? offset + returned : null }];
+  }));
+  const inventoryTruncated = Boolean(snapshot?.coverage?.inventoryTruncated);
   return {
     root,
     totalFiles: files.length,
-    truncated: Boolean(snapshot?.coverage?.inventoryTruncated),
+    inventoryTruncated,
+    truncated: inventoryTruncated || Object.values(pages).some(page => page.returned < page.total),
     skippedByScanner: (snapshot?.coverage?.skippedByLimit ?? 0) + (snapshot?.coverage?.skippedByError ?? 0),
-    packages,
-    tests,
-    documentation,
-    lint,
-    lintScripts: lintScripts.slice(0, 100),
+    ...items,
+    pages,
     existingProfile: files.includes(PROFILE_PATH),
     existingAgentFiles: files.filter(file => ['AGENTS.md', 'CLAUDE.md'].includes(file)),
   };
@@ -362,7 +374,7 @@ function discoveryPrompt(profile, inventory) {
 // Build a read-only, reviewable adoption patch.
 export async function buildAdoptionPlan(context, options = {}) {
   const root = await realpath(path.resolve(context.root));
-  const inventory = await inspectPotetoRepository(root, context.snapshot);
+  const inventory = await inspectPotetoRepository(root, context.snapshot, options);
   const existingProfileFile = await safeText(root, PROFILE_PATH);
   let existingProfile = context.project ?? null;
   if (!existingProfile && existingProfileFile.text) {

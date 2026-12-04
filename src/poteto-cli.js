@@ -3,7 +3,7 @@ import { confirmPotetoRevision, preparePotetoContext, runPotetoOperation } from 
 import { MAX_INSTRUCTION_PATHS } from './server/poteto-project.js';
 
 const commands = {
-  init: 'init --repo . [--agent codex --agent claude] [--promote RULE-ID] [--format patch]',
+  init: 'init --repo . [--agent codex --agent claude] [--promote RULE-ID] [--format patch] [--limit N --offset N --snapshot REVISION]',
   instructions: 'instructions --repo . --path relative/path.ts [--path another/path.ts] --task implement|review|test',
   review: 'review --repo . --since <git-ref> [--limit N --offset N]',
   check: 'check --repo . [--limit N --offset N]',
@@ -12,7 +12,7 @@ const commands = {
 };
 const common = ['repo', 'budget-mib', 'scope'];
 const permitted = {
-  init: ['agent', 'promote', 'format'], instructions: ['path', 'task'],
+  init: ['agent', 'promote', 'format', 'offset', 'limit', 'snapshot'], instructions: ['path', 'task'],
   review: ['since', 'limit', 'offset'], check: ['limit', 'offset'], baseline: ['format'], sync: ['check', 'format'],
 };
 
@@ -36,7 +36,7 @@ export async function runPotetoCli(argv) {
     repo: { type: 'string' }, path: { type: 'string', multiple: true }, task: { type: 'string' },
     agent: { type: 'string', multiple: true }, promote: { type: 'string', multiple: true },
     format: { type: 'string' }, check: { type: 'boolean' }, since: { type: 'string' },
-    offset: { type: 'string' }, limit: { type: 'string' },
+    offset: { type: 'string' }, limit: { type: 'string' }, snapshot: { type: 'string' },
     'budget-mib': { type: 'string' }, scope: { type: 'string', multiple: true },
   } });
   for (const flag of Object.keys(values))
@@ -58,8 +58,10 @@ export async function runPotetoCli(argv) {
     limit: numberOption(values.limit, 1, 200, '--limit'), offset: numberOption(values.offset, 0, Number.MAX_SAFE_INTEGER, '--offset'),
   };
   const context = await preparePotetoContext(command, values.repo, settings);
+  if (values.snapshot !== undefined && values.snapshot !== context.snapshot.revision)
+    throw Object.assign(new Error('The inventory snapshot changed. Restart pagination with poteto init --repo <path>.'), { code: 'SNAPSHOT_STALE', status: 409, exitCode: 3 });
   const result = await runPotetoOperation(command, context, options);
-  if (['check', 'review', 'baseline'].includes(command)) await confirmPotetoRevision(context);
+  if (['init', 'check', 'review', 'baseline'].includes(command)) await confirmPotetoRevision(context);
   process.exitCode = result.exitCode ?? 0;
   if (values.format === 'patch') {
     if (result.warnings?.length) usage('Review the JSON plan before applying a partial patch. ' + result.warnings.join(' '));

@@ -31,7 +31,7 @@ export function renderUserGuide() {
         <section>
           <h3 id="guide-explore" tabindex="-1">Explore a function and its connections</h3>
           <p>In <strong>Structure</strong>, click or tap a folder, then a file with declarations. The count shows how many items you can explore. Open a class to see its methods, or select a function with no children to read its signature, inputs, and explanation. Choose <strong>Details</strong> to inspect a node at the current level. <strong>Back</strong> restores your previous selection and zoom.</p>
-          <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. <strong>Browse hidden nodes</strong> lists items outside the display limit.</p>
+          <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. Use <strong>Browse hidden nodes</strong> to open an omitted folder or inspect a dependency outside the repository.</p>
         </section>
 
         <section>
@@ -59,6 +59,7 @@ export function renderUserGuide() {
         <section>
           <h3 id="guide-rules" tabindex="-1">Preview and share rules</h3>
           <p>Open <strong>Rules</strong>, create or edit a requirement, then choose <strong>Preview scope</strong>. Check included and excluded subjects, scope changes, confirmed findings, and unresolved evidence before saving.</p>
+          <p>A <strong>Potential conflict</strong> shows a future file for which two rules would give opposite instructions. Check the example path and both rules before adding that file.</p>
           <p>Choose <strong>Save rule</strong> to keep a local rule in your Cthru workspace. For a project-owned rule, <strong>Prepare project patch</strong> gives your team an edit to review and apply. A rule can give your agent instructions for coding or review. Add a check when Cthru can verify the requirement, such as a ban on direct imports between two folders.</p>
         </section>
 

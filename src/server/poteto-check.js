@@ -16,6 +16,7 @@ const MAX_BASE_FILES = 20_000;
 const MAX_BASE_BYTES = 256 * 1024 * 1024;
 const filterConfigCache = new Map();
 const CONFIG_FILE = /(?:^|\/)(?:package\.json|(?:ts|js)config[^/]*\.json|pnpm-workspace\.yaml|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|deno\.jsonc?|\.poteto\/(?:project\.ya?ml|rules\/[^/]+\.ya?ml))$/i;
+const BASELINE_FILE = '.poteto/baseline.json';
 
 export class PotetoCheckError extends Error {
   constructor(message, code = 'POTETO_INVALID') {
@@ -66,6 +67,7 @@ function evaluatePoteto(context, options) {
     entries.map((entry) => entry.rule)
   );
   const conflicts = relationships.conflicts.map(conflictRecord).sort(compareConflict);
+  const potentialConflicts = relationships.potentialConflicts.map(conflictRecord).sort(compareConflict);
 
   const baseline = normalizeBaseline(context.baseline ?? null, profileId);
   const currentIds = new Set(confirmed.map((item) => item.id));
@@ -131,6 +133,7 @@ function evaluatePoteto(context, options) {
     uncertain,
     incompleteSubjects,
     conflicts,
+    potentialConflicts,
     staleEvidence: stale,
   };
   const status = policyConflict
@@ -243,12 +246,21 @@ export async function potetoReview(context, options = {}) {
   const changeSet = await gitChanges(context.root, requestedSince);
   const { changes, baseCommit } = changeSet;
   const changedPaths = new Set(changes.flatMap((item) => [item.path, item.previousPath]).filter(Boolean));
+  const baselineFileChanged = changes.some((item) => item.path === BASELINE_FILE || item.previousPath === BASELINE_FILE);
   const configurationChanges = changes.filter((item) => CONFIG_FILE.test(item.path) || (item.previousPath && CONFIG_FILE.test(item.previousPath)));
   const affected = affectedFiles(context.snapshot, changedPaths, configurationChanges, changes);
   const affectedIds = new Set(affected.map((item) => item.fileId));
   const evaluated = evaluatePoteto(context, options);
-  const filtered = filterCheck(evaluated, affectedIds, changedPaths, options);
-  const baseComparison = await compareBaseSnapshot(context, baseCommit, changes, configurationChanges, options);
+  const comparison = await compareBaseSnapshot(context, baseCommit, changes, configurationChanges, options);
+  const { baselineChanges: comparedBaselineChanges, ...baseComparison } = comparison;
+  const { changedFindingIds = [], ...baselineChanges } = comparedBaselineChanges;
+  const filtered = filterCheck(
+    evaluated,
+    affectedIds,
+    changedPaths,
+    options,
+    new Set(baselineFileChanged ? changedFindingIds : []),
+  );
   const stale = staleRecords(context.agentAnalysis).filter((record) =>
     configurationChanges.length || record.fileIds.some((fileId) => affectedIds.has(fileId))
   );
@@ -263,12 +275,16 @@ export async function potetoReview(context, options = {}) {
       ? [{ ruleId: rule.id, title: rule.title, selectionId: rule.id, selectionKind: 'rule' }]
       : [];
   });
-  const comparisonIncomplete = baseComparison.status !== 'compared';
+  const comparisonIncomplete = baseComparison.status !== 'compared' ||
+    (baselineFileChanged && baselineChanges.status === 'unavailable');
+  const acceptedDebtChanged = baselineFileChanged && baselineChanges.status === 'changed';
   const reviewStatus = ['failed', 'policy-conflict'].includes(filtered.status)
     ? filtered.status
     : comparisonIncomplete
       ? 'incomplete'
-      : filtered.status;
+      : acceptedDebtChanged && ['clear', 'findings', 'not-evaluated'].includes(filtered.status)
+        ? 'baseline-changed'
+        : filtered.status;
   const reviewExitCode = filtered.exitCode || (filtered.enforced && comparisonIncomplete ? 2 : 0);
   return {
     ...filtered,
@@ -280,9 +296,13 @@ export async function potetoReview(context, options = {}) {
     affected: page(affected, offset, limit),
     affectedRules: page(affectedRules, offset, limit),
     configurationChanges: page(configurationChanges.map((item) => ({ ...item, impact: 'Resolution context may affect importers in this area.' })), offset, limit),
+    baselineChanges,
     sourceFindingChanges: baseComparison,
     staleEvidence: page(stale, offset, limit),
-    counts: { ...filtered.counts, changed: changes.length, affected: affected.length, affectedRules: affectedRules.length, configurationChanges: configurationChanges.length, staleEvidence: stale.length },
+    counts: { ...filtered.counts, changed: changes.length, affected: affected.length, affectedRules: affectedRules.length,
+      configurationChanges: configurationChanges.length, baselineAdded: baselineChanges.counts?.added ?? 0,
+      baselineRemoved: baselineChanges.counts?.removed ?? 0, baselineModified: baselineChanges.counts?.modified ?? 0,
+      staleEvidence: stale.length },
   };
 }
 
@@ -291,9 +311,22 @@ async function compareBaseSnapshot(context, since, changes, configurationChanges
   try {
     extracted = await extractGitTree(context.root, since);
   } catch (error) {
-    return unavailableComparison(error.message);
+    return { ...unavailableComparison(error.message), baselineChanges: unavailableBaselineComparison(error.message) };
   }
   try {
+    let baselineChanges;
+    try {
+      const baseBaseline = await readPotetoBaseline(extracted.root);
+      const profile = context.potetoProject?.profile ?? context.project?.profile ?? context.project ?? {};
+      baselineChanges = compareReviewedBaselines(
+        baseBaseline,
+        context.baseline ?? null,
+        profile.projectId ?? profile.profileId ?? null,
+        options,
+      );
+    } catch (error) {
+      baselineChanges = unavailableBaselineComparison(error.message);
+    }
     const settings = context.snapshot.scanSettings ?? {};
     const scanOptions = {
       ...(Number.isSafeInteger(settings.budgetMiB) && { maxTotalAnalyzedBytes: settings.budgetMiB * 1048576 }),
@@ -357,9 +390,10 @@ async function compareBaseSnapshot(context, since, changes, configurationChanges
       retained: page(retained, offset, limit),
       removed: page(removed, offset, limit),
       uncertain: page(uncertain, offset, limit),
+      baselineChanges,
     };
   } catch (error) {
-    return unavailableComparison(error.message);
+    return { ...unavailableComparison(error.message), baselineChanges: unavailableBaselineComparison(error.message) };
   } finally {
     await rm(extracted.root, { recursive: true, force: true });
   }
@@ -367,6 +401,70 @@ async function compareBaseSnapshot(context, since, changes, configurationChanges
 
 function unavailableComparison(reason) {
   return { status: 'unavailable', reasons: [reason], counts: null, added: null, retained: null, removed: null, uncertain: null };
+}
+
+function compareReviewedBaselines(baseValue, currentValue, profileId, options) {
+  const basePresent = baseValue !== null && baseValue !== undefined;
+  const currentPresent = currentValue !== null && currentValue !== undefined;
+  const base = normalizeBaseline(baseValue, profileId);
+  const current = normalizeBaseline(currentValue, profileId);
+  const baseById = new Map(base.findings.map((item) => [item.id, item]));
+  const currentById = new Map(current.findings.map((item) => [item.id, item]));
+  const sameRecord = (left, right) =>
+    left.ruleId === right.ruleId && left.sourcePath === right.sourcePath &&
+    (left.ruleFingerprint ?? null) === (right.ruleFingerprint ?? null);
+  const record = (item, changeKind) => ({
+    ...item,
+    changeKind,
+    message: changeKind === 'accepted-debt-added'
+      ? 'This finding was added to the reviewed-debt baseline.'
+      : changeKind === 'accepted-debt-removed'
+        ? 'This finding was removed from the reviewed-debt baseline.'
+        : 'The reviewed-debt record changed without changing its stable finding ID.',
+  });
+  const added = current.findings
+    .filter((item) => !baseById.has(item.id))
+    .map((item) => record(item, 'accepted-debt-added'));
+  const removed = base.findings
+    .filter((item) => !currentById.has(item.id))
+    .map((item) => record(item, 'accepted-debt-removed'));
+  const modified = current.findings
+    .filter((item) => baseById.has(item.id) && !sameRecord(baseById.get(item.id), item))
+    .map((item) => ({
+      ...record(item, 'accepted-debt-modified'),
+      previous: baseById.get(item.id),
+    }));
+  const retained = current.findings.filter((item) => {
+    const previous = baseById.get(item.id);
+    return previous && sameRecord(previous, item);
+  });
+  const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
+  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
+  return {
+    status: added.length || removed.length || modified.length ? 'changed' : 'unchanged',
+    basePresent,
+    currentPresent,
+    impact: 'The working-tree baseline controls which confirmed findings count as accepted debt.',
+    counts: { added: added.length, removed: removed.length, modified: modified.length, retained: retained.length },
+    added: page(added, offset, limit),
+    removed: page(removed, offset, limit),
+    modified: page(modified, offset, limit),
+    retained: page(retained, offset, limit),
+    changedFindingIds: [...new Set([...added, ...removed, ...modified].map((item) => item.id))],
+  };
+}
+
+function unavailableBaselineComparison(reason) {
+  return {
+    status: 'unavailable',
+    reasons: [reason],
+    counts: null,
+    added: null,
+    removed: null,
+    modified: null,
+    retained: null,
+    changedFindingIds: [],
+  };
 }
 
 async function gitChanges(root, since) {
@@ -615,17 +713,18 @@ function addAffected(map, file, reason) {
   map.get(file.id).reasons.add(reason);
 }
 
-function filterCheck(check, affectedIds, affectedPaths, options) {
+function filterCheck(check, affectedIds, affectedPaths, options, acceptanceChangedIds = new Set()) {
   const limit = integer(options.limit, 50, 1, MAX_ITEMS, 'limit');
   const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
   const collections = {};
   for (const key of ['confirmed', 'unresolved', 'existing', 'introduced', 'resolved', 'uncertain', 'incompleteSubjects']) {
     collections[key] = check.collections[key].filter((item) =>
-      item.fileId ? affectedIds.has(item.fileId) : affectedPaths.has(item.sourcePath)
+      acceptanceChangedIds.has(item.id) || (item.fileId ? affectedIds.has(item.fileId) : affectedPaths.has(item.sourcePath))
     );
   }
   // A contradictory rule set is invalid project input even when this batch did not edit its subjects.
   collections.conflicts = check.collections.conflicts;
+  collections.potentialConflicts = check.collections.potentialConflicts;
   const gateFailed = check.enforced && (check.policy === 'all'
     ? collections.confirmed.length > 0
     : check.policy === 'new' && collections.introduced.length > 0);
@@ -699,13 +798,10 @@ function subjectEvaluationRecord(rule, evaluation, snapshot) {
 
 function conflictRecord(conflict) {
   const identity = [conflict.ruleIds, conflict.sourceFileIds, conflict.targetFileIds, conflict.externalTargets];
+  if (conflict.status === 'potential') identity.push(conflict.targetSelectors);
   return {
     id: `conflict:${createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24)}`,
-    ruleIds: conflict.ruleIds,
-    sourceFileIds: conflict.sourceFileIds,
-    targetFileIds: conflict.targetFileIds,
-    externalTargets: conflict.externalTargets,
-    message: conflict.message,
+    ...conflict,
     selectionId: conflict.ruleIds[0],
     selectionKind: 'rule',
   };

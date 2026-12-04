@@ -77,7 +77,13 @@ test('a compact map opens a class with its declared methods and leaves unrelated
   const { snapshot, agentAnalysis: analysis } = compactBrowserState(fixture);
   const idx = buildIndex(snapshot, analysis);
   const graph = (id) => projectGraph({ snapshot, analysis, idx, focus: idx.getAny(id) });
-  assert.equal(graph(reader.id).nodes.find((node) => node.id === owner.id).childLabel, '1 declaration');
+  const fileLevel = graph(reader.id);
+  assert.equal(fileLevel.nodes.find((node) => node.id === owner.id).childLabel, '1 declaration');
+  assert.deepEqual(
+    fileLevel.nodes.filter((node) => node.kind === 'symbol').map((node) => node.id),
+    [owner.id, outside.id],
+  );
+  assert.equal(fileLevel.nodes.find((node) => node.id === reader.id).childLabel, '2 declarations');
   const inside = graph(owner.id);
   assert.ok(inside.nodes.some((node) => node.id === method.id && node.childCount === 0));
   assert.ok(!inside.nodes.some((node) => node.id === outside.id));

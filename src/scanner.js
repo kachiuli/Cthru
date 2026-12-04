@@ -219,6 +219,7 @@ export async function scan(requestedRoot, options = {}) {
           reference.typeOnly,
           reference.kind,
           configuredConditions,
+          reference.moduleLoad,
         );
       const edgeKey = [
         filePath,
@@ -334,7 +335,12 @@ export async function scan(requestedRoot, options = {}) {
     && coverage.unresolvedInternal === 0
     && coverage.unresolvedConfig === 0
     && coverage.uncertainConditionalReferences === 0
-    && !warnings.some((warning) => ["config-error", "config-extends-skipped", "workspace-config-error"].includes(warning.code));
+    && !warnings.some((warning) => [
+      "config-error",
+      "config-extends-skipped",
+      "config-reference-skipped",
+      "workspace-config-error",
+    ].includes(warning.code));
 
   return {
     root,
@@ -728,7 +734,10 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
     .sort((left, right) => left.localeCompare(right));
   const cache = new Map();
   const configs = [];
-  for (const configPath of candidates) {
+  const queued = new Set(candidates);
+  const referenced = new Set();
+  for (let index = 0; index < candidates.length; index++) {
+    const configPath = candidates[index];
     const loaded = await loadCompilerConfig(
       root,
       configPath,
@@ -739,6 +748,23 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
       cache,
     );
     const relativePath = toRelative(root, configPath);
+    for (const reference of loaded?.references ?? []) {
+      const referencedPath = await referencedConfigPath(reference, inventoryPaths);
+      if (!referencedPath) {
+        warnings.push({
+          code: "config-reference-skipped",
+          path: relativePath,
+          message: `Referenced TypeScript project was missing or outside the bounded repository inventory: ${reference}`,
+        });
+        loaded.complete = false;
+        continue;
+      }
+      if (!queued.has(referencedPath)) {
+        queued.add(referencedPath);
+        candidates.push(referencedPath);
+      }
+      referenced.add(referencedPath);
+    }
     configs.push(loaded
       ? {
         ...loaded,
@@ -749,6 +775,7 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
         aliasPatterns: Object.keys(loaded.options.paths ?? {}),
         configPath: relativePath,
         directory: path.posix.dirname(relativePath),
+        fileSelection: loaded.fileSelection,
         status: loaded.complete ? "matched" : "invalid",
       }
       : {
@@ -758,12 +785,21 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
         pathsBasePath: path.dirname(configPath),
         configPath: relativePath,
         directory: path.posix.dirname(relativePath),
+        fileSelection: null,
         status: "invalid",
         complete: false,
         inheritedConfigPaths: [],
       });
   }
-  return { defaults, configs, contextCache: new Map() };
+  for (const config of configs) {
+    config.projectReferenced = referenced.has(path.resolve(root, ...config.configPath.split("/")));
+  }
+  return {
+    defaults,
+    configs,
+    hasProjectReferences: referenced.size > 0 || configs.some((config) => (config.references?.length ?? 0) > 0),
+    contextCache: new Map(),
+  };
 }
 
 function effectiveCompilerOptions(options) {
@@ -823,6 +859,7 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
   const nextVisited = new Set(visited).add(configPath);
   let inheritedOptions = {};
   let inheritedPathsBasePath = null;
+  let inheritedFileSelection = null;
   let complete = true;
   const inheritedConfigPaths = [];
   const inheritedConfigs = Array.isArray(parsed.config.extends)
@@ -864,6 +901,7 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
     if (parent) {
       inheritedOptions = { ...inheritedOptions, ...parent.options };
       inheritedPathsBasePath = parent.pathsBasePath ?? inheritedPathsBasePath;
+      inheritedFileSelection = parent.fileSelection ?? inheritedFileSelection;
       inheritedConfigPaths.push(toRelative(root, inheritedPath), ...parent.inheritedConfigPaths);
       complete &&= parent.complete;
     } else {
@@ -886,9 +924,27 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
   }
   const options = { ...inheritedOptions, ...converted.options };
   const declaresPaths = Object.hasOwn(parsed.config.compilerOptions ?? {}, "paths");
+  const references = Array.isArray(parsed.config.references)
+    ? parsed.config.references
+      .map((reference) => typeof reference?.path === "string"
+        ? path.resolve(path.dirname(configPath), reference.path)
+        : null)
+      .filter(Boolean)
+    : [];
+  const fileSelection = compilerFileSelection(
+    parsed.config,
+    path.dirname(configPath),
+    root,
+    inheritedFileSelection,
+  );
   const loaded = {
     options,
     complete,
+    references,
+    solutionOnly: fileSelection.files?.length === 0
+      && fileSelection.include === null
+      && references.length > 0,
+    fileSelection,
     inheritedConfigPaths: [...new Set(inheritedConfigPaths)],
     pathsBasePath: declaresPaths
       ? converted.options.baseUrl ?? path.dirname(configPath)
@@ -896,6 +952,45 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
   };
   cache.set(configPath, loaded);
   return loaded;
+}
+
+async function referencedConfigPath(unresolved, inventoryPaths) {
+  for (const candidate of [unresolved, `${unresolved}.json`, path.join(unresolved, "tsconfig.json")]) {
+    if (!inventoryPaths.has(candidate)) continue;
+    try {
+      const candidateStat = await lstat(candidate);
+      if (candidateStat.isFile() && !candidateStat.isSymbolicLink()) return candidate;
+    } catch (error) {
+      if (error.code !== "ENOENT") return null;
+    }
+  }
+  return null;
+}
+
+function compilerFileSelection(config, configDirectory, root, inherited = null) {
+  const ownFiles = Array.isArray(config.files)
+    ? config.files.filter((entry) => typeof entry === "string").map((entry) => toRelative(root, path.resolve(configDirectory, entry)))
+    : null;
+  const ownInclude = Array.isArray(config.include)
+    ? config.include.filter((entry) => typeof entry === "string").map((entry) => configPattern(root, configDirectory, entry))
+    : null;
+  const ownExclude = Array.isArray(config.exclude)
+    ? config.exclude.filter((entry) => typeof entry === "string").map((entry) => configPattern(root, configDirectory, entry))
+    : null;
+  return {
+    files: Object.hasOwn(config, "files") ? ownFiles ?? [] : inherited?.files ?? null,
+    include: Object.hasOwn(config, "include") ? ownInclude ?? [] : inherited?.include ?? null,
+    exclude: Object.hasOwn(config, "exclude") ? ownExclude ?? [] : inherited?.exclude ?? [],
+  };
+}
+
+function configPattern(root, configDirectory, pattern) {
+  const absolute = path.resolve(configDirectory, pattern);
+  const relative = toRelative(root, absolute);
+  const normalized = relative.replace(/\/$/, "");
+  return /[*?{}[\]]/.test(normalized) || path.posix.extname(normalized)
+    ? normalized
+    : `${normalized}/**/*`;
 }
 
 async function existingConfigPath(unresolved, inventoryPaths) {
@@ -914,18 +1009,40 @@ async function existingConfigPath(unresolved, inventoryPaths) {
 function compilerContextForFile(filePath, configIndex) {
   const cached = configIndex.contextCache.get(filePath);
   if (cached) return cached;
-  const candidates = configIndex.configs.filter((config) => (
+  const nearby = configIndex.configs.filter((config) => (
     config.directory === "." || filePath.startsWith(`${config.directory}/`)
   ));
-  candidates.sort((left, right) => {
+  let eligible;
+  if (!configIndex.hasProjectReferences) {
+    eligible = nearby.filter((config) => !config.solutionOnly);
+  } else {
+    const ownership = configIndex.configs
+      .map((config) => ({ config, strength: configOwnershipStrength(config, filePath) }))
+      .filter((candidate) => candidate.strength > 0);
+    const strongest = Math.max(0, ...ownership.map((candidate) => candidate.strength));
+    eligible = ownership
+      .filter((candidate) => candidate.strength === strongest)
+      .map((candidate) => candidate.config);
+    if (eligible.length) {
+      const nearestDepth = Math.max(...eligible.map((config) => configDirectoryDepthForFile(config, filePath)));
+      eligible = eligible.filter((config) => configDirectoryDepthForFile(config, filePath) === nearestDepth);
+    }
+  }
+  if (eligible.length > 1 && configIndex.hasProjectReferences) {
+    const context = ambiguousCompilerContext(eligible, configIndex.defaults);
+    configIndex.contextCache.set(filePath, context);
+    return context;
+  }
+  eligible.sort((left, right) => {
     const directoryDepth = (directory) => directory === "." ? 0 : directory.split("/").length;
     const depth = directoryDepth(right.directory) - directoryDepth(left.directory);
     if (depth !== 0) return depth;
+    if (left.projectReferenced !== right.projectReferenced) return left.projectReferenced ? -1 : 1;
     const leftType = path.posix.basename(left.configPath) === "tsconfig.json" ? 0 : 1;
     const rightType = path.posix.basename(right.configPath) === "tsconfig.json" ? 0 : 1;
     return leftType - rightType;
   });
-  const config = candidates[0] ?? null;
+  const config = eligible[0] ?? null;
   if (!config) {
     const context = {
       status: "missing",
@@ -953,12 +1070,52 @@ function compilerContextForFile(filePath, configIndex) {
   return context;
 }
 
+function configOwnershipStrength(config, filePath) {
+  const selection = config.fileSelection;
+  if (!selection) return 0;
+  if (selection.files?.includes(filePath)) return 3;
+  if (selection.include === null) {
+    if (selection.files !== null) return 0;
+    const underDirectory = config.directory === "." || filePath.startsWith(`${config.directory}/`);
+    return underDirectory && !matchesAnyConfigPattern(selection.exclude, filePath) ? 1 : 0;
+  }
+  const included = matchesAnyConfigPattern(selection.include, filePath);
+  return included && !matchesAnyConfigPattern(selection.exclude, filePath) ? 2 : 0;
+}
+
+function matchesAnyConfigPattern(patterns, filePath) {
+  return patterns.some((pattern) => picomatch(pattern, { dot: true })(filePath));
+}
+
+function configDirectoryDepthForFile(config, filePath) {
+  if (config.directory === ".") return 0;
+  return filePath.startsWith(`${config.directory}/`) ? config.directory.split("/").length : -1;
+}
+
+function ambiguousCompilerContext(configs, defaults) {
+  const candidatePaths = configs.map((config) => config.configPath).sort();
+  return {
+    status: "ambiguous",
+    complete: false,
+    path: null,
+    candidatePaths,
+    inheritedConfigPaths: [],
+    config: {
+      options: defaults,
+      moduleResolutionProvenance: "scanner-default",
+      aliasPatterns: [],
+      pathsBasePath: null,
+    },
+  };
+}
+
 function serializableConfigContext(context) {
   return {
     status: context.status,
     complete: context.complete,
     path: context.path,
     inheritedConfigPaths: context.inheritedConfigPaths,
+    ...(context.candidatePaths ? { candidatePaths: context.candidatePaths } : {}),
   };
 }
 
@@ -1663,6 +1820,7 @@ function resolveReference(
   typeOnly = false,
   referenceKind = "import",
   configuredConditions = [],
+  moduleLoad = "runtime",
 ) {
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
@@ -1691,6 +1849,7 @@ function resolveReference(
       fromFile,
       knownFiles,
       compilerContext.config.options.moduleSuffixes,
+      moduleLoad !== "erased",
     );
     if (target) {
       return {
@@ -1702,7 +1861,14 @@ function resolveReference(
       };
     }
     const typescriptTarget = Array.isArray(compilerContext.config.options.rootDirs)
-      ? resolveConfiguredModule(specifier, fromFile, root, compilerContext, knownFiles)
+      ? resolveConfiguredModule(
+        specifier,
+        fromFile,
+        root,
+        compilerContext,
+        knownFiles,
+        moduleLoad !== "erased",
+      )
       : null;
     if (typescriptTarget) {
       return {
@@ -1720,6 +1886,7 @@ function resolveReference(
       configIndex,
       knownFiles,
       packageDirectories,
+      moduleLoad !== "erased",
     );
     return outputAssociation
       ? { to: outputAssociation.sourcePath, status: "resolved", resolutionKind: "source-output", configContext, association: outputAssociation }
@@ -1732,6 +1899,7 @@ function resolveReference(
       base,
       knownFiles,
       compilerContext.config.options.moduleSuffixes,
+      moduleLoad !== "erased",
     );
     if (candidate) {
       return {
@@ -1743,10 +1911,6 @@ function resolveReference(
       };
     }
   }
-  if (aliases.matched) {
-    return { to: null, status: "unresolved", resolutionKind: "tsconfig-path-unresolved", configContext, reason: "configured-path-target-missing" };
-  }
-
   if (specifier.startsWith("#")) {
     const packageImportResolution = resolvePackageImport(
       specifier,
@@ -1758,8 +1922,12 @@ function resolveReference(
       typeOnly,
       referenceKind,
       configuredConditions,
+      moduleLoad !== "erased",
     );
-    if (packageImportResolution.reason === "package-import-not-defined" && !compilerContext.complete) {
+    if (packageImportResolution.reason !== "package-import-not-defined") {
+      return { ...packageImportResolution, configContext };
+    }
+    if (!aliases.matched && !compilerContext.complete) {
       return {
         to: null,
         status: "unresolved",
@@ -1768,7 +1936,7 @@ function resolveReference(
         reason: compilerContext.status === "missing" ? "no-importer-config" : "importer-config-incomplete",
       };
     }
-    return { ...packageImportResolution, configContext };
+    if (!aliases.matched) return { ...packageImportResolution, configContext };
   }
 
   const compilerOptions = compilerContext.config.options;
@@ -1784,7 +1952,12 @@ function resolveReference(
         referenceKind,
       )
         ? (knownFiles.has(base) ? { path: base, moduleSuffix: "" } : null)
-        : resolveKnownBaseDetails(base, knownFiles, compilerContext.config.options.moduleSuffixes);
+        : resolveKnownBaseDetails(
+          base,
+          knownFiles,
+          compilerContext.config.options.moduleSuffixes,
+          moduleLoad !== "erased",
+        );
       if (candidate) {
         return {
           to: candidate.path,
@@ -1805,6 +1978,7 @@ function resolveReference(
       root,
       compilerContext,
       knownFiles,
+      moduleLoad !== "erased",
     );
     if (typescriptTarget) {
       return {
@@ -1827,6 +2001,7 @@ function resolveReference(
     typeOnly,
     referenceKind,
     configuredConditions,
+    moduleLoad !== "erased",
   );
   if (workspaceResolution) return { ...workspaceResolution, configContext };
 
@@ -1868,6 +2043,9 @@ function resolveReference(
       dependencyDeclaration: { packageName, ...declaration },
     };
   }
+  if (aliases.matched) {
+    return { to: null, status: "unresolved", resolutionKind: "tsconfig-path-unresolved", configContext, reason: "configured-path-target-missing" };
+  }
   if (!compilerContext.complete) {
     return {
       to: null,
@@ -1899,6 +2077,7 @@ function resolvePackageImport(
   typeOnly,
   referenceKind,
   configuredConditions,
+  requireExecutable,
 ) {
   const importer = packageDetailsForFile(fromFile, packageDirectories);
   const importMatch = matchPackageImport(importer.details?.packageImports, specifier);
@@ -2031,6 +2210,7 @@ function resolvePackageImport(
     outputPath,
     knownFiles,
     compilerContext.config.options.moduleSuffixes,
+    requireExecutable,
   );
   if (!sourceResolution) {
     return {
@@ -2070,6 +2250,7 @@ function resolveWorkspacePackage(
   typeOnly,
   referenceKind,
   configuredConditions,
+  requireExecutable,
 ) {
   const packages = [...packageDirectories]
     .filter(([, details]) => typeof details.name === "string" && details.name.length > 0)
@@ -2224,6 +2405,7 @@ function resolveWorkspacePackage(
         outputPath,
         knownFiles,
         importerCompilerContext.config.options.moduleSuffixes,
+        requireExecutable,
       );
       if (direct) {
         return {
@@ -2256,6 +2438,7 @@ function resolveWorkspacePackage(
         knownFiles,
         activeConditions,
         importerCompilerContext,
+        requireExecutable,
       );
       if (sourceAssociation) {
         return {
@@ -2296,6 +2479,7 @@ function resolveWorkspacePackage(
         entry.field,
         knownFiles,
         importerCompilerContext.config.options.moduleSuffixes,
+        requireExecutable,
       );
       if (candidate) {
         return {
@@ -2325,6 +2509,7 @@ function resolveWorkspacePackage(
           configIndex,
           knownFiles,
           importerCompilerContext,
+          requireExecutable,
         );
         if (sourceAssociation) {
           return {
@@ -2380,10 +2565,13 @@ function legacyPackageEntries(
   return result;
 }
 
-function resolveLegacyPackageTarget(base, field, knownFiles, moduleSuffixes) {
-  if (field !== "types" && knownFiles.has(base)) return { path: base, moduleSuffix: "" };
-  const resolved = resolveKnownBaseDetails(base, knownFiles, moduleSuffixes);
-  if (field !== "types" && resolved && isDeclarationPath(resolved.path)) return null;
+function resolveLegacyPackageTarget(base, field, knownFiles, moduleSuffixes, requireExecutable) {
+  if (
+    field !== "types"
+    && knownFiles.has(base)
+    && !(requireExecutable && isDeclarationPath(base))
+  ) return { path: base, moduleSuffix: "" };
+  const resolved = resolveKnownBaseDetails(base, knownFiles, moduleSuffixes, requireExecutable);
   return resolved;
 }
 
@@ -2400,6 +2588,7 @@ function associateLegacyEntryWithSource(
   configIndex,
   knownFiles,
   importerCompilerContext,
+  requireExecutable,
 ) {
   const targetContext = compilerContextForFile(
     `${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`,
@@ -2416,6 +2605,7 @@ function associateLegacyEntryWithSource(
     toRelative(root, sourceAbsolute),
     knownFiles,
     importerCompilerContext.config.options.moduleSuffixes,
+    requireExecutable,
   );
   if (!sourceResolution) return null;
   return {
@@ -2857,6 +3047,7 @@ function associateOutputWithSource(
   knownFiles,
   activeConditions,
   importerCompilerContext,
+  requireExecutable,
 ) {
   const targetContext = compilerContextForFile(`${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`, configIndex);
   const rootDir = targetContext.config.options.rootDir;
@@ -2872,6 +3063,7 @@ function associateOutputWithSource(
     sourceBase,
     knownFiles,
     importerCompilerContext.config.options.moduleSuffixes,
+    requireExecutable,
   );
   if (!sourceResolution) return null;
   return {
@@ -2886,7 +3078,15 @@ function associateOutputWithSource(
   };
 }
 
-function associateRelativeOutputWithSource(root, fromFile, specifier, configIndex, knownFiles, packageDirectories) {
+function associateRelativeOutputWithSource(
+  root,
+  fromFile,
+  specifier,
+  configIndex,
+  knownFiles,
+  packageDirectories,
+  requireExecutable,
+) {
   const importerAbsolute = path.resolve(root, ...path.posix.dirname(fromFile).split("/"));
   const outputAbsolute = path.resolve(importerAbsolute, specifier);
   const importerCompilerContext = compilerContextForFile(fromFile, configIndex);
@@ -2906,6 +3106,7 @@ function associateRelativeOutputWithSource(root, fromFile, specifier, configInde
       toRelative(root, sourceAbsolute),
       knownFiles,
       importerCompilerContext.config.options.moduleSuffixes,
+      requireExecutable,
     );
     if (!sourceResolution) continue;
     const packagePath = nearestPackage(sourceResolution.path, packageDirectories);
@@ -2927,7 +3128,14 @@ function associateRelativeOutputWithSource(root, fromFile, specifier, configInde
   return null;
 }
 
-function resolveConfiguredModule(specifier, fromFile, root, compilerContext, knownFiles) {
+function resolveConfiguredModule(
+  specifier,
+  fromFile,
+  root,
+  compilerContext,
+  knownFiles,
+  requireExecutable = false,
+) {
   if (!compilerContext.complete) return null;
   const host = boundedResolutionHost(root, knownFiles);
   const containingFile = path.resolve(root, ...fromFile.split("/"));
@@ -2939,6 +3147,7 @@ function resolveConfiguredModule(specifier, fromFile, root, compilerContext, kno
   ).resolvedModule;
   if (!resolved || !isWithin(root, resolved.resolvedFileName)) return null;
   const relative = toRelative(root, resolved.resolvedFileName);
+  if (requireExecutable && isDeclarationPath(relative)) return null;
   return knownFiles.has(relative)
     ? { path: relative, extension: resolved.extension, externalLibraryImport: resolved.isExternalLibraryImport }
     : null;
@@ -2994,10 +3203,10 @@ function resolveKnownFile(specifier, fromFile, knownFiles) {
   return resolveKnownBase(base, knownFiles);
 }
 
-function resolveKnownFileDetails(specifier, fromFile, knownFiles, moduleSuffixes) {
+function resolveKnownFileDetails(specifier, fromFile, knownFiles, moduleSuffixes, requireExecutable = false) {
   if (!specifier.startsWith(".")) return null;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
-  return resolveKnownBaseDetails(base, knownFiles, moduleSuffixes);
+  return resolveKnownBaseDetails(base, knownFiles, moduleSuffixes, requireExecutable);
 }
 
 function moduleSuffixAssociation(resolution, compilerContext) {
@@ -3050,7 +3259,8 @@ function resolveKnownBase(base, knownFiles) {
   return resolveKnownBaseDetails(base, knownFiles)?.path ?? null;
 }
 
-function resolveKnownBaseDetails(base, knownFiles, configuredModuleSuffixes) {
+function resolveKnownBaseDetails(base, knownFiles, configuredModuleSuffixes, requireExecutable = false) {
+  if (requireExecutable && isDeclarationPath(base)) return null;
   const extension = path.posix.extname(base).toLowerCase();
   const candidates = [];
   if (base.endsWith(".d.ts")) {
@@ -3085,7 +3295,8 @@ function resolveKnownBaseDetails(base, knownFiles, configuredModuleSuffixes) {
   for (const candidate of candidates) {
     for (const moduleSuffix of moduleSuffixes) {
       const suffixed = applyModuleSuffix(candidate, moduleSuffix);
-      if (knownFiles.has(suffixed)) return { path: suffixed, moduleSuffix };
+      if (knownFiles.has(suffixed) && !(requireExecutable && isDeclarationPath(suffixed)))
+        return { path: suffixed, moduleSuffix };
     }
   }
   return null;

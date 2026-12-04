@@ -13,7 +13,7 @@ export function renderDeliveryResult(result, task) {
     <div><dt>Static analysis</dt><dd>${esc(result.checkDescription)}</dd></div>
     <div><dt>CI policy</dt><dd>${esc(result.ciDescription)}</dd></div>
     <div><dt>Authority sources</dt><dd>${result.authority.length ? result.authority.map(item => `<code>${esc(item)}</code>`).join('<br>') : 'None declared'}</dd></div></dl>
-    ${conflicts.length ? `<div class="notice delivery-conflicts"><strong>Conflicting requirements</strong>${conflicts.map(conflict => `<p>${esc(conflict.message)}</p>`).join('')}</div>` : ''}
+    ${conflicts.length ? `<div class="notice delivery-conflicts"><strong>${conflicts.every(conflict => conflict.status === 'potential') ? 'Potential conflicts for future files' : 'Conflicting requirements'}</strong>${conflicts.map(conflict => `<p>${esc(conflict.message)}</p>`).join('')}</div>` : ''}
     ${result.sync ? `<p class="quiet">${esc(result.sync)}</p>` : ''}`;
 }
 

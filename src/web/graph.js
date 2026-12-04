@@ -32,6 +32,20 @@ function projectionContext(snapshot, analysis) {
   };
 }
 
+function outermostGroups(groups, candidates) {
+  const candidateIds = new Set(candidates.map((group) => group.id));
+  return candidates.filter((group) => {
+    const visited = new Set([group.id]);
+    let parentId = group.parentId;
+    while (parentId && parentId !== 'repository' && !visited.has(parentId)) {
+      if (candidateIds.has(parentId)) return false;
+      visited.add(parentId);
+      parentId = groups.get(parentId)?.parentId;
+    }
+    return true;
+  });
+}
+
 function visibleLevel(snapshot, analysis, idx, focus, mode, context = projectionContext(snapshot, analysis)) {
   const { groups, knownFiles } = context;
   const groupNode = (group, extra = {}) => {
@@ -89,8 +103,9 @@ function visibleLevel(snapshot, analysis, idx, focus, mode, context = projection
     const ids = new Set(focus.record.fileIds);
     if (mode === 'semantic') {
       const relevant = [...groups.values()].filter((group) => group.fileIds.some((id) => ids.has(id)));
+      const visibleGroups = outermostGroups(groups, relevant);
       const claimed = new Set();
-      for (const group of relevant) {
+      for (const group of visibleGroups) {
         const members = group.fileIds.filter((id) => ids.has(id) && !claimed.has(id));
         if (!members.length) continue;
         members.forEach((id) => claimed.add(id));
@@ -114,7 +129,7 @@ function visibleLevel(snapshot, analysis, idx, focus, mode, context = projection
   if (focus.kind === 'file') {
     nodes.push(containerNode(focus, { module: true }));
     nodes.push(
-      ...focus.record.symbols.map((symbol) =>
+      ...focus.record.symbols.filter((symbol) => !symbol.parentId).map((symbol) =>
         containerNode(idx.get('symbol', symbol.id), { declaration: true })
       )
     );
@@ -151,7 +166,9 @@ export function graphChildSummary(
   if (item.kind === 'symbol' || item.kind === 'file') {
     const count = item.kind === 'symbol'
       ? idx.declarationChildren(item.id).length
-      : Number(item.record.symbolCount ?? item.record.symbols?.length) || 0;
+      : Array.isArray(item.record.symbols)
+        ? item.record.symbols.filter((symbol) => !symbol.parentId).length
+        : Number(item.record.symbolCount) || 0;
     const label = count ? `${count} ${count === 1 ? 'declaration' : 'declarations'}` : '';
     return {
       count,
@@ -338,7 +355,19 @@ function omittedNode(node, degree = 0) {
     scopeFileIds: [...(node.overlay?.scopeFileIds ?? [])],
     overlay: node.overlay ?? null,
     degree,
+    childCount: node.childCount ?? 0,
+    childLabel: node.childLabel ?? '',
+    item: node.item ?? null,
   };
+}
+
+export function graphNodeAction(node, interactive = true) {
+  return interactive &&
+    !node?.boundaryAnchor &&
+    !node?.opened &&
+    Number(node?.childCount) > 0
+    ? 'drill-graph'
+    : 'inspect-graph';
 }
 
 export function graphSelectionId(model, selection, idx) {
@@ -483,9 +512,18 @@ export function projectGraph({
   function visibleEndpoint(id) {
     if (boundaryAliases.has(id)) return boundaryAnchorId;
     if (levelIds.has(id)) return id;
-    if (focus.kind === 'symbol') return null;
     const item = idx.getAny(id);
     if (!item) return null;
+    if (item.kind === 'symbol') {
+      const visited = new Set([item.id]);
+      let parentId = item.record.parentId;
+      while (parentId && !visited.has(parentId)) {
+        if (levelIds.has(parentId)) return parentId;
+        visited.add(parentId);
+        parentId = idx.get('symbol', parentId)?.record.parentId;
+      }
+    }
+    if (focus.kind === 'symbol') return null;
     if (!item.record.fileIds) return fileToNode.get(endpointFile(id, idx));
     const owners = new Set(item.record.fileIds.map((fileId) => fileToNode.get(fileId)));
     return owners.size === 1 ? [...owners][0] : null;
@@ -529,6 +567,15 @@ export function projectGraph({
     .reduce((sum, record) => sum + (record.count ?? 1), 0);
   const overlay = makeOverlay(evaluation);
   for (const node of nodes.values()) applyOverlay(node, overlay);
+  for (const node of nodes.values()) {
+    const childSummary = node.boundaryAnchor
+      ? { count: 0, label: '', breakdown: '' }
+      : graphChildSummary(node.item, snapshot, analysis, idx, mode, navigationContext);
+    node.childCount = childSummary.count;
+    node.childLabel = childSummary.label;
+    node.childBreakdown = childSummary.breakdown;
+    node.opened = node.id === focus.id;
+  }
 
   let scopeFilteredNodes = [];
   let scopeFilteredEdges = [];
@@ -668,16 +715,13 @@ export function projectGraph({
         (edge) => edge.source === boundaryAnchorId || edge.target === boundaryAnchorId
       )
     : [];
-  for (const node of nodes.values()) {
-    const childSummary = node.boundaryAnchor
-      ? { count: 0, label: '', breakdown: '' }
-      : graphChildSummary(node.item, snapshot, analysis, idx, mode, navigationContext);
-    node.childCount = childSummary.count;
-    node.childLabel = childSummary.label;
-    node.childBreakdown = childSummary.breakdown;
-    node.opened = node.id === focus.id;
-  }
   const itemMap = new Map([...nodes.values()].map((node) => [node.id, node.item]));
+  for (const node of [
+    ...omittedNodes,
+    ...filteredNodes,
+    ...scopeFilteredNodes,
+  ])
+    if (node.item) itemMap.set(node.id, node.item);
   for (const edge of [...edges, ...omittedBoundaryEdges]) {
     const relationship =
       edge.origin === 'agent' && edge.members.length === 1 ? idx.get('relationship', edge.members[0]) : null;
@@ -1173,8 +1217,8 @@ export function mountArchitectureGraph(host, model, options = {}) {
     .map((node) => {
       const pos = layout.positions.get(node.id);
       const presentation = presentations.get(node.id);
-      const canOpen =
-        interactive && !node.boundaryAnchor && !node.opened && Number(node.childCount) > 0;
+      const primaryAction = graphNodeAction(node, interactive);
+      const canOpen = primaryAction === 'drill-graph';
       const coverage = node.overlay?.coverage
         ? `<span class="coverage">${esc(node.overlay.coverage)} governed</span>`
         : '';
@@ -1230,7 +1274,6 @@ export function mountArchitectureGraph(host, model, options = {}) {
       const primaryTitle = canOpen
         ? [`Open ${title}`, node.childBreakdown].filter(Boolean).join(' · ')
         : title;
-      const primaryAction = canOpen ? 'drill-graph' : 'inspect-graph';
       const details = canOpen
         ? `<button type="button" class="node-details" aria-label="Inspect details for ${esc(presentation.fullTitle)}" title="Inspect details" ${action('inspect-graph', node.id, node.kind)}>Details</button>`
         : '';

@@ -20,9 +20,13 @@ A map update is complete when the submitted records can be queried from the shar
 
 For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients and exclusions before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
 
+Read `inventory.pages.<category>` for totals and `nextOffset`. Continue with `cthru poteto init --repo <checkout> --limit <limit> --offset <nextOffset> --snapshot <snapshotRevision>`. Restart from page one if the revision changed. `inventoryTruncated` means the scanner itself reached its inventory limit.
+
 Before editing an adopted project, retrieve guidance for the paths you expect to touch in one scan. For example, run `cthru poteto instructions --repo . --task implement --path src/reader.ts --path tests/reader.test.ts`. Use up to 32 paths, including prospective files. A batch returns one entry per distinct path under `results`. A single path keeps the original response shape. Use `review` during review and `test` when designing verification.
 
 Inspect each path's scope reason, authority references, and `conflicts`. When two requirements contradict each other, report their IDs and disputed target to the project owner. Continue with unaffected rules. A governed path in `skippedTask` still has an applicable requirement but supplies no extra instruction for that task.
+
+A conflict with `status: potential` carries an example future target. Treat it as guidance while planning the file. In `poteto review`, inspect `baselineChanges` to distinguish changes in approved debt from changes in source findings.
 
 After a meaningful batch of edits, run `cthru poteto review --repo <checkout> --since <commit>` at the Git root. Read `sourceFindingChanges` for changes since that commit and the baseline counts for previously accepted debt. Use `--limit` and `--offset` to page results. Refresh stale interpretations against cited source. Inspect agent-file drift with `cthru poteto sync --check --repo <checkout>` and use `init` to prepare a repair patch. Submit recorded execution outcomes with `verification-import`.
 

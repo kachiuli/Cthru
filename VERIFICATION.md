@@ -1,5 +1,24 @@
 # Cthru verification
 
+## Dependency resolution, Poteto review and map navigation
+
+Tested on Windows with Node 24.18.1 in the modified checkout based on `f9355dec323724f4794d2502ebd25f555c362d7f`. The new scanner reports `workspace-scan-v10`.
+
+| Regression | Observed with the corrections |
+|---|---|
+| Runtime import beside a declaration | The runtime edge reaches `impl.js`. The boundary check reports one violation and exits 4 under `ci: all`. Erased imports can still use declarations. |
+| TypeScript project references and alias fallback | An app inherits its owning project's alias. Editing the config moves the edge to the new target. A missing or ambiguous owner leaves the affected lookup incomplete. A missing wildcard replacement still permits a valid package `#imports` target. |
+| Reviewed debt | Baseline-only edits identify accepted and removed finding IDs on every page. Accepting active debt under `ci: new` exits 0. Removing its approval exits 4 while the finding is active. Removing resolved debt exits 0. |
+| Adoption inventory | Two CLI pages returned all 125 test paths and 101 lint scripts. The previous revision was rejected after an edit. |
+| Future rule conflicts | Before the target existed, the fixture returned one advisory conflict and an example matching both selectors. Adding a matching file made the conflict applicable and changed the enforced exit code to 2. |
+| Map hierarchy | File views show their direct declarations, classes show their methods, and nested feature groups keep their declared parent in either submission order. A call between methods projects to the containing classes at file level. |
+
+In real Chrome, Back and Forward restored the selection and camera after a drill-down. An omitted external dependency opened in the inspector with its source reference. A separate Rules walkthrough showed the prospective target warning while the maintenance gate remained clear. Run `npm run test:browser-navigation` to repeat the navigation regression.
+
+`npm test` passed 226 tests and skipped one Windows symlink test. `npm run typecheck`, `npm run build`, and `npm run test:browser-navigation` passed.
+
+The final read-only Shello scan used the full checkout at `bf1f67d462702e6178d5928a4e19798ceb494672`, clean before and after. With scope `**` and a 96 MiB budget, the scanner took 25.554 seconds while Cthru's checks also ran. It inventoried 4,157 files, parsed 2,292 (61,783,338 bytes), classified 1,865 as unsupported, and excluded or skipped zero. Of 17,647 references, 13,044 resolved internally and 4,480 were external. The remaining 39 unresolved literals comprised 24 missing relative targets, two missing ESM extensions, two unexported subpaths and 11 with missing or incomplete importer configuration. Another 84 specifiers were computed. Eight references had uncertain runtime-load semantics. Shello's code, dependencies and CI were never executed.
+
 ## Opening map nodes and returning to a view
 
 Tested on Windows with Node 24.18.1, on the modified checkout based on `48fd879`. In Chrome, clicking **Details** on a feature kept the surrounding map in place. Clicking the feature opened its children. After panning and zooming at both levels, the map’s **Back** restored the original selection and camera transform. Browser Forward restored the child view and its own transform.
