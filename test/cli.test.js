@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { createApp } from '../src/server/http.js';
 import { createWorkspace } from '../src/server/workspace.js';
+import { SCANNER_VERSION } from '../src/scanner-version.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -28,6 +29,63 @@ test('the CLI rejects a running viewer with missing or obsolete scanner semantic
       return result.code === 'VIEWER_MISMATCH' && result.error.includes('Restart');
     });
   }
+});
+
+test('submit refuses contract records that an older viewer would silently discard', async (t) => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-cli-capabilities-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  let capabilities = { remove: true, evidenceLinks: true, namedTestCases: true };
+  let analysisRequests = 0;
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/health') {
+      res.end(JSON.stringify({
+        app: 'Cthru', apiVersion: 2, scannerVersion: SCANNER_VERSION, workspaceBase: tmp,
+      }));
+      return;
+    }
+    if (req.url === '/api/meta') {
+      res.end(JSON.stringify({
+        root: tmp,
+        repositoryId: 'repository:test',
+        repositoryName: 'test',
+        snapshotRevision: 'snapshot:test',
+        stateRevision: 'state:test',
+        analysisCapabilities: capabilities,
+      }));
+      return;
+    }
+    if (req.url === '/api/analysis') analysisRequests += 1;
+    res.statusCode = 500;
+    res.end(JSON.stringify({ error: 'The CLI should reject before submission.' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const env = { ...process.env, CTHRU_PORT: String(server.address().port) };
+  const updateFile = path.join(tmp, 'update.json');
+  const submit = async (relationship) => {
+    await writeFile(updateFile, JSON.stringify({
+      schemaVersion: 1,
+      repositoryId: 'repository:test',
+      snapshotRevision: 'snapshot:test',
+      stateRevision: 'state:test',
+      relationships: [relationship],
+    }));
+    await assert.rejects(
+      exec(process.execPath, [cli, 'submit', updateFile], { env }),
+      (error) => JSON.parse(error.stderr).code === 'VIEWER_MISMATCH'
+    );
+  };
+
+  await submit({
+    id: 'relationship:contract', sourceId: 'file:client', targetId: 'file:server', type: 'api',
+    contractSides: { source: { summary: 'Expectation', evidence: [] } },
+  });
+  capabilities = { ...capabilities, contractSides: true };
+  await submit({
+    id: 'relationship:expectation', sourceId: 'file:client', targetId: null, type: 'api',
+  });
+  assert.equal(analysisRequests, 0);
 });
 
 test('a shell agent can find nodes, inspect later source lines and save an authorized rule through the browser service', async (t) => {
@@ -145,6 +203,9 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   const fileId = context.selection.fileIds[0];
   const updateFile = path.join(tmp, 'agent-update.json');
   const update = await cmd('template');
+  assert.equal(update.analysisCapabilities.contractSides, true);
+  assert.equal(update.analysisCapabilities.clientExpectations, true);
+  assert.equal(update.schemaGuidance.clientExpectation.targetId, null);
   assert.deepEqual(update.evidenceLinks, []);
   assert.deepEqual(update.remove.evidenceLinks, []);
   update.roles.push({

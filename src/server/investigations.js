@@ -52,7 +52,7 @@ function recordSelection(record, filesById, filesForNode) {
   ) {
     return { id: record.nodeId, kind: kindForId(record.nodeId) };
   }
-  if (typeof record.sourceId === 'string' && typeof record.targetId === 'string')
+  if (typeof record.sourceId === 'string' && record.id?.startsWith('relationship:'))
     return { id: record.id, kind: 'relationship' };
   if (typeof record.id === 'string' && record.id.startsWith('group:'))
     return { id: record.id, kind: 'group' };
@@ -74,15 +74,17 @@ function substantiveContract(record) {
   return COMMUNICATION_TYPES.has(record.type) &&
     !record.stale &&
     record.basis !== 'unresolved' &&
-    [record.inputs, record.outputs, record.effects, record.errors].some((values) => values?.length);
+    (record.contractSides
+      ? Boolean(record.contractSides.source && record.contractSides.target)
+      : [record.inputs, record.outputs, record.effects, record.errors].some((values) => values?.length));
 }
 
 function contractContexts(relationships, filesForNode) {
   return relationships.filter(substantiveContract).map((record) => ({
     sourceFiles: new Set(filesForNode(record.sourceId)),
     targetFiles: new Set(filesForNode(record.targetId)),
-    evidenceFiles: new Set((record.evidence ?? []).map((reference) => reference.fileId)),
-    sourceEvidence: (record.evidence ?? []).reduce((byFile, reference) => {
+    targetEvidenceFiles: new Set((record.contractSides?.target?.evidence ?? record.evidence ?? []).map((reference) => reference.fileId)),
+    sourceEvidence: (record.contractSides?.source?.evidence ?? record.evidence ?? []).reduce((byFile, reference) => {
       const ranges = byFile.get(reference.fileId) ?? [];
       ranges.push(reference);
       byFile.set(reference.fileId, ranges);
@@ -95,8 +97,7 @@ function runtimeContractExplained(edge, contexts) {
   return contexts.some((context) =>
     context.sourceFiles.has(edge.sourceId) &&
     context.targetFiles.has(edge.targetId) &&
-    context.evidenceFiles.has(edge.sourceId) &&
-    context.evidenceFiles.has(edge.targetId) &&
+    context.targetEvidenceFiles.has(edge.targetId) &&
     Number.isInteger(edge.line) &&
     (context.sourceEvidence.get(edge.sourceId) ?? []).some((reference) =>
       reference.startLine <= edge.line && reference.endLine >= edge.line
@@ -319,21 +320,26 @@ export function buildInvestigationQueue(state, scope) {
     !candidate.stale &&
     relevant(candidate) &&
     COMMUNICATION_TYPES.has(candidate.type) &&
-    (candidate.basis === 'unresolved' ||
-      ![candidate.inputs, candidate.outputs, candidate.effects, candidate.errors]
-        .some((values) => values?.length))
+    !substantiveContract(candidate)
   )) {
+    const missingSide = record.contractSides && (!record.contractSides.source || !record.contractSides.target);
+    const sideName = record.contractSides?.source
+      ? (record.type === 'api' ? 'provider' : 'target')
+      : (record.type === 'api' ? 'client' : 'source');
     items.push(item({
       category: 'contract',
       subjectId: 'relationship:' + record.id,
       title: 'Complete ' + (record.operation || record.description || record.id),
-      reason: record.basis === 'unresolved'
+      reason: missingSide ? `The ${sideName} side has no recorded source evidence.`
+        : record.basis === 'unresolved'
         ? 'The saved communication relationship is explicitly unresolved.'
         : 'The saved communication relationship has no inputs, outputs, effects, or errors.',
       selectionId: record.id,
       selectionKind: 'relationship',
       sourceEvidence: record.evidence,
-      guidance: 'Read the cited endpoints and update the relationship with the established contract details and uncertainty, or retract it if the connection is unsupported.',
+      guidance: missingSide
+        ? `Trace the ${sideName} side of this operation. Add a separate summary with citations only if the source supports it. Otherwise keep that side open.`
+        : 'Read the cited endpoints and update the relationship with the established contract details and uncertainty, or retract it if the connection is unsupported.',
     }));
   }
 

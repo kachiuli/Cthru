@@ -79,6 +79,12 @@ The scanner extracts imports and re-exports. It records type use and runtime mod
 
 When an expanded module has its own contract, the canvas keeps a module boundary beside its children. Select the connection to inspect its operation, inputs, outputs, citations, freshness, and rule context. Bundled parallel relationships remain individually inspectable.
 
+**Responsibility** explains why a selected area exists. Files and functions still show their structural details while their purpose is uninvestigated. Under **Contracts**, follow the named file or function to see which member sends a request, handles it, or accesses storage. Each hop has one saved record shared by its endpoints.
+
+For an HTTP request, read the **Client expectation** and the provider's observation separately. Each has its own citations. A client may expect a particular response while the handler's behavior is still unknown. An unlocated provider stays open on the client record. Older relationships retain their original evidence until an agent attributes it to a side.
+
+For a first walkthrough, select the repository and choose **Use coding agent**. Paste the prepared request into your coding chat. Ask it to explain the main applications and trace one user action. Later, use **Prepare explanation request** or **Prepare contract request** on the area you want to understand, then choose **Refresh** after the agent submits.
+
 The **Poteto summary** compares applicable rules across all four lenses. A feature shows how many member files are governed. A function inherits file rules and can also have assertion-specific evidence. **Show all rules** clears an active rule filter.
 
 The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)

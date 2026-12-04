@@ -48,6 +48,24 @@ const analysis = {
 const webNodeId = 'directory:src%2Fweb';
 const serverNodeId = 'directory:src%2Fserver';
 
+test('API expectations do not invent provider edges and aggregates retain mixed side coverage', () => {
+  const base = analysis.relationships[0];
+  const source = { summary: 'The client requests orders.', evidence: [] };
+  const target = { summary: 'The handler returns an order list.', evidence: [] };
+  const partial = { ...base, contractSides: { source } };
+  const project = relationships => {
+    const records = { ...analysis, relationships };
+    const idx = buildIndex(snapshot, records);
+    return projectGraph({ snapshot, idx, analysis: records, focus: idx.root });
+  };
+  assert.equal(project([{ ...partial, targetId: null }]).edges.some(edge => edge.origin === 'agent'), false);
+  assert.equal(project([partial]).edges.find(edge => edge.origin === 'agent').evidenceLabel, 'Client expectation only');
+  const bundle = project([partial, { ...base, id: 'relationship:both', contractSides: { source, target } }])
+    .edges.find(edge => edge.origin === 'agent');
+  assert.equal(bundle.evidenceLabel, 'Mixed contract evidence');
+  assert.deepEqual(bundle.members, [base.id, 'relationship:both']);
+});
+
 test('projects directed aggregate dependencies and semantic relationships', () => {
   const idx = buildIndex(snapshot, analysis);
   const structural = projectGraph({ snapshot, analysis, idx, focus: idx.root });

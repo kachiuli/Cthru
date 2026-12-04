@@ -11,6 +11,7 @@ import {
   itemLink,
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
+import { contractEvidenceLabel } from "../contract.js";
 import { resolutionSummary } from "../resolution-status.js";
 import { potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 
@@ -63,10 +64,10 @@ function lookupItem(idx, id) {
   return idx.getAny(id) ?? null;
 }
 
-function contractDetails(record, idx) {
+function interpretationDetails(record, idx, prefix = "") {
   const fields = [
-    ["Inputs", record.inputs],
-    ["Outputs", record.outputs],
+    [prefix ? `${prefix} inputs` : "Inputs", record.inputs],
+    [prefix ? `${prefix} outputs` : "Outputs", record.outputs],
     ["Effects", record.effects],
     ["Errors", record.errors],
   ];
@@ -78,33 +79,141 @@ function contractDetails(record, idx) {
     )}${section("Supporting source", evidenceList(record.evidence, idx))}`;
 }
 
+const CONTRACT_TYPES = new Set(["call", "api", "event", "data-access"]);
+const CONTRACT_LIMIT = 8;
+
+const contractSideLabels = (type) =>
+  ({
+    api: ["Client expectation", "Provider contract"],
+    call: ["Caller expectation", "Callee contract"],
+    event: ["Emitter claim", "Receiver contract"],
+    "data-access": ["Accessing code claim", "Data adapter contract"],
+  })[type] ?? ["Source-side claim", "Target-side claim"];
+
+function endpointLink(id, idx, unresolvedLabel) {
+  const item = id ? lookupItem(idx, id) : null;
+  return item ? itemLink(item) : `<span class="contract-open-end">${esc(unresolvedLabel)}</span>`;
+}
+
+function contractRoute(record, idx) {
+  return `<div class="contract-route">${endpointLink(record.sourceId, idx, "Source not established")}${icon("arrow-right", 14)}${endpointLink(record.targetId, idx, "Provider not established")}</div>`;
+}
+
+function sideClaim(side, label, idx, missing) {
+  if (!side)
+    return `<div class="contract-side missing"><strong>${esc(label)}</strong><p>${esc(missing)}</p></div>`;
+  return `<div class="contract-side"><strong>${esc(label)}</strong><p>${esc(side.summary)}</p>${evidenceList(side.evidence, idx)}</div>`;
+}
+
+function relationshipContract(record, idx, { compact = false } = {}) {
+  if (record.type === "import")
+    return `<div class="agent-contract ${record.stale ? "stale" : ""}"><div class="row spread"><span>${badge("Interpreted dependency", "blue")}</span><span>${badge(words(record.basis), basisTone(record.basis))}${record.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div><h3>${esc(record.description || record.operation || "Investigated import")}</h3>${contractRoute(record, idx)}<div class="contract-attribution"><strong>No runtime contract established</strong><p>An import establishes a source dependency. This interpretation does not establish a call or data flow.</p></div>${compact ? "" : interpretationDetails(record, idx)}</div>`;
+  const [sourceLabel, targetLabel] = contractSideLabels(record.type);
+  const evidenceLabel = contractEvidenceLabel(record);
+  const hasSides = Boolean(record.contractSides?.source || record.contractSides?.target);
+  const claims = hasSides
+    ? `<div class="contract-sides">${sideClaim(record.contractSides?.source, sourceLabel, idx, `${sourceLabel} not investigated.`)}${sideClaim(record.contractSides?.target, targetLabel, idx, `${targetLabel} not investigated.`)}</div>`
+    : `<div class="contract-attribution"><strong>Endpoint attribution not investigated</strong><p>The saved interpretation describes the relationship as a whole. It does not establish separate expectations for each endpoint.</p></div>`;
+  const missingSideRequest = !record.contractSides?.source || !record.contractSides?.target
+    ? button("Investigate missing contract side", "contract-request", "copy", "subtle-button", record.id, "relationship")
+    : "";
+  return `<div class="agent-contract ${record.stale ? "stale" : ""}">
+    <div class="row spread"><span>${badge(words(record.type), "blue")}${record.operation ? badge(record.operation, "slate") : ""}${evidenceLabel ? badge(evidenceLabel, "violet") : ""}</span><span>${badge(words(record.basis), basisTone(record.basis))}${record.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
+    <h3>${esc(record.description || record.operation || "Investigated relationship")}</h3>
+    ${contractRoute(record, idx)}
+    ${claims}
+    ${missingSideRequest}
+    ${compact ? "" : interpretationDetails(record, idx)}
+  </div>`;
+}
+
 function agentRole(role, idx) {
   return `<section class="agent-role ${role.stale ? "stale" : ""}">
-    <div class="row spread"><span class="fact-label agent"><span></span> Agent interpretation</span><span>${badge(words(role.basis), basisTone(role.basis))}${role.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
+    <div class="row spread"><span class="fact-label agent"><span></span> Responsibility</span><span>${badge(words(role.basis), basisTone(role.basis))}${role.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
     <h3>${esc(role.title)}</h3><p class="role-responsibility">${esc(role.responsibility)}</p>
-    ${contractDetails(role, idx)}
+    ${interpretationDetails(role, idx, "Role")}
     ${role.dependencies?.length ? section("Relevant dependencies", linkedNodeList(role.dependencies, idx)) : ""}
     ${role.consumers?.length ? section("Known consumers", linkedNodeList(role.consumers, idx)) : ""}
   </section>`;
 }
 
-function agentGroup(group, idx) {
-  return `<section class="agent-role ${group.stale ? "stale" : ""}">
-    <div class="row spread"><span class="fact-label agent"><span></span> Agent-defined feature</span>${group.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</div>
-    <h3>${esc(group.title)}</h3><p class="role-responsibility">This semantic boundary groups ${group.fileIds.length} source ${group.fileIds.length === 1 ? "file" : "files"} without replacing the extracted structure.</p>
-    ${section("Supporting source", evidenceList(group.evidence, idx))}
-  </section>`;
+function unexplainedResponsibility(item) {
+  const subject = item.kind === "group" ? "feature" : item.kind;
+  return `<section class="agent-empty responsibility-empty"><span>${icon("bot", 15)} Purpose not yet investigated</span><p>Cthru has structural facts for this ${esc(subject)}, but no source-backed responsibility has been submitted.</p>${button("Prepare explanation request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
+}
+
+function unexplainedConnection(item) {
+  return `<section class="agent-empty"><span>${icon("bot", 15)} No communication contract recorded</span><p>The extracted dependency remains visible below. Ask the coding agent to investigate a call, request, event, or data-access contract when the source supports one.</p>${button("Prepare contract request", "contract-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
+}
+
+function endpointMembership(record, item, selected, idx) {
+  const sourceFiles = record.sourceId ? idx.filesForNode(record.sourceId) : [];
+  const targetFiles = record.targetId ? idx.filesForNode(record.targetId) : [];
+  const sourceExact = record.sourceId === item.id;
+  const targetExact = record.targetId === item.id;
+  if (item.kind === "symbol")
+    return { sourceExact, targetExact, sourceMember: sourceExact, targetMember: targetExact };
+  const selectedIsArea = ["repository", "package", "component", "directory", "group"].includes(item.kind);
+  const containsEndpoint = (endpointId, endpointFiles, exact) => {
+    if (exact) return true;
+    const endpoint = endpointId ? lookupItem(idx, endpointId) : null;
+    if (!endpoint || !endpointFiles.length) return false;
+    if (!["file", "symbol"].includes(endpoint.kind) && !selectedIsArea) return false;
+    return endpointFiles.every((id) => selected.has(id));
+  };
+  const sourceMember = containsEndpoint(record.sourceId, sourceFiles, sourceExact);
+  const targetMember = containsEndpoint(record.targetId, targetFiles, targetExact);
+  return { sourceExact, targetExact, sourceMember, targetMember };
+}
+
+function contractDirection(record, membership) {
+  if (membership.sourceMember && membership.targetMember) return "Internal";
+  if (membership.sourceMember) {
+    if (record.type === "api" && !record.contractSides?.source) return "Outgoing";
+    return ({ api: "Uses", call: "Calls", event: "Emits", "data-access": "Accesses" })[record.type] ?? "Outgoing";
+  }
+  if (membership.targetMember) {
+    if (record.type === "api" && !record.contractSides?.target)
+      return record.contractSides?.source ? "Targeted by" : "Incoming";
+    return ({ api: "Provides", call: "Called by", event: "Receives", "data-access": "Accessed by" })[record.type] ?? "Incoming";
+  }
+  return null;
+}
+
+function renderContracts(view, item, idx, selectedFileIds) {
+  if (["relationship", "connection", "edge"].includes(item.kind)) return { html: "", hasContracts: false };
+  const selected = new Set(selectedFileIds);
+  const contexts = (view.agentAnalysis?.relationships ?? [])
+    .filter((record) => CONTRACT_TYPES.has(record.type))
+    .map((record) => {
+      const membership = endpointMembership(record, item, selected, idx);
+      return { record, membership, direction: contractDirection(record, membership) };
+    })
+    .filter((entry) => entry.direction)
+    .sort((left, right) =>
+      Number(right.membership.sourceExact || right.membership.targetExact) -
+        Number(left.membership.sourceExact || left.membership.targetExact) ||
+      Number(left.record.stale) - Number(right.record.stale) ||
+      left.record.id.localeCompare(right.record.id));
+  if (!contexts.length)
+    return {
+      hasContracts: false,
+      html: `<section class="detail-section contracts-section"><h4>Contracts</h4><div class="contract-empty"><strong>No source-backed contract recorded</strong><p>Imports and declared parameters remain visible as structural facts. They do not establish runtime communication.</p>${button("Prepare contract request", "contract-request", "copy", "subtle-button", item.id, item.kind)}</div></section>`,
+    };
+  const shown = contexts.slice(0, CONTRACT_LIMIT);
+  const cards = shown.map(({ record, direction, membership }) => {
+    const exact = membership.sourceExact || membership.targetExact;
+    return `<details class="contract-member"${exact ? " open" : ""}><summary><strong>${esc(direction)}</strong> ${badge(words(record.type), "blue")}<span>${esc(record.operation || record.description)}</span>${record.stale ? badge("Needs refresh", "amber") : ""}</summary>${relationshipContract(record, idx)}</details>`;
+  }).join("");
+  const remaining = contexts.length - shown.length;
+  return {
+    hasContracts: true,
+    html: section("Contracts", `${cards}${remaining ? `<p class="contract-overflow">Showing ${shown.length} of ${contexts.length} contracts. ${remaining} remain available in the selection-scoped Static analysis list.</p>${button("Browse all investigated connections", "contract-overflow", "list-tree", "subtle-button")}` : ""}`, "contracts-section"),
+  };
 }
 
 function agentRelationship(record, idx) {
-  const source = lookupItem(idx, record.sourceId);
-  const target = lookupItem(idx, record.targetId);
-  return `<div class="agent-contract ${record.stale ? "stale" : ""}">
-    <div class="row spread"><span>${badge(words(record.type), "blue")}${record.operation ? badge(record.operation, "slate") : ""}</span><span>${badge(words(record.basis), basisTone(record.basis))}${record.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
-    <h3>${esc(record.description || record.operation || "Investigated relationship")}</h3>
-    <div class="contract-route">${source ? itemLink(source) : `<code>${esc(record.sourceId)}</code>`}${icon("arrow-right", 14)}${target ? itemLink(target) : `<code>${esc(record.targetId)}</code>`}</div>
-    ${contractDetails(record, idx)}
-  </div>`;
+  return relationshipContract(record, idx);
 }
 
 function agentConnection(record, idx) {
@@ -117,13 +226,13 @@ function agentConnection(record, idx) {
   const contracts = members.map(({ id, record: contract }) => {
     const status = contract.stale ? badge("Needs refresh", "amber") : badge("Current", "teal");
     return `<details class="contract-member"><summary><strong>${esc(contract.operation || words(contract.type))}</strong> ${badge(words(contract.type), "blue")}${badge(words(contract.basis), basisTone(contract.basis))}${status}</summary>
-      <p>${esc(contract.description)}</p>${contractDetails(contract, idx)}
+      ${relationshipContract(contract, idx)}
       ${button("Inspect relationship", "select", "arrow-right", "text-link", id, "relationship")}</details>`;
   });
   return `<section class="agent-role ${staleCount ? "stale" : ""}">
     <div class="row spread"><span class="fact-label agent"><span></span> Agent relationship aggregate</span></div>
     <h3>${esc(record.count)} ${esc(words(record.type))} relationships</h3>
-    <div class="contract-route">${source ? itemLink(source) : `<code>${esc(record.source)}</code>`}${icon("arrow-right", 14)}${target ? itemLink(target) : `<code>${esc(record.target)}</code>`}</div>
+    <div class="contract-route">${source ? itemLink(source) : endpointLink(record.source, idx, "Source not established")}${icon("arrow-right", 14)}${target ? itemLink(target) : endpointLink(record.target, idx, "Provider not established")}</div>
     ${row("Freshness", `${currentCount} current · ${staleCount} stale`)}
     ${row("Evidence basis", bases.map(words).join(" · "))}
     ${section("Underlying contracts", contracts.join(""))}
@@ -535,21 +644,22 @@ export function inspector(view, item, idx) {
     idx,
   );
   const facts = structuralFacts(item, idx, view, fileIds);
-  const primaryAnalysis = role
-    ? agentRole(role, idx)
-    : item.kind === "relationship"
+  const contracts = renderContracts(view, item, idx, fileIds);
+  const primaryAnalysis = item.kind === "relationship"
       ? agentRelationship(item.record, idx)
       : item.kind === "connection" && item.record.origin === "agent"
         ? agentConnection(item.record, idx)
-        : item.kind === "group"
-          ? agentGroup(item.record, idx)
-          : "";
+        : role
+          ? agentRole(role, idx)
+          : ["edge", "connection"].includes(item.kind)
+            ? unexplainedConnection(item)
+            : unexplainedResponsibility(item);
   const groupContent = groups
     .filter((group) => group.id !== item.id)
     .map((group) => itemLink(idx.get("group", group.id), group.title))
     .join("");
   const relationshipContent = relationships
-    .filter((relationship) => relationship.id !== item.id)
+    .filter((relationship) => relationship.id !== item.id && relationship.type === "import")
     .map(
       (relationship) =>
         `<button type="button" class="relationship-link" ${action("select", relationship.id, "relationship")}>${badge(words(relationship.type), "blue")}<span>${esc(relationship.operation || relationship.description)}</span>${relationship.stale ? badge("Stale", "amber") : ""}</button>`,
@@ -560,11 +670,14 @@ export function inspector(view, item, idx) {
     <div class="inspector-body">
       <div class="inspect-kind"><b class="tile ${item.color}">${icon(item.icon, 20)}</b><span>${esc(item.kind)}</span></div>
       <h2 tabindex="-1">${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
-      ${primaryAnalysis || `<div class="agent-empty"><span>${icon("bot", 15)} ${item.kind === "connection" || item.kind === "edge" ? "No contract recorded yet" : "No explanation yet"}</span><p>${item.kind === "connection" || item.kind === "edge" ? "Ask your coding agent what passes between these endpoints." : "Ask your coding agent what this part does and where the source shows it."}</p>${button("Prepare agent request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>`}
-      ${renderPotetoSummary(potetoRows(view, item, idx, fileIds, links), item, true, links)}
+      ${primaryAnalysis}
+      ${contracts.hasContracts ? contracts.html : ""}
       <div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}
+      ${item.kind === "group" ? section("Feature boundary evidence", evidenceList(item.record.evidence, idx)) : ""}
+      ${contracts.hasContracts ? "" : contracts.html}
+      ${renderPotetoSummary(potetoRows(view, item, idx, fileIds, links), item, true, links)}
       ${groupContent ? section(item.kind === "symbol" ? "Semantic feature membership (via file)" : "Semantic feature membership", groupContent) : ""}
-      ${relationshipContent && item.kind !== "connection" ? section("Investigated connections", relationshipContent, "related-contracts") : ""}
+      ${relationshipContent && item.kind !== "connection" ? section("Investigated dependencies", `<p>An interpreted import remains a dependency claim. It does not establish a runtime contract.</p>${relationshipContent}`, "related-contracts") : ""}
       ${section(item.kind === "symbol" ? "Applicable rules (via containing file)" : "Applicable rules", ruleContent(view, fileIds, idx))}
     </div>
   </aside>`;

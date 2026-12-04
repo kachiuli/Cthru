@@ -10,7 +10,13 @@ import {
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
 import { buildInvestigationQueue } from './investigations.js';
 
-export const analysisCapabilities = Object.freeze({ remove: true, evidenceLinks: true, namedTestCases: true });
+export const analysisCapabilities = Object.freeze({
+  remove: true,
+  evidenceLinks: true,
+  namedTestCases: true,
+  contractSides: true,
+  clientExpectations: true,
+});
 
 const COLLECTIONS = new Set([
   'nodes',
@@ -60,6 +66,23 @@ function compactEvidence(evidence) {
     startLine,
     endLine,
   }));
+}
+
+function compactContractSides(value) {
+  if (!value) return null;
+  return Object.fromEntries(
+    ['source', 'target']
+      .filter((side) => value[side])
+      .map((side) => [
+        side,
+        {
+          summary: clipped(value[side].summary, 4_000),
+          evidence: compactEvidence(value[side].evidence),
+          evidenceCount: value[side].evidence?.length ?? 0,
+          evidenceTruncated: (value[side].evidence?.length ?? 0) > 20,
+        },
+      ])
+  );
 }
 
 function staleDetails(record) {
@@ -196,6 +219,7 @@ function relationshipItem(record) {
     effectCount: effects.total,
     errors: errors.items,
     errorCount: errors.total,
+    ...(record.contractSides ? { contractSides: compactContractSides(record.contractSides) } : {}),
     evidence: compactEvidence(record.evidence),
     evidenceCount: record.evidence?.length ?? 0,
     ...staleDetails(record),

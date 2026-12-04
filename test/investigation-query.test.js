@@ -161,6 +161,22 @@ const request = (value, offset = 0, limit = 200) =>
     limit,
   });
 
+test('one-sided requests retain a provider investigation even when the client knows its expected output', () => {
+  const record = { id: 'relationship:client-only', type: 'api', sourceId: client.id, targetId: null,
+    operation: 'GET /items', basis: 'inferred', outputs: ['Expected items'],
+    evidence: [{ fileId: client.id, startLine: 6, endLine: 6 }] };
+  record.contractSides = { source: { summary: 'Client expects items', evidence: record.evidence } };
+  const pending = request(state(analysis({ relationships: [record] }))).items;
+  assert.match(pending.find(item => item.selectionId === record.id && item.category === 'contract').reason, /provider/);
+  const stale = request(state(analysis({ relationships: [{ ...record, stale: true }] }))).items;
+  assert.equal(stale.find(item => item.selectionId === record.id)?.category, 'refresh');
+  const provider = { summary: 'Returns the item list', evidence: [{ fileId: handler.id, startLine: 1, endLine: 3 }] };
+  const complete = { ...record, targetId: handler.id, outputs: [], evidence: [...record.evidence, ...provider.evidence],
+    contractSides: { ...record.contractSides, target: provider } };
+  const later = request(state(analysis({ relationships: [complete] }))).items;
+  assert.equal(later.some(item => item.category === 'contract' && item.selectionId === record.id), false);
+});
+
 test('a stale team-rule assertion re-enters the attached area’s investigation queue', () => {
   const view = state();
   const link = { id: 'evidence:client-return', kind: 'test-assertion', title: 'Client return contract',

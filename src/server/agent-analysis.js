@@ -233,6 +233,44 @@ function evidenceContains(evidence, reference) {
   return evidence.some((candidate) => sameReference(candidate, reference));
 }
 
+function normalizeContractSides(value, evidence, snapshot, field) {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new AgentAnalysisError(`${field} must be an object.`);
+  const unknown = Object.keys(value).filter((key) => !['source', 'target'].includes(key));
+  if (unknown.length) throw new AgentAnalysisError(`${field} contains unsupported field ${unknown[0]}.`);
+  const sides = {};
+  for (const side of ['source', 'target']) {
+    if (value[side] === undefined || value[side] === null) continue;
+    if (!isRecord(value[side])) throw new AgentAnalysisError(`${field}.${side} must be an object.`);
+    const unsupported = Object.keys(value[side]).filter(
+      (key) => !['summary', 'evidence'].includes(key)
+    );
+    if (unsupported.length) {
+      throw new AgentAnalysisError(
+        `${field}.${side} contains unsupported field ${unsupported[0]}.`
+      );
+    }
+    const sideEvidence = validateEvidence(
+      value[side].evidence,
+      snapshot,
+      `${field}.${side}.evidence`
+    );
+    const absent = sideEvidence.find((reference) => !evidenceContains(evidence, reference));
+    if (absent) {
+      throw new AgentAnalysisError(
+        `${field}.${side}.evidence must also appear in the relationship evidence.`
+      );
+    }
+    sides[side] = {
+      summary: requiredString(value[side].summary, `${field}.${side}.summary`),
+      evidence: sideEvidence,
+    };
+  }
+  if (!sides.source && !sides.target)
+    throw new AgentAnalysisError(`${field} must define source or target evidence.`);
+  return sides;
+}
+
 function evidenceHashes(evidence, snapshot) {
   const files = new Map(snapshot.files.map((file) => [file.id, file]));
   return Object.fromEntries(
@@ -354,10 +392,33 @@ function normalizeRelationship(value, index, snapshot) {
     `relationships[${index}].evidence`,
     basis !== 'unresolved'
   );
+  const contractSides = normalizeContractSides(
+    value.contractSides,
+    evidence,
+    snapshot,
+    `relationships[${index}].contractSides`
+  );
+  if (contractSides && type === 'import') {
+    throw new AgentAnalysisError(
+      `relationships[${index}].contractSides describes a communication contract and cannot qualify an import relationship.`
+    );
+  }
+  const sourceId = requiredString(value.sourceId, `relationships[${index}].sourceId`, 1_000);
+  const targetId =
+    value.targetId === undefined || value.targetId === null
+      ? null
+      : requiredString(value.targetId, `relationships[${index}].targetId`, 1_000);
+  if (!targetId) {
+    if (type !== 'api' || !contractSides?.source || contractSides.target) {
+      throw new AgentAnalysisError(
+        `relationships[${index}] without targetId must be an API client expectation with source contract evidence and no target claim.`
+      );
+    }
+  }
   return {
     id,
-    sourceId: requiredString(value.sourceId, `relationships[${index}].sourceId`, 1_000),
-    targetId: requiredString(value.targetId, `relationships[${index}].targetId`, 1_000),
+    sourceId,
+    targetId,
     type,
     operation: optionalString(value.operation, `relationships[${index}].operation`, 500),
     description: requiredString(value.description, `relationships[${index}].description`),
@@ -366,6 +427,7 @@ function normalizeRelationship(value, index, snapshot) {
     outputs: stringList(value.outputs ?? [], `relationships[${index}].outputs`),
     effects: stringList(value.effects ?? [], `relationships[${index}].effects`),
     errors: stringList(value.errors ?? [], `relationships[${index}].errors`),
+    ...(contractSides ? { contractSides } : {}),
     evidence,
     sourceHashes: evidenceHashes(evidence, snapshot),
     snapshotRevision: snapshot.revision,
@@ -388,6 +450,7 @@ function relationshipSemanticFingerprint(record) {
       outputs: record.outputs,
       effects: record.effects,
       errors: record.errors,
+      contractSides: record.contractSides,
       evidence: record.evidence,
     })
   );
@@ -680,18 +743,24 @@ function validateEndpoints(analysis, snapshot) {
     }
   }
   for (const relationship of analysis.relationships.filter((record) => !record.stale)) {
-    if (!ids.has(relationship.sourceId) || !ids.has(relationship.targetId)) {
+    if (!ids.has(relationship.sourceId) || (relationship.targetId && !ids.has(relationship.targetId))) {
       throw new AgentAnalysisError(`Relationship ${relationship.id} names an unknown endpoint.`);
     }
-    if (relationship.sourceId === relationship.targetId) {
+    if (relationship.targetId && relationship.sourceId === relationship.targetId) {
       throw new AgentAnalysisError(`Relationship ${relationship.id} must connect two different nodes.`);
     }
-    if (ambiguous.has(relationship.sourceId) || ambiguous.has(relationship.targetId)) {
+    if (
+      ambiguous.has(relationship.sourceId) ||
+      (relationship.targetId && ambiguous.has(relationship.targetId))
+    ) {
       throw new AgentAnalysisError(
         `Relationship ${relationship.id} names an ambiguous structural endpoint. Rescan and select stable IDs.`
       );
     }
-    if (uncertifiable.has(relationship.sourceId) || uncertifiable.has(relationship.targetId)) {
+    if (
+      uncertifiable.has(relationship.sourceId) ||
+      (relationship.targetId && uncertifiable.has(relationship.targetId))
+    ) {
       throw new AgentAnalysisError(
         `Relationship ${relationship.id} uses a broad area whose membership is incomplete. Narrow the scan or use inventoried endpoints.`
       );
@@ -720,7 +789,7 @@ function supportingFiles(analysis, snapshot, nodeId) {
   const relationship = analysis.relationships.find((record) => record.id === nodeId);
   if (relationship) {
     const endpointIds = new Set(
-      [relationship.sourceId, relationship.targetId].flatMap((endpointId) =>
+      [relationship.sourceId, relationship.targetId].filter(Boolean).flatMap((endpointId) =>
         supportingFiles(analysis, snapshot, endpointId).map((file) => file.id)
       )
     );
@@ -854,6 +923,7 @@ function createStructuralDependencyState(analysis, snapshot) {
               outputs: relationship.outputs,
               effects: relationship.effects,
               errors: relationship.errors,
+              contractSides: relationship.contractSides,
               evidence: relationship.evidence,
               stale: relationship.stale,
             }),
@@ -997,9 +1067,11 @@ function attachEndpointProvenance(
             relationship,
             [
               ...supportingFiles(analysis, snapshot, relationship.sourceId),
-              ...supportingFiles(analysis, snapshot, relationship.targetId),
+              ...(relationship.targetId
+                ? supportingFiles(analysis, snapshot, relationship.targetId)
+                : []),
             ],
-            [relationship.sourceId, relationship.targetId]
+            [relationship.sourceId, relationship.targetId].filter(Boolean)
           )
     ),
     evidenceLinks: analysis.evidenceLinks.map((link) =>
@@ -1399,10 +1471,11 @@ export function markAgentAnalysisStale(
   const relationships = (analysis.relationships ?? []).map((relationship) =>
     refreshRecord(
       relationship,
-      [relationship.sourceId, relationship.targetId],
-      !knownIds.has(relationship.sourceId) || !knownIds.has(relationship.targetId),
+      [relationship.sourceId, relationship.targetId].filter(Boolean),
+      !knownIds.has(relationship.sourceId) ||
+        (relationship.targetId && !knownIds.has(relationship.targetId)),
       Boolean(groupState.get(relationship.sourceId)?.stale) ||
-        Boolean(groupState.get(relationship.targetId)?.stale)
+        Boolean(relationship.targetId && groupState.get(relationship.targetId)?.stale)
     )
   );
   const relationshipState = new Map(
@@ -1523,7 +1596,7 @@ export function resolveAgentSelection(snapshot, analysis, selection) {
   if (kind === 'relationship') {
     const relationship = analysis.relationships.find((candidate) => candidate.id === id);
     if (relationship) {
-      const endpointFiles = [relationship.sourceId, relationship.targetId].flatMap((nodeId) =>
+      const endpointFiles = [relationship.sourceId, relationship.targetId].filter(Boolean).flatMap((nodeId) =>
         supportingFiles(analysis, snapshot, nodeId).map((file) => file.id)
       );
       return {
@@ -1652,6 +1725,26 @@ function publicAnalysisRecord(record) {
     ...value
   } = record;
   const result = { ...value };
+  if (value.contractSides) {
+    result.contractSides = Object.fromEntries(
+      ['source', 'target']
+        .filter((side) => value.contractSides[side])
+        .map((side) => {
+          const evidence = value.contractSides[side].evidence ?? [];
+          const returnedEvidence = evidence.slice(0, 100);
+          return [
+            side,
+            {
+              summary: String(value.contractSides[side].summary ?? '').slice(0, 4_000),
+              evidence: returnedEvidence,
+              ...(returnedEvidence.length < evidence.length
+                ? { evidenceCount: evidence.length, evidenceTruncated: true }
+                : {}),
+            },
+          ];
+        })
+    );
+  }
   if (Array.isArray(value.evidence)) {
     result.evidence = value.evidence.slice(0, 100);
     if (result.evidence.length < value.evidence.length) {

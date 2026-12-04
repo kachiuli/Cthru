@@ -1,5 +1,23 @@
 # Cthru verification
 
+## Responsibilities and evidence for each side of a contract
+
+Tested on Windows with Node 24.18.1 using the uncommitted changes based on `995e9fc933db8a4b9ee2b62d066cb1b866ab2956`. The read-only acceptance subject was a clean, full Shello checkout at `bf1f67d462702e6178d5928a4e19798ceb494672`. Its source and saved map stayed outside Cthru. The existing coding agent supplied the analysis without a model API key.
+
+| Check | Observed result |
+|---|---|
+| Whole-checkout scan | `cthru scan <checkout> --budget-mib 96` used scope `**` and took 16.587 seconds for the initial scan. Of 4,157 inventoried files, 2,292 were parsed, 1,865 were unsupported, and zero were excluded or skipped. |
+| Dependency coverage | 13,044 internal references resolved and 4,480 were external. There were 28 unresolved internal references (including two workspace references), 11 references with incomplete configuration, and 84 computed references. Eight module loads had uncertain runtime status. |
+| Selective enrichment | The agent saved one feature group, eight responsibilities and five distinct hops for a private-book list request. The two applications, feature and five boundary functions received explanations. Scoped CLI queries paged through all eight roles and all five relationships after restarting the viewer. |
+| Real Chrome walkthrough | The feature opened with 14 graph nodes. An HTTP edge opened its contract. The proxy-to-API record displayed two client citations and five provider citations. A citation opened the expected snapshot lines. Following the provider endpoint opened its responsibility. The Codebase and Static analysis lenses showed the corresponding role and relationship. |
+| Open evidence | The persistence hop showed evidence for the querying code. Its provider side stayed open after Refresh. The browser prepared a scoped agent request for the same workspace and port. No Shello runtime, database or tests were executed. |
+
+At a 390-pixel viewport, selecting an unexplained file showed its extracted structure and prepared an agent request with the file ID and local CLI path. A separate Chrome check of an inspector with 12 contracts opened all 12 in the scoped Static analysis list from the eight-contract preview.
+
+`npm test` reported 247 passed, zero failed and one Windows symlink test skipped. `npm run typecheck`, `npm run build` and `npm run test:browser-navigation` passed. Regressions cover side-specific evidence validation, older saved relationships, missing providers, stale and replaced claims, overlapping feature membership, mixed graph evidence, and preservation of open investigations.
+
+For a repeatable walkthrough, open a separate Cthru workspace, scan the local checkout, then ask the agent to trace one user action using the steps in [AGENT-GUIDE.md](AGENT-GUIDE.md). Open the feature's **Contracts**, follow a cited endpoint and review its **Responsibility**. Restart the viewer with the same workspace and check that the same record IDs and citations reopen.
+
 ## Dependency resolution, Poteto review and map navigation
 
 Tested on Windows with Node 24.18.1 in the modified checkout based on `f9355dec323724f4794d2502ebd25f555c362d7f`. The new scanner reports `workspace-scan-v10`.

@@ -38,10 +38,11 @@ export function renderUserGuide() {
           <h3 id="guide-agent" tabindex="-1">Ask your coding agent for an explanation</h3>
           <ol class="user-guide-steps">
             <li>Select the area or connection you want explained.</li>
-            <li>Choose <strong>Use coding agent</strong> and copy the prepared request into the coding-agent chat that can access the repository.</li>
+            <li>Choose <strong>Use coding agent</strong>, or prepare an explanation or contract request in the inspector. Copy it into the coding chat that has access to the repository.</li>
             <li>After the agent submits its source-backed findings, choose <strong>Refresh</strong>.</li>
           </ol>
-          <aside class="user-guide-note"><strong>Example request</strong><br>“Use Cthru to explain this selection’s responsibility, inputs, outputs, effects, and important connections. Cite the source you used and submit the result to the map.”</aside>
+          <aside class="user-guide-note"><strong>First walkthrough</strong><br>“Use Cthru to explain the main applications and trace one user action from its entry point to storage. Cite what each side of each hop actually does.”</aside>
+          <p>In <strong>Contracts</strong>, follow the named member to see which file or function participates. A client expectation can be available while the provider is still unknown. Open the citations on each side to see what the source supports.</p>
           <p>Your existing coding chat does the investigation. This workflow needs no separate model API key.</p>
         </section>
 

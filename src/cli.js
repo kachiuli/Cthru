@@ -467,6 +467,21 @@ async function main() {
         repositoryId: info.repositoryId,
         snapshotRevision: info.snapshotRevision,
         stateRevision: info.stateRevision,
+        analysisCapabilities: metadata.analysisCapabilities,
+        schemaGuidance: {
+          relationshipContractSides: {
+            optional: true,
+            shape: {
+              source: { summary: 'string', evidence: 'non-empty subset of relationship.evidence' },
+              target: { summary: 'string', evidence: 'non-empty subset of relationship.evidence' },
+            },
+          },
+          clientExpectation: {
+            type: 'api',
+            targetId: null,
+            requirement: 'source contract side with explicit evidence; target contract side is not allowed',
+          },
+        },
         groups: [],
         roles: [],
         relationships: [],
@@ -494,6 +509,33 @@ async function main() {
       )
         fail(
           'Restart the local Cthru service with this version to use Poteto evidence links.',
+          'VIEWER_MISMATCH'
+        );
+      const relationships = Array.isArray(update?.relationships) ? update.relationships : [];
+      if (
+        relationships.some(
+          (relationship) =>
+            relationship &&
+            typeof relationship === 'object' &&
+            Object.hasOwn(relationship, 'contractSides')
+        ) &&
+        !metadata.analysisCapabilities?.contractSides
+      )
+        fail(
+          'Restart the local Cthru service with this version to submit relationship contract sides.',
+          'VIEWER_MISMATCH'
+        );
+      if (
+        relationships.some(
+          (relationship) =>
+            relationship &&
+            typeof relationship === 'object' &&
+            (!Object.hasOwn(relationship, 'targetId') || relationship.targetId == null)
+        ) &&
+        !metadata.analysisCapabilities?.clientExpectations
+      )
+        fail(
+          'Restart the local Cthru service with this version to submit a client-only API expectation.',
           'VIEWER_MISMATCH'
         );
       return summary(await call('analysis', { update, compactResponse: true }), url);

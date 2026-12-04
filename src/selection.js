@@ -72,7 +72,9 @@ export function createFilesForNode(snapshot, analysis = {}) {
     if (!ids) {
       const relationship = relationships.get(nodeId);
       if (relationship)
-        ids = [relationship.sourceId, relationship.targetId].flatMap((id) => resolve(id, visiting));
+        ids = [relationship.sourceId, relationship.targetId]
+          .filter(Boolean)
+          .flatMap((id) => resolve(id, visiting));
     }
     const result = Object.freeze(unique(ids ?? []));
     visiting.delete(nodeId);
@@ -190,7 +192,10 @@ const intersects = (values, selectedFileSet) => values.some((id) => selectedFile
 export function recordRelevantToSelection(record, selection, selectedFileSet, filesForNode) {
   if (!record || !selection) return false;
   if (selection.kind === 'repository') return true;
-  const relationship = typeof record.sourceId === 'string' && typeof record.targetId === 'string';
+  const relationship =
+    typeof record.sourceId === 'string' &&
+    typeof record.id === 'string' &&
+    record.id.startsWith('relationship:');
   const role = typeof record.nodeId === 'string' && !relationship;
   const group = typeof record.id === 'string' && record.id.startsWith('group:') && Array.isArray(record.fileIds);
   const assessment = typeof record.ruleId === 'string' && Array.isArray(record.fileIds);

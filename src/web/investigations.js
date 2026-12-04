@@ -1,4 +1,5 @@
 import { action, badge, button, esc, icon, words } from './items.js';
+import { agentWorkspaceInstructions, isWindowsRepository, shellLiteral } from './agent-request.js';
 
 const categoryTone = {
   dependency: ['git-pull-request', 'amber'],
@@ -19,8 +20,6 @@ const categories = [
   ['rule-assessment', 'Rule assessments'],
   ['verification', 'Verification'],
 ];
-
-const psQuoted = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
 export function investigationChoices(item, idx, currentGraph) {
   if (item?.kind !== 'connection') return [];
@@ -59,18 +58,19 @@ export function investigationNeedsWorkspaceRefresh(error) {
   return /active snapshot changed|workspace state changed/i.test(error?.message ?? '');
 }
 
-export function prepareInvestigationRequest(record, scope, snapshot) {
+export function prepareInvestigationRequest(record, scope, snapshot, viewer = {}) {
+  const quote = (value) => shellLiteral(value, isWindowsRepository(snapshot.root));
   const evidence = (record.evidence ?? []).slice(0, 5);
   const pins = scope.snapshotRevision && scope.stateRevision
-    ? ` --snapshot ${psQuoted(scope.snapshotRevision)} --state ${psQuoted(scope.stateRevision)}`
+    ? ` --snapshot ${quote(scope.snapshotRevision)} --state ${quote(scope.stateRevision)}`
     : '';
   const commands = [
-    `cthru query investigations --selection ${psQuoted(scope.id)} --limit 20${pins} --category ${psQuoted(record.category)}`,
-    `cthru context ${psQuoted(record.selectionId || scope.id)}`,
+    `cthru query investigations --selection ${quote(scope.id)} --limit 20${pins} --category ${quote(record.category)}`,
+    `cthru context ${quote(record.selectionId || scope.id)}`,
     ...evidence.map((reference) => {
       const endLine = Math.min(reference.endLine, reference.startLine + 39);
-      const snapshotPin = scope.snapshotRevision ? ` --snapshot ${psQuoted(scope.snapshotRevision)}` : '';
-      return `cthru source ${psQuoted(reference.fileId)} --start ${reference.startLine} --end ${endLine}${snapshotPin}`;
+      const snapshotPin = scope.snapshotRevision ? ` --snapshot ${quote(scope.snapshotRevision)}` : '';
+      return `cthru source ${quote(reference.fileId)} --start ${reference.startLine} --end ${endLine}${snapshotPin}`;
     }),
   ];
   return `Use Cthru to investigate one bounded queue item in ${snapshot.root}.
@@ -82,7 +82,7 @@ Reason: ${record.reason}
 Scope: ${scope.id}
 ${record.guidance ? `Guidance: ${record.guidance}\n` : ''}
 Run these supported Cthru commands:
-${commands.join('\n')}
+${agentWorkspaceInstructions(snapshot.root, viewer)}${commands.join('\n')}
 
 Read only the source needed to establish the answer. Submit source-backed roles, groups, relationships, contracts, or rule assessments with cthru submit. If no supported relationship exists, record that conclusion in the selected role with the evidence inspected. Refresh the structure first if the repository changed.`;
 }

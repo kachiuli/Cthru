@@ -1,3 +1,4 @@
+import { contractEvidenceLabel } from "../contract.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { discoverTests, potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 import { matchingCaseResults, renderTestAssertionCard, renderGuidanceCard, renderNamedCaseResults } from "./poteto-evidence.js";
@@ -120,7 +121,9 @@ function listing(key, title, records, options, searchable, render, empty) {
 
 const fileText = file => [file.id, file.path, ...file.symbols.map(s => s.name)].join(" ");
 const roleText = role => [role.nodeId, role.title, role.responsibility, role.basis, ...(role.evidence ?? []).map(e => e.fileId)].join(" ");
-const relationshipText = r => [r.id, r.type, r.operation, r.description, r.sourceId, r.targetId, r.basis, ...(r.inputs ?? []), ...(r.outputs ?? [])].join(" ");
+const relationshipText = r => [r.id, r.type, r.operation, r.description, r.sourceId, r.targetId, r.basis,
+  contractEvidenceLabel(r), r.contractSides?.source?.summary, r.contractSides?.target?.summary,
+  ...(r.inputs ?? []), ...(r.outputs ?? [])].join(" ");
 
 function codebaseContent(view, idx, files, target, relevant, options) {
   const groups = (view.agentAnalysis?.groups ?? []).filter(relevant);
@@ -145,7 +148,7 @@ function staticContent(view, idx, files, target, relevant, options) {
   const incomplete = files.some(f => !["parsed", "unsupported"].includes(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))) ||
     edges.some(e => e.resolution === "unresolved" || e.moduleLoad === "uncertain");
   return listing("relations", "Investigated connections", relationships, options, relationshipText,
-    r => recordButton(idx.getAny(r.id), r.operation || r.description, `${words(r.type)} · ${r.description}`, words(r.basis), r.stale),
+    r => recordButton(idx.getAny(r.id), r.operation || r.description, `${words(r.type)} · ${r.description}`, [words(r.basis), contractEvidenceLabel(r)].filter(Boolean).join(" · "), r.stale),
     "No coding-agent connection has been submitted for this selection.")
     + (target.kind === "symbol" ? '<p class="lens-caveat">Import evidence describes the containing file.</p>' : "")
     + (files.length && files.every(file => file.analysisStatus === "unsupported") ? '<p class="lens-caveat">These files are inventory only. Structural extraction is unavailable for their formats.</p>' : "")

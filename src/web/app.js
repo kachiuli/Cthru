@@ -560,16 +560,31 @@ function showSearch() {
   input.focus();
 }
 
-function showAgentRequest(item = selected) {
-  const prompt = prepareAgentRequest(item, view.snapshot);
+async function currentAgentViewer() {
+  const generation = actionGeneration;
+  const service = await request('health');
+  if (generation !== actionGeneration) return;
+  if (service.repositoryId !== view.repositoryId || service.snapshotRevision !== view.snapshot.revision) {
+    notice('The active repository or snapshot changed. Refresh the map to prepare this request.');
+    return;
+  }
+  return service;
+}
+
+async function showAgentRequest(item = selected, goal = 'explanation') {
+  const service = await currentAgentViewer();
+  if (!service) return;
+  const prompt = prepareAgentRequest(item, view.snapshot, service, goal);
   showDialog(
     'Prepare coding-agent request',
-    `<div class="dialog-pad"><p>Cthru does not invoke your chat agent from this browser. Copy this request into the coding-agent conversation that can access the repository.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The agent uses Cthru's local command interface. No separate model API key is required.</p></div>`
+    `<div class="dialog-pad"><p>Copy this request into the coding-agent chat that has access to the repository. After the agent submits its findings, choose Refresh to see them here.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div></div>`
   );
 }
 
-function showInvestigationRequest(record) {
-  const prompt = prepareInvestigationRequest(record, investigationScope, view.snapshot);
+async function showInvestigationRequest(record) {
+  const service = await currentAgentViewer();
+  if (!service) return;
+  const prompt = prepareInvestigationRequest(record, investigationScope, view.snapshot, service);
   showDialog(
     'Prepare bounded investigation',
     `<div class="dialog-pad"><p>This request focuses the coding agent on one current queue item. Cthru does not invoke the agent from the browser.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div><p class="quiet">The queue is derived from shared workspace state. A valid analysis submission or source refresh updates it.</p></div>`,
@@ -880,9 +895,10 @@ async function act(el) {
     return;
   }
   if (a === 'agent' || a === 'agent-request') return showAgentRequest(item);
+  if (a === 'contract-request') return showAgentRequest(item, 'contract');
   if (a === 'investigation-agent') {
     const record = investigationState.response?.items?.find((entry) => entry.id === id);
-    if (record) showInvestigationRequest(record);
+    if (record) return showInvestigationRequest(record);
     return;
   }
   if (!view.snapshot) return openPath();
@@ -1044,6 +1060,22 @@ async function act(el) {
       neighborhoodId = neighborhoodId ? '' : selected?.id;
       graphTransform = null;
       render();
+      break;
+    case 'contract-overflow':
+      page = 'Static analysis';
+      lensRepositoryWide = false;
+      lensRuleId = '';
+      lensPages = {};
+      filter = '';
+      render();
+      {
+        const heading = document.querySelector('[data-lens-list="relations"] h3');
+        if (heading) {
+          heading.tabIndex = -1;
+          heading.focus({ preventScroll: true });
+          heading.scrollIntoView({ block: 'start' });
+        }
+      }
       break;
     case 'lens-context':
       lensPages = {};

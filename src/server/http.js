@@ -87,6 +87,8 @@ export function createApp(workspace, initialError = '') {
           potetoProfileVersion: 1,
           agentAnalysisSchemaVersion: 1,
           workspaceBase: workspace.workspaceBase,
+          cliPort: request.socket.localPort,
+          cliPath: path.join(project, 'src', 'cli.js'),
           viewerUrl: 'http://' + host,
           repositoryId: active.repositoryId ?? null,
           snapshotRevision: active.snapshotRevision ?? null,

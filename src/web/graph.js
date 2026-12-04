@@ -1,5 +1,6 @@
 import { edgeLabelPoint, edgePath } from './map.ts';
 import { action, esc, icon, words } from './items.js';
+import { contractEvidenceLabel } from '../contract.js';
 
 function fileIdsFor(item, snapshot) {
   if (!item) return [];
@@ -303,6 +304,7 @@ function aggregateEdges(records) {
       count: 0,
       operationVariants: new Set(),
       basisVariants: new Set(),
+      evidenceLabels: new Set(),
       staleCount: 0,
       currentCount: 0,
       unlabelledOperationCount: 0,
@@ -312,6 +314,7 @@ function aggregateEdges(records) {
     value.count += count;
     value.operationVariants.add(record.operation || null);
     value.basisVariants.add(record.basis || null);
+    value.evidenceLabels.add(record.evidenceLabel || '');
     value.staleCount += record.stale ? count : 0;
     value.currentCount += record.stale ? 0 : count;
     value.unlabelledOperationCount += record.operation ? 0 : count;
@@ -339,6 +342,7 @@ function aggregateEdges(records) {
       mixedOperation,
       mixedBasis,
       mixedStale,
+      evidenceLabel: value.evidenceLabels.size > 1 ? 'Mixed contract evidence' : [...value.evidenceLabels][0],
       operation: !mixedOperation && operations.length === 1 ? operations[0] : undefined,
       basis: !mixedBasis && bases.length === 1 ? bases[0] : undefined,
       stale: value.staleCount > 0,
@@ -542,6 +546,8 @@ export function projectGraph({
     return contextForFile(endpointFile(id, idx));
   }
   for (const relationship of analysis.relationships ?? []) {
+    // A client-only expectation remains inspectable at its source. It cannot draw a provider edge.
+    if (!relationship.targetId) continue;
     let source = visibleEndpoint(relationship.sourceId);
     let target = visibleEndpoint(relationship.targetId);
     if (!source && !target) continue;
@@ -557,6 +563,7 @@ export function projectGraph({
       count: 1,
       operation: relationship.operation,
       basis: relationship.basis,
+      evidenceLabel: contractEvidenceLabel(relationship),
       stale: relationship.stale,
     });
   }
@@ -972,7 +979,7 @@ function parallelLanes(edges) {
 
 function edgeDisplayLabel(edge) {
   const type = words(edge.type);
-  const qualifiers = [edge.mixedBasis ? 'mixed basis' : '', edge.mixedStale ? 'mixed freshness' : ''].filter(
+  const qualifiers = [edge.evidenceLabel, edge.mixedBasis ? 'mixed basis' : '', edge.mixedStale ? 'mixed freshness' : ''].filter(
     Boolean
   );
   let label;

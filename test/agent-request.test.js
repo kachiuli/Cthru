@@ -5,6 +5,22 @@ import { prepareAgentRequest } from '../src/web/agent-request.js';
 
 const snapshot = { name: 'fixture', root: 'C:\\code\\fixture' };
 
+test('onboarding requests target the current workspace and one representative workflow', () => {
+  const prompt = prepareAgentRequest({ kind: 'repository', id: 'repository', title: 'Example' },
+    { ...snapshot, revision: 'snapshot:one' }, { workspaceBase: "C:\\team's work\\analysis", cliPort: 4442, cliPath: 'C:\\tools\\Cthru\\src\\cli.js' });
+  assert.ok(prompt.includes("node 'C:\\tools\\Cthru\\src\\cli.js'"));
+  assert.match(prompt, /main applications and services.*one representative user action/);
+  assert.ok(prompt.includes("$env:CTHRU_WORKSPACE='C:\\team''s work\\analysis'"));
+  assert.ok(prompt.includes('$env:CTHRU_PORT="4442"'));
+  assert.match(prompt, /snapshot:one/);
+  assert.match(prompt, /cthru query nodes --kind package --limit 20/);
+  assert.match(prompt, /contractSides\.source and contractSides\.target/);
+  assert.match(prompt, /targetId: null/);
+  const symbol = prepareAgentRequest({ kind: 'symbol', id: 'symbol:f', title: 'f' }, snapshot);
+  assert.match(symbol, /why this declaration exists/);
+  assert.doesNotMatch(symbol, /query nodes --kind package/);
+});
+
 test('prepares bounded aggregate investigation commands from real relationship IDs', () => {
   const members = Array.from({ length: 8 }, (_, index) => `relationship:request-${index}`);
   const prompt = prepareAgentRequest(

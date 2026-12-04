@@ -8,7 +8,7 @@ The browser has a **User guide** for the person exploring the map. This file is 
 
 1. Run `cthru scan <subject-path>`. If using an unlinked checkout, substitute `node <Cthru-installation>/src/cli.js` for `cthru` throughout. Verify the returned root. The viewer URL is loopback on the machine running that command. Installation and build commands belong in the **Cthru checkout**.
 2. Find IDs with `cthru snapshot --kind component` or `cthru snapshot --query <name>`. Page with `--offset` and `--limit`. Get `cthru context <id>` for the selection’s files, incident edges, evidence and rules. Read specific lines with `cthru source <file-id> --start 80 --end 115`, or search within a file with `cthru search <literal> --file <file-id>`. Follow the returned cursor when an excerpt or search window spans multiple responses. Cite the raw IDs returned by Cthru.
-3. For a first overview, group a few areas whose responsibilities you can explain from source. For a connection, read both ends. For example, trace a UI action through its request helper to the matching route and response. Describe the return value as a contract output. Add a call, API, event, or data-access edge when there is separate evidence for that relationship.
+3. For a first overview, describe the main applications or services and trace one representative user action. Explain a function when its role in that workflow, inputs or effects need interpretation. For a proxied request, follow the call into the client, the proxy's forwarding operation, the receiving route, and the storage adapter. Use the most specific endpoint established by source for each hop. A containing feature can then show exactly which member participates.
 4. Run `cthru template`. Keep its checkout identity, snapshot fingerprint, and state revision. Fill only the record arrays you investigated. Save UTF-8 JSON in a temporary file **outside the subject**, or use stdin. Run `cthru submit <update.json>`. On success, query `cthru analysis --query <id>` and ask the user to refresh the viewer. Submissions upsert by stable record ID; empty arrays leave existing records in place.
 5. After a meaningful batch of source edits, run `cthru refresh <subject-path>` and inspect the `stale` flags in `cthru analysis`. Re-read affected source before submitting replacements. On a validation error, inspect the CLI error or `cthru errors`. On a revision conflict, inspect intervening updates and obtain a fresh template. Reconcile the records before resubmitting.
 
@@ -89,11 +89,38 @@ Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with
 | --- | --- |
 | `groups` | `id` such as `group:session-storage`, `title`, `parentId` (`repository` or another group), `fileIds`, `evidence`. Child files belong to the parent; siblings have disjoint membership. |
 | `roles` | `nodeId`, human-readable `title`, `responsibility`, `basis`, arrays of strings for `inputs`, `outputs`, `effects`, `dependencies` and `consumers`, plus `evidence`. |
-| `relationships` | `id` such as `relationship:load-session`, `sourceId`, `targetId`, `type`, `operation`, `description`, `basis`, string arrays `inputs`, `outputs`, `effects`, `errors`, and `evidence`. |
+| `relationships` | `id` such as `relationship:load-session`, `sourceId`, `targetId`, `type`, `operation`, `description`, `basis`, string arrays `inputs`, `outputs`, `effects`, `errors`, and `evidence`. Communication relationships can also carry `contractSides`. |
 | `assessments` | `ruleId`, `fileIds` matching the complete resolved included scope, `assessment`, `reasoning`, `uncertainty`, and `evidence`. Record limitations when evidence covers only part of the scope. |
 | `evidenceLinks` | A stable `evidence:<slug>` ID, `kind`, `nodeId`, optional `ruleIds`, a `title`, `description` and verified source ranges in `evidence`. Use the additional fields below. |
 
 Relationship types are `import`, `call`, `api`, `event`, and `data-access`. Use `documented`, `inferred`, or `unresolved` for the basis of an interpretation. Describe effects and callers only when the evidence supports them. Assessment values are `violation-found`, `no-violation-found`, `not-evaluated`, and `unresolved`. They describe an agent's review; a discovered test file supplies no execution result.
+
+### Cite each side of a communication contract
+
+Use `contractSides.source` for what the sender, caller or reader does and `contractSides.target` for what the receiver, callee or adapter provides. Each supplied side needs a `summary` and a nonempty `evidence` array. Include those exact ranges in the relationship's top-level `evidence`. Cite the handler's response construction or the schema it actually uses before describing the provider response. A declaration or a test definition can establish the expected shape. Record an executed test outcome through the verification workflow.
+
+This example illustrates a client expectation for which the handler has not been located. Replace the example IDs and lines with real ones from the snapshot. Add the object to `relationships` in a fresh template.
+
+```json
+{
+  "id": "relationship:list-rooms",
+  "type": "api",
+  "operation": "GET /rooms",
+  "sourceId": "file:client.ts",
+  "targetId": null,
+  "description": "The list view requests rooms to show in the picker.",
+  "basis": "inferred",
+  "contractSides": {
+    "source": {
+      "summary": "The picker reads the rooms array from the JSON response.",
+      "evidence": [{"fileId":"file:client.ts","startLine":8,"endLine":11}]
+    }
+  },
+  "evidence": [{"fileId":"file:client.ts","startLine":8,"endLine":11}]
+}
+```
+
+After finding the handler, update the same relationship ID with its `targetId`, a separately cited target summary, and the combined evidence. Preserve the client observation. Submit additional records for distinct proxy or storage hops. A feature's membership and supporting citations alone do not identify it as the caller or provider.
 
 If a bounded investigation finds no supported connection, record that conclusion and the source range inspected in the selected node's role. Leave the relationship array empty. Treat configured checks, historical documentation and proposed features according to their stated authority.
 
