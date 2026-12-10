@@ -183,6 +183,11 @@ try {
     assert.equal(keyboardChange.sourceId,keyboardSource);
     assert.equal(keyboardChange.targetId,keyboardTarget);
     await action('undo');
+    await drag(sourcePort,'[data-design-node="'+CSSescape(keyboardTarget)+'"] .design-node-main');
+    const pointerChange=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.find(c=>c.description==="Connection created on the design canvas")'),'pointer-created connection');
+    assert.equal(pointerChange.sourceId,keyboardSource);
+    assert.equal(pointerChange.targetId,keyboardTarget);
+    await action('undo');
     const revisionBeforeMove=await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.revision');
     await dragBy('[data-design-node="'+CSSescape(movedNode)+'"] .design-node-main',75,65);
     const movedPosition=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.layout.positions['+
