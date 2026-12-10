@@ -12,6 +12,7 @@ export function renderUserGuide() {
     <nav class="user-guide-jump" aria-label="Guide sections">
       <button type="button" data-guide-section="guide-first-map">First map</button>
       <button type="button" data-guide-section="guide-explore">Explore</button>
+      <button type="button" data-guide-section="guide-design">Design and verify</button>
       <button type="button" data-guide-section="guide-agent">Use your agent</button>
       <button type="button" data-guide-section="guide-poteto">Poteto</button>
       <button type="button" data-guide-section="guide-rules">Rules</button>
@@ -64,6 +65,16 @@ export function renderUserGuide() {
           <p>Choose <strong>Save rule</strong> to keep a local rule in your Cthru workspace. For a project-owned rule, <strong>Prepare project patch</strong> gives your team an edit to review and apply. A rule can give your agent instructions for coding or review. Add a check when Cthru can verify the requirement, such as a ban on direct imports between two folders.</p>
         </section>
 
+        <section>
+          <h3 id="guide-design" tabindex="-1">Design a change and check the result</h3>
+          <ol>
+            <li>Explore the affected area, then open <strong>Architecture design</strong>. Compare Current, Proposed and Changes.</li>
+            <li>Add a module. Select a connection and choose the individual imports or operations you want to redirect. Dragging a module only changes its position.</li>
+            <li>Record the objective and behaviour to preserve. Save the draft as a <strong>.cthru.json</strong> file. Open it again later, or use Save As to try another design.</li>
+            <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>
+            <li>After implementation, rescan and verify. Inspect outstanding requirements and their evidence. Save a verification checkpoint to detect later drift, or generate a follow-up prompt.</li>
+          </ol>
+        </section>
         <section>
           <h3 id="guide-refresh" tabindex="-1">Refresh after analysis, rescan after code changes</h3>
           <div class="user-guide-compare">

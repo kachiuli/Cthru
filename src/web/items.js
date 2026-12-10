@@ -15,6 +15,7 @@ export const badge = (text, color = '') => `<span class="badge ${color}">${esc(t
 export const cats = ['Codebase', 'Static analysis', 'Verification', 'Prose'];
 export const catIcons = ['layers', 'scan-line', 'list-checks', 'book-open'];
 export const descriptions = {
+  'Architecture design': 'Propose changes, save a design file and compare it with the implementation.',
   'Architecture map': 'Explore components, source files, and the connections between them.',
   'Needs investigation': 'Find dependencies, features, and rules that still need evidence.',
   Rules: 'Inspect requirements, preview their scope, and review structural findings.',

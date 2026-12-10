@@ -191,3 +191,20 @@ cthru verifications --limit 10
 Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
 
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.
+## Use a portable architecture design
+
+A `.cthru.json` file contains the user's architectural decisions and the underlying reference IDs they selected. You can use a saved file after the browser closes. Commands below use the installed `cthru` command. From a source checkout you can substitute `node /path/to/Cthru/src/cli.js`.
+
+```sh
+cthru design validate Order-Service.cthru.json
+cthru design show Order-Service.cthru.json
+cthru design diff Order-Service.cthru.json --repo .
+cthru design prompt Order-Service.cthru.json --repo . --purpose investigation --text
+cthru design prompt Order-Service.cthru.json --repo . --purpose implementation --text
+cthru design verify Order-Service.cthru.json --repo . --record Verified.cthru.json
+cthru design prompt Verified.cthru.json --repo . --purpose follow-up --text
+```
+
+Read the objective, selected imports or operations, constraints and preserved behaviour. Inspect current source and applicable Poteto rules. If two imports share the same endpoints, follow the selected bindings. An undecided endpoint is a question for investigation. Implement only after the user authorizes source changes. Run the project's relevant behavioural tests separately and check architectural conformance against a fresh scan.
+
+To return a refined prompt or evidence-backed assessment, use the revision identifiers from `design diff`, including its workspace state when present. The [CLI walkthrough](docs/design-workflow.md#return-an-agent-assessment) shows the result-file format and how to save it alongside the proposal. An assessment may target an explicit semantic requirement such as `intent:objective`, `intent:constraints` or `intent:preserve`. Cite exact current file IDs and one-based line ranges. An attached assessment records an agent interpretation; a citation is not a passing test result. The verifier reports structural evidence and executed verification separately.

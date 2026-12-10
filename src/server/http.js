@@ -10,6 +10,8 @@ import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
+import { buildDesignCatalog } from './design-context.js';
+import { designAction } from './design-review.js';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const iconDirectory = path.join(path.dirname(createRequire(import.meta.url).resolve('lucide-static/package.json')), 'icons');
@@ -38,6 +40,7 @@ async function body(request) {
 
 export function createApp(workspace, initialError = '') {
   let queue = Promise.resolve();
+  let designCache;
   const server = http.createServer(async (request, response) => {
     const send = async (status, value) => {
       const json = JSON.stringify(value);
@@ -86,6 +89,7 @@ export function createApp(workspace, initialError = '') {
           scannerVersion: SCANNER_VERSION,
           potetoProfileVersion: 1,
           agentAnalysisSchemaVersion: 1,
+          designSchemaVersion: 1,
           workspaceBase: workspace.workspaceBase,
           cliPort: request.socket.localPort,
           cliPath: path.join(project, 'src', 'cli.js'),
@@ -135,6 +139,17 @@ export function createApp(workspace, initialError = '') {
           }
           workspace.guard(data);
           switch (url.pathname) {
+            case '/api/design-catalog':
+            case '/api/design-report':
+            case '/api/design-prompt': {
+              const meta = workspace.metadata();
+              const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.stateRevision]);
+              if (designCache?.key !== key)
+                designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
+              workspace.guard(data);
+              if (url.pathname === '/api/design-catalog') return designCache.catalog;
+              return designAction(data.design, designCache.catalog, url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null, data.filename);
+            }
             case '/api/browser-detail':
               return browserDetail(workspace.state(), {
                 kind: data.kind,

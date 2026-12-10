@@ -1,0 +1,40 @@
+# Architecture design documents
+
+Cthru architecture designs are portable JSON documents with the extension `.cthru.json`. A design records the user's intent and the changes requested from an observed repository snapshot. It stores only the observed nodes and dependency references needed to explain those changes.
+
+The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Schema version 1 files are limited to 2 MiB. Cthru treats imported files as data and rejects unknown fields, unsafe object keys, absolute paths, malformed records and unsupported schema versions.
+
+## Main records
+
+| Field | Purpose |
+|---|---|
+| `baseline.repository` | Portable repository identity. A normalized remote is preferred. A package-manifest anchor is used when one is available. |
+| `baseline.snapshotRevision` | Source fingerprint when the design baseline was captured. |
+| `baseline.nodes` | Observed modules, files or declarations referenced by the design. |
+| `baseline.refs` | Individually selected imports, calls, API operations, events or data-access records. Bindings and operation names keep parallel references distinguishable. |
+| `intent` | Objective, reasoning, constraints, preserved behaviour, scope, notes and open questions. |
+| `modules` | User-created proposed modules. Their IDs start with `proposed:`. |
+| `changes` | Added, removed, redirected or preserved dependencies and responsibility changes. |
+| `layout` | Editor positions and view preferences. Moving a node changes this record only. |
+| `governance` | Referenced Poteto rules and explicitly reasoned exceptions. |
+| `verification` | Snapshot, satisfied requirement IDs, summary, and related execution IDs. A checkpoint retains details for up to 100 requirements with bounded citations. A fresh comparison returns all requirements. |
+| `agentResults` | Prompts or assessments pinned to a design and source revision. An assessment can record `supported`, `contradicted` or `inconclusive`. |
+| `bindings` | Explicit user resolutions from an older node ID to a current node ID. |
+
+The `refIds` on a change select the exact underlying observed references affected by that change. Redirect endpoints describe the new route. Omitting one endpoint preserves its original endpoint. A `null` endpoint records an unresolved decision and remains valid in a draft. Proposed inputs, outputs, errors, constraints and preserved behaviour are editable text fields.
+
+Verification keeps high-level requirements explicit. A free-standing objective with no concrete module or change appears as `intent:objective`; nonempty design-wide constraints and preserved behaviour appear as `intent:constraints` and `intent:preserve`; open questions appear as `intent:questions`. Structural matching cannot close these semantic requirements. A current source-backed assessment may support the first three, while questions remain open until the design is refined.
+
+## Repository reconciliation
+
+When a design is opened against a later scan, Cthru compares the portable repository identity, then resolves the small captured baseline. A bare repository can reopen at the exact source fingerprint it was saved from. A later revision needs a normalized remote, package-manifest anchor or explicit manual review. It uses explicit bindings first, followed by stable IDs, repository-relative paths, containing files and content identity. Name-only candidates require review. Dependency references use endpoint identity, type, operation or specifier, and imported bindings. This allows an import to remain identifiable when removing a neighboring import changes occurrence numbering.
+
+Results use `matched`, `conflicting`, `missing-reference` and `requires-review` during reconciliation. Implementation verification then classifies each requested change as `implemented`, `partial`, `outstanding`, `conflicting`, `requires-review` or `unverifiable`.
+
+A matching filename or module name alone does not establish implementation. Structural absence is conclusive only where the relevant scan scope and parser coverage are complete. Semantic responsibilities, communication details, constraints and preserved behaviour can require a source-backed coding-agent assessment. Every assessment citation must name a current inventoried file and an exact one-based line range within that file. A source citation does not establish that a behavioural test passed.
+
+## Agent portability
+
+A coding agent can validate and inspect a design without the browser. The design contains the architectural objective, selected observed references, requested endpoints, preserved behaviour, applicable rule IDs and prior verification. Generated prompts omit layout fields. Agent results identify the design revision, repository snapshot and workspace state used to produce them, so Cthru can flag outdated output after any of those changes. Imported assessment ranges are checked against the current catalog before they can affect verification.
+
+The document contains repository-relative paths and compact evidence ranges. It excludes source text, credentials, absolute checkout paths and Cthru workspace paths.

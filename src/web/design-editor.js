@@ -1,0 +1,1186 @@
+import { createDesignFiles } from './design-files.js';
+import { newDesign, validateDesign, captureBaseline, reconcileDesign } from '../design/document.js';
+import { verificationCheckpoint } from '../design/checkpoint.js';
+import { designGovernance, applyDesignGovernance } from './design-governance.js';
+import { ancestry, esc, icon, words } from './items.js';
+import { catalogIndex, designEditorModel, nodeTitle, originalRef } from './design-projection.js';
+import { defaultDesignPositions, nextDesignPosition, renderDesignEdge, renderDesignNode, renderEndpointHandles } from './design-canvas.js';
+
+export { bundleDesignEdges, designEditorModel, designProjection } from './design-projection.js';
+
+const TYPES = ['runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown'];
+const STATUSES = ['draft', 'ready', 'implementing', 'partial', 'verified'];
+const MODES = ['current', 'proposed', 'changes'];
+const clone = value => structuredClone(value);
+const unique = values => [...new Set(values.filter(Boolean))];
+const uid = prefix => prefix + ':' + (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2));
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+
+function nodeOptions(nodes, selected = '', keep = false) {
+  return (keep ? '<option value="__keep__"' + (selected === '__keep__' || !selected ? ' selected' : '') +
+    '>Keep each selected endpoint</option>' : '') +
+    '<option value=""' + (!selected ? ' selected' : '') + '>Undecided</option>' + nodes
+    .map(node => '<option value="' + esc(node.id) + '"' + (node.id === selected ? ' selected' : '') + '>' +
+      esc(node.name ?? node.path ?? node.id) + '</option>').join('');
+}
+
+function field(label, name, value, rows = 2) {
+  return '<label class="design-field"><span>' + esc(label) + '</span><textarea name="' + esc(name) +
+    '" rows="' + rows + '">' + esc(value ?? '') + '</textarea></label>';
+}
+
+function changesList(design, catalog) {
+  if (!design.changes?.length && !design.modules?.length)
+    return '<p class="design-empty">No architectural differences yet.</p>';
+  const modules = (design.modules ?? []).map(module => '<li><button type="button" data-design-select-node="' +
+    esc(module.id) + '"><span class="design-change-state add">Proposed module</span><strong>' +
+    esc(module.name) + '</strong><small>' + esc(module.responsibility || module.path || 'Responsibility is undecided') +
+    '</small></button></li>');
+  const changes = (design.changes ?? []).map(change => {
+    const refs = (change.refIds ?? []).map(id => originalRef(catalog, design, id)).filter(Boolean);
+    const source = change.sourceId ?? refs[0]?.sourceId;
+    const target = change.targetId ?? refs[0]?.targetId;
+    return '<li><button type="button" data-design-select-change="' + esc(change.id) +
+      '"><span class="design-change-state ' + esc(change.kind) + '">' + esc(words(change.kind)) +
+      '</span><strong>' + esc(nodeTitle(catalog, source, design)) + ' → ' + esc(nodeTitle(catalog, target, design)) +
+      '</strong><small>' + (refs.length ? refs.length + ' selected reference' + (refs.length === 1 ? '' : 's') :
+        esc(change.operation || 'Design intention')) + '</small></button>' +
+      '<button type="button" class="icon-button" data-design-revert="' + esc(change.id) +
+      '" aria-label="Revert change">' + icon('rotate-ccw', 14) + '</button></li>';
+  });
+  return '<ol class="design-change-list">' + [...modules, ...changes].join('') + '</ol>';
+}
+
+function contractDetails(ref) {
+  const rows = [['Purpose', ref.description], ['Inputs', ref.inputs], ['Outputs', ref.outputs],
+    ['Effects', ref.effects], ['Errors', ref.errors], ['Constraints', ref.constraints], ['Preserve', ref.preserve]]
+    .filter(([, value]) => value?.length)
+    .map(([label, value]) => '<dt>' + label + '</dt><dd>' + esc(Array.isArray(value) ? value.join(', ') : value) + '</dd>');
+  const citations = (ref.evidence ?? []).map(citation =>
+    '<li>' + esc(citation.fileId) + ' · lines ' + esc(citation.startLine) + '–' + esc(citation.endLine) + '</li>');
+  if (!rows.length && !citations.length && !ref.stale) return '';
+  return '<details class="design-contract-detail"><summary>Contract details' +
+    (ref.basis ? ' · ' + esc(words(ref.basis)) : '') + (ref.stale ? ' · Stale evidence' : '') +
+    '</summary><dl>' + rows.join('') + '</dl>' + (citations.length ? '<ul>' + citations.join('') + '</ul>' : '') + '</details>';
+}
+
+function refInspector(item, catalog, design) {
+  const refs = item.refIds.map(id => item.state === 'unchanged'
+    ? catalogIndex(catalog).refById.get(id) ?? originalRef(catalog, design, id)
+    : originalRef(catalog, design, id)).filter(Boolean);
+  return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(nodeTitle(catalog, item.sourceId, design)) + ' → ' +
+    esc(nodeTitle(catalog, item.targetId, design)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
+    esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
+    (refs.length ? '<fieldset class="design-reference-list"><legend>Underlying references</legend>' +
+      refs.map(ref => {
+        const bindings = Array.isArray(ref.bindings)
+          ? ref.bindings.map(binding => typeof binding === 'string' ? binding : binding?.name).filter(Boolean).join(', ')
+          : '';
+        const title = ref.operation || bindings || ref.specifier || words(ref.type);
+        const detail = unique([bindings && bindings !== title ? bindings : '', ref.specifier, ref.sourcePath ?? ref.path ?? ref.fileId ?? ref.id])
+          .join(' · ');
+        return '<label><input type="checkbox" name="design-ref" value="' + esc(ref.id) +
+        '" checked><span><strong>' + esc(title) +
+        '</strong><small>' + esc(detail) + (ref.line ? ':' + ref.line : '') +
+        '</small></span></label>' + contractDetails(ref);
+      }).join('') + '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
+    (item.changes ?? []).map(contractDetails).join('') +
+    '<div class="design-actions">' + (refs.length
+      ? '<button type="button" class="button" data-design-action="redirect">Redirect selected</button>' +
+        '<button type="button" class="button danger" data-design-action="remove-references">Remove selected</button>'
+      : '') + (item.changes ?? []).map(change => '<button type="button" class="subtle-button" data-design-revert="' +
+        esc(change.id) + '">Revert ' + esc(words(change.kind)) + '</button>').join('') +
+    '</div><p class="design-help">Drag either round endpoint to redirect the selected references. The form provides the same operation.</p></section>';
+}
+
+function nodeInspector(node, design) {
+  const proposed = design.modules.find(item => item.id === node.id);
+  if (!proposed) return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' +
+    esc(node.name ?? node.path ?? node.id) + '</h3><p>' + esc(words(node.kind)) +
+    '</p>' + (node.responsibility ? '<p><strong>Agent responsibility' +
+      (node.roleStale ? ' · Stale' : '') + '</strong><br>' + esc(node.responsibility) + '</p>' : '') +
+    '<div class="design-actions"><button type="button" class="button" data-design-action="change-responsibility">Change responsibility</button>' +
+    '<button type="button" class="button primary" data-design-focus="' + esc(node.id) + '">Drill into this area</button>' +
+    '<button type="button" class="button" data-design-explore="' + esc(node.id) + '">Explore observed area</button></div></section>';
+  return '<form class="design-inspector-block design-selection-inspector" tabindex="-1" data-design-form="module"><input type="hidden" name="id" value="' +
+    esc(proposed.id) + '"><label class="design-field"><span>Name</span><input name="name" value="' +
+    esc(proposed.name) + '" required></label><label class="design-field"><span>Expected repository path</span><input name="path" value="' +
+    esc(proposed.path ?? '') + '" placeholder="packages/order-service"></label>' +
+    field('Responsibility', 'responsibility', proposed.responsibility, 3) +
+    field('Notes', 'notes', proposed.notes, 3) + '<div class="design-actions"><button class="button primary">Update module</button>' +
+    '<button class="button danger" type="button" data-design-action="remove-module">Remove module</button></div></form>';
+}
+
+function reportHtml(report) {
+  if (!report) return '';
+  const summary = report.summary ?? {};
+  const assessments = (report.agentResults ?? []).length
+    ? '<details><summary>Agent assessments · ' + report.agentResults.length + '</summary>' +
+      report.agentResults.map(item => '<p class="design-agent-result"><strong>' +
+        esc(item.summary || words(item.kind)) + '</strong>' + (item.stale ? ' · Needs refresh' : '') +
+        '<br>' + esc(item.text) + '</p>').join('') + '</details>'
+    : '';
+  const results = (report.results ?? []).length
+    ? '<ol class="design-result-list">' + report.results.map(item =>
+      '<li><button type="button" data-design-result="' + esc(item.id) + '"><span class="design-change-state ' +
+      esc(item.status) + '">' + esc(words(item.status)) + '</span><strong>' + esc(item.reason) +
+      '</strong><small>' + esc(item.method ? words(item.method) + ' verification' : words(item.kind)) +
+      (item.regressed ? ' · Architectural drift' : item.needsReassessment ? ' · Renew the evidence' : '') +
+      '</small></button></li>').join('') + '</ol>'
+    : '';
+  return '<section class="design-report"><div class="design-progress"><span style="--progress:' +
+    (Number(summary.percent) || 0) + '%"></span></div><strong>' + (Number(summary.percent) || 0) +
+    '% implemented</strong><p>' + (Number(summary.implemented) || 0) + ' of ' +
+    (Number(summary.total) || 0) + ' requirements verified</p>' +
+    (summary.regressed || summary.needsReassessment ? '<p>' + summary.regressed +
+      ' regressed · ' + summary.needsReassessment + ' need fresh evidence</p>' : '') +
+    (report.warnings ?? []).map(item => '<p class="design-warning">' + esc(item) + '</p>').join('') +
+    results + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
+      report.executions.length + ')</summary>' + report.executions.map(run => '<p><code>' + esc(run.command) +
+      '</code> · ' + esc(words(run.status)) + ' · ' + esc(run.scope) + ' scope' +
+      (run.stale ? ' · Older snapshot' : '') + '</p>').join('') + '</details>' : '') +
+    '<button type="button" class="button" data-design-action="checkpoint">Record verification checkpoint</button></section>';
+}
+
+function reconciliationHtml(report, catalog, visible) {
+  if (!report?.reconciliation) return '';
+  const unresolved = [
+    ...Object.entries(report.reconciliation.nodes ?? {}).filter(([, item]) => item.status !== 'matched')
+      .map(([id, item]) => ({ id, kind: 'node', item })),
+    ...Object.entries(report.reconciliation.refs ?? {}).filter(([, item]) => item.status !== 'matched')
+      .map(([id, item]) => ({ id, kind: 'reference', item })),
+  ];
+  if (!unresolved.length) return '';
+  const nodeChoices = visible.nodes.map(node => ({ id: node.id, label: node.name ?? node.path ?? node.id }));
+  const refChoices = unique(visible.edges.flatMap(item => item.refIds))
+    .map(id => catalogIndex(catalog).refById.get(id)).filter(Boolean)
+    .map(ref => ({ id: ref.id, label: ref.operation ?? ref.specifier ?? ref.id }));
+  return '<section class="design-reconciliation"><h3>References to review</h3>' +
+    '<p>Choose a conservative current match, then verify again.</p>' +
+    unresolved.map(({ id, kind, item }) => '<label><span>' + esc(id) + '<small>' +
+      esc(item.detail) + '</small></span><select data-design-binding="' + esc(id) +
+      '"><option value="">Choose ' + kind + '</option>' + (kind === 'node' ? nodeChoices : refChoices)
+        .map(option => '<option value="' + esc(option.id) + '">' + esc(option.label) + '</option>').join('') +
+      '</select></label>').join('') + '</section>';
+}
+
+function promptHtml(prompt, agentRequest, purpose) {
+  if (!prompt) return '';
+  return '<section class="design-prompt"><div><strong>' + esc(words(purpose)) +
+    ' prompt</strong><button type="button" class="icon-button" data-design-action="close-prompt" aria-label="Close prompt">' +
+    icon('x', 14) + '</button></div><textarea readonly rows="14">' + esc(prompt) +
+    '</textarea><button type="button" class="button primary" data-design-action="copy-prompt">' +
+    icon('copy', 14) + 'Copy prompt</button>' + (agentRequest
+      ? '<details><summary>Ask the coding agent to refine this prompt</summary><textarea readonly rows="8">' +
+        esc(agentRequest) + '</textarea><button type="button" class="button" data-design-action="copy-agent-request">' +
+        icon('copy', 14) + 'Copy refinement request</button></details>' : '') + '</section>';
+}
+
+function toolbar(session) {
+  return '<div class="design-file-actions">' +
+    '<button type="button" class="button" data-design-action="new">' + icon('file-plus-2', 14) + 'New</button>' +
+    '<button type="button" class="button" data-design-action="open">' + icon('folder-open', 14) + 'Open</button>' +
+    '<button type="button" class="button" data-design-action="save">' + icon('save', 14) + 'Save</button>' +
+    '<details><summary class="button">' + icon('ellipsis', 14) + 'More</summary><div>' +
+    '<button type="button" data-design-action="save-as">Save As</button>' +
+    '<button type="button" data-design-action="duplicate">Duplicate</button>' +
+    '<button type="button" data-design-action="import">Import copy</button>' +
+    '<button type="button" data-design-action="export">Download copy</button>' +
+    '<button type="button" data-design-action="close">Close design</button></div></details>' +
+    '<span class="design-save-state">' + (session.dirty ? 'Unsaved changes' :
+      session.filename ? 'Saved · ' + esc(session.filename) : 'Local draft') + '</span></div>';
+}
+
+function emptyHtml() {
+  return '<section class="design-empty-state"><span>' + icon('drafting-compass', 30) +
+    '</span><h2>Shape the architecture</h2><p>Create a portable design or open a previous <code>.cthru.json</code> file.</p>' +
+    '<div><button type="button" class="button primary" data-design-action="new">New design</button>' +
+    '<button type="button" class="button" data-design-action="open">Open design</button>' +
+    '<button type="button" class="button" data-design-action="import">Import copy</button></div></section>';
+}
+
+export async function mountDesignEditor(host, options) {
+  let catalog = await options.request('design-catalog');
+  const key = catalog.repository?.remote ?? catalog.repository?.anchor ?? catalog.repository?.name ?? 'repository';
+  const checkDocument = input => {
+    const design = validateDesign(input);
+    const reconciliation = reconcileDesign(design, catalog);
+    if (!reconciliation.compatible)
+      throw new Error('This design belongs to another repository. ' + reconciliation.repository.detail);
+    return design;
+  };
+  const session = options.filesFor
+    ? options.filesFor(key, checkDocument)
+    : createDesignFiles(key, { checkDocument });
+  if (!session.doc) {
+    await session.recover();
+    if (!session.doc && !session.recoveryError)
+      session.replace(newDesign(catalog, (catalog.repository?.name ?? 'Repository') + ' architecture'), '', false);
+  }
+  // Repository reconciliation is intentionally an import/open boundary check. Running it on
+  // every drag or keystroke makes large workspaces pay an O(catalog) cost for layout edits.
+  session.setChecker?.(validateDesign);
+  let focus = options.idx?.getAny?.(session.doc?.layout?.focusId) ?? options.focus;
+  const hasSemanticGroups = () => catalogIndex(catalog).hasGroups;
+  let hierarchy = options.mode === 'semantic' && hasSemanticGroups() ? 'semantic' : 'structural';
+  let mode = session.doc?.layout?.mode ?? 'proposed';
+  let selectedNodeId = '';
+  let selectedEdgeId = '';
+  let filter = '';
+  let edgeFilter = '';
+  let edgeLimit = 30;
+  let report = null;
+  let prompt = '';
+  let agentRequest = '';
+  let purpose = 'implementation';
+  let connector = null;
+  let drag = null;
+  let pan = null;
+  let zoom = session.doc?.layout?.zoom ?? 1;
+  let graphSize = { width: 940, height: 590 };
+  let scrollTimer = null;
+  let dialogReturnFocus = null;
+  let dialogReturnSelector = '';
+  let dead = false;
+
+  const baseModel = () => {
+    try { return options.project?.(focus?.id ?? 'repository', hierarchy) ?? { nodes: [] }; }
+    catch { return { nodes: [] }; }
+  };
+  let lastModel;
+  const model = () => {
+    const base = baseModel();
+    const doc = session.doc;
+    const key = JSON.stringify([mode, filter, selectedEdgeId, doc.modules, doc.changes, doc.baseline, doc.bindings]);
+    if (lastModel?.catalog !== catalog || lastModel.base !== base || lastModel.key !== key)
+      lastModel = { catalog, base, key, value: designEditorModel(catalog, doc, mode, base, filter, selectedEdgeId) };
+    return lastModel.value;
+  };
+  const mutate = (change, semantic = true) => {
+    session.edit(draft => {
+      change(draft);
+      if (semantic) draft.verification = { implementedIds: [], results: [] };
+      return draft;
+    });
+    if (semantic) {
+      report = null;
+      prompt = '';
+      agentRequest = '';
+    }
+    render();
+  };
+  const checkedRefs = () => [...host.querySelectorAll('input[name="design-ref"]:checked')].map(input => input.value);
+  const addChange = value => mutate(design => {
+    const change = {
+      id: uid('change'),
+      refIds: unique(value.refIds ?? []),
+      inputs: value.inputs ?? '',
+      outputs: value.outputs ?? '',
+      errors: value.errors ?? '',
+      ...value,
+    };
+    design.changes.push(change);
+    captureBaseline(design, catalog, unique([...(change.refIds ?? []), change.sourceId, change.targetId]),
+      { parallel: change.kind === 'redirect' || change.kind === 'remove' });
+  });
+  const withCompatibilityCheck = async operation => {
+    session.setChecker?.(checkDocument);
+    try { return await operation(); }
+    finally { session.setChecker?.(validateDesign); }
+  };
+  const verifyActiveDesign = async () => {
+    if (!session.doc) return null;
+    const requested = session.doc;
+    const requestedSnapshot = catalog.snapshotRevision;
+    const next = await options.request('design-report', { design: requested });
+    const stillCurrent = session.doc?.id === requested.id &&
+      session.doc?.revision === requested.revision &&
+      session.doc?.updatedAt === requested.updatedAt &&
+      catalog.snapshotRevision === requestedSnapshot;
+    if (!dead && stillCurrent) {
+      report = next;
+      render();
+    }
+    return next;
+  };
+  const restoreEditorState = () => {
+    if (!session.doc) return;
+    mode = session.doc.layout?.mode ?? 'proposed';
+    zoom = session.doc.layout?.zoom ?? 1;
+    focus = options.idx?.getAny?.(session.doc.layout?.focusId) ?? options.focus;
+    selectedNodeId = selectedEdgeId = '';
+  };
+
+  function render() {
+    if (dead) return;
+    if (!session.doc) {
+      host.innerHTML = emptyHtml();
+      return;
+    }
+    const design = session.doc;
+    const current = model();
+    const lanes = new Map();
+    const flagged = new Map((report?.results ?? []).filter(result => ['conflicting','requires-review'].includes(result.status))
+      .map(result => [result.id, words(result.status)]));
+    const positions = { ...defaultDesignPositions(current.nodes), ...(design.layout?.positions ?? {}) };
+    const selectedNode = current.nodes.find(node => node.id === selectedNodeId);
+    const selectedEdge = current.edges.find(item => item.id === selectedEdgeId);
+    let governedSelection = selectedNode;
+    if (selectedEdge && catalog.rules.length) {
+      const index = catalogIndex(catalog);
+      const sources = selectedEdge.refIds.map(id => originalRef(catalog, design, id)?.sourceId);
+      if (!sources.length) sources.push(selectedEdge.sourceId);
+      governedSelection = { fileIds: unique(sources.flatMap(id => {
+        const source = index.nodeById.get(id);
+        return source?.fileIds ?? [source?.fileId ?? id];
+      })) };
+    }
+    const width = Math.max(940, ...current.nodes.map(node => (positions[node.id]?.x ?? 0) + 225));
+    const height = Math.max(590, ...current.nodes.map(node => (positions[node.id]?.y ?? 0) + 125));
+    graphSize = { width, height };
+    const trail = focus && options.idx ? ancestry(focus, options.idx) : [];
+    const edgeQuery = edgeFilter.trim().toLowerCase();
+    const matchingEdges = current.allEdges.filter(item => [
+      nodeTitle(catalog, item.sourceId, design), nodeTitle(catalog, item.targetId, design),
+      item.operation, item.type, item.id,
+    ].some(value => String(value ?? '').toLowerCase().includes(edgeQuery)));
+    const connectionBrowser = '<details class="design-connection-browser"' + (edgeQuery ? ' open' : '') +
+      '><summary>Browse connections · ' + matchingEdges.length +
+      (current.hiddenEdges ? ' (' + current.hiddenEdges + ' omitted from canvas)' : '') + '</summary>' +
+      '<label>' + icon('search', 13) + '<input data-design-edge-filter value="' + esc(edgeFilter) +
+      '" placeholder="Find an operation or endpoint"></label><ol>' + matchingEdges.slice(0, edgeLimit).map(item =>
+        '<li><button type="button" data-design-browse-edge="' + esc(item.id) + '"><strong>' +
+        esc(nodeTitle(catalog, item.sourceId, design)) + ' → ' + esc(nodeTitle(catalog, item.targetId, design)) +
+        '</strong><small>' + esc(item.operation || words(item.type)) + ' · ' + esc(words(item.state)) +
+        '</small></button></li>').join('') + '</ol>' + (matchingEdges.length > edgeLimit
+        ? '<button type="button" class="button" data-design-action="more-edges">Load ' +
+          Math.min(30, matchingEdges.length - edgeLimit) + ' more</button>' : '') + '</details>';
+    const intentHtml = '<form data-design-form="intent" class="design-intent"><label class="design-field"><span>Status</span><select name="status">' +
+      STATUSES.map(value => '<option' + (value === design.status ? ' selected' : '') + '>' + value + '</option>').join('') +
+      '</select></label>' + field('Objective', 'objective', design.intent.objective, 3) +
+      field('Reasoning', 'reasoning', design.intent.reasoning, 3) +
+      field('Constraints', 'constraints', design.intent.constraints, 3) +
+      field('Behaviour to preserve', 'preserve', design.intent.preserve, 3) +
+      field('Outstanding questions', 'questions', design.intent.questions, 2) +
+      field('Design scope', 'scope', design.intent.scope, 2) +
+      field('Working notes', 'notes', design.intent.notes, 3) +
+      '<button class="button">Update design brief</button></form>';
+    const inspectorHtml = selectedNode ? nodeInspector(selectedNode, design) : selectedEdge
+      ? refInspector(selectedEdge, catalog, design)
+      : '<section class="design-inspector-block"><h3>Proposed changes</h3>' + changesList(design, catalog) + '</section>';
+    const sidebarLead = selectedNode || selectedEdge ? inspectorHtml + intentHtml : intentHtml + inspectorHtml;
+    host.innerHTML = '<section class="design-workspace"><header class="design-header"><div>' +
+      '<span class="design-eyebrow">' + icon('drafting-compass', 15) + 'Architecture Design Mode</span>' +
+      '<input class="design-name" data-design-field="name" value="' + esc(design.name) + '" aria-label="Design name">' +
+      '<small>Revision ' + design.revision + ' · ' + esc(words(design.status)) + '</small></div>' +
+      toolbar(session) + '</header><div class="design-scope-bar"><nav aria-label="Design area">' +
+      trail.map(item => '<button type="button" data-design-focus="' + esc(item.id) + '"' +
+        (item.id === focus?.id ? ' aria-current="page"' : '') + '>' + esc(item.title ?? item.record?.name ?? item.id) + '</button>').join('<span>›</span>') +
+      '</nav><div class="switcher"><button type="button" data-design-hierarchy="structural" aria-pressed="' +
+      (hierarchy === 'structural') + '">Physical</button><button type="button" data-design-hierarchy="semantic" aria-pressed="' +
+      (hierarchy === 'semantic') + '"' + (hasSemanticGroups() ? '' : ' disabled title="No agent-defined feature groups have been submitted yet."') +
+      '>Features</button></div></div><div class="design-command-bar"><div class="switcher">' +
+      MODES.map(value => '<button type="button" data-design-mode="' + value + '" aria-pressed="' +
+        (value === mode) + '" class="' + (value === mode ? 'chosen' : '') + '">' + esc(words(value)) +
+        '</button>').join('') + '</div>' +
+      '<button type="button" class="button" data-design-action="undo"' + (session.canUndo ? '' : ' disabled') + '>' +
+      icon('undo-2', 14) + 'Undo</button><button type="button" class="button" data-design-action="redo"' +
+      (session.canRedo ? '' : ' disabled') + '>' + icon('redo-2', 14) + 'Redo</button>' +
+      '<button type="button" class="button" data-design-action="add-module">' + icon('box', 14) + 'Add module</button>' +
+      '<button type="button" class="button" data-design-action="add-dependency">' + icon('arrow-right', 14) + 'Add dependency</button>' +
+      '<label class="design-search">' + icon('search', 14) + '<input data-design-filter value="' + esc(filter) +
+      '" placeholder="Find a module"></label><button type="button" class="button" data-design-action="rescan">' +
+      icon('refresh-cw', 14) + 'Rescan & verify</button><div class="design-handoff"><select aria-label="Prompt purpose" data-design-purpose>' +
+      ['investigation', 'implementation', 'follow-up'].map(value => '<option value="' + value + '"' +
+        (value === purpose ? ' selected' : '') + '>' + esc(words(value)) + '</option>').join('') +
+      '</select><button type="button" class="button primary" data-design-action="prompt">' +
+      icon('bot', 14) + 'Generate prompt</button></div></div><div class="design-main"><section class="design-canvas-panel">' +
+      '<div class="design-legend"><span><i class="neutral"></i>Existing</span><span><i class="added"></i>Added</span>' +
+      '<span><i class="removed"></i>Removed</span><span><i class="redirected"></i>Redirected</span>' +
+      '<span><i class="proposed"></i>Proposed module</span><div class="design-zoom"><button type="button" data-design-action="zoom-out" aria-label="Zoom out">−</button>' +
+      '<button type="button" data-design-action="fit" aria-label="Fit architecture">Fit</button><button type="button" data-design-action="zoom-in" aria-label="Zoom in">+</button>' +
+      '<small>' + Math.round(zoom * 100) + '%</small></div></div><div class="design-canvas-scroll" tabindex="0" aria-label="Design canvas. Drag empty space to pan, or use the arrow keys.">' +
+      '<div class="design-canvas-stage" style="width:' + Math.ceil(width * zoom) + 'px;height:' + Math.ceil(height * zoom) + 'px">' +
+      '<div class="design-canvas" style="width:' + width + 'px;height:' + height + 'px;transform:scale(' + zoom + ')"><svg width="' + width +
+      '" height="' + height + '" aria-label="' + esc(words(mode)) + ' architecture"><defs><marker id="design-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z"></path></marker></defs>' +
+      current.edges.map(item => renderDesignEdge(item, positions, item.id === selectedEdgeId, lanes,
+        (item.changes ?? []).map(change => flagged.get(change.id)).find(Boolean))).join('') + '</svg>' +
+      current.nodes.map(node => renderDesignNode(node, positions[node.id], node.id === selectedNodeId, flagged.get(node.id))).join('') +
+      renderEndpointHandles(selectedEdge, positions, width, height) +
+      '</div></div></div><div class="design-canvas-foot"><span>' + current.nodes.length + ' modules · ' +
+      current.edges.length + ' of ' + current.allEdges.length + ' connections drawn' +
+      (current.hiddenNodes ? ' · ' + current.hiddenNodes + ' modules outside this view' : '') +
+      '</span><span>Moving a module changes its layout only.</span></div>' + connectionBrowser +
+      '</section><aside class="design-sidebar">' + sidebarLead +
+      designGovernance(design, catalog, governedSelection, report) + reportHtml(report) + reconciliationHtml(report, catalog, current) +
+      promptHtml(prompt, agentRequest, purpose) + '</aside></div></section>';
+    const viewport = host.querySelector('.design-canvas-scroll');
+    if (viewport && design.layout.pan) {
+      viewport.scrollLeft = design.layout.pan.x;
+      viewport.scrollTop = design.layout.pan.y;
+    }
+  }
+
+  function dialogTriggerSelector(kind, initial) {
+    if (initial.id && kind.startsWith('edit-'))
+      return '[data-design-select-change="' + CSS.escape(initial.id) + '"]';
+    const actionName = ({
+      module: 'add-module', dependency: 'add-dependency', redirect: 'redirect',
+      remove: 'remove-references', responsibility: 'change-responsibility',
+    })[kind];
+    return actionName ? '[data-design-action="' + actionName + '"]' : '';
+  }
+
+  function restoreDialogFocus() {
+    const previous = dialogReturnFocus;
+    const selector = dialogReturnSelector;
+    dialogReturnFocus = null;
+    dialogReturnSelector = '';
+    const target = previous?.isConnected ? previous : selector ? host.querySelector(selector) : null;
+    target?.focus?.();
+  }
+
+  function closePopover(restoreFocus = true) {
+    host.querySelector('.design-popover')?.remove();
+    host.querySelector('.design-popover-backdrop')?.remove();
+    if (restoreFocus) restoreDialogFocus();
+    else { dialogReturnFocus = null; dialogReturnSelector = ''; }
+  }
+
+  function revealSelectionInspector() {
+    const inspector = host.querySelector('.design-selection-inspector');
+    if (!inspector) return;
+    const sidebar = host.querySelector('.design-sidebar');
+    if (sidebar) sidebar.scrollTop = 0;
+    inspector.focus?.({ preventScroll: true });
+  }
+
+  function showForm(kind, initial = {}) {
+    closePopover(false);
+    dialogReturnFocus = host.contains(document.activeElement) ? document.activeElement : null;
+    dialogReturnSelector = dialogTriggerSelector(kind, initial);
+    const visibleNodes = model().nodes;
+    const endpointCandidates = (query = '', selected = '') => {
+      const localIds = new Set(visibleNodes.flatMap(node => [node.id, ...(node.fileIds ?? [])]));
+      const index = catalogIndex(catalog);
+      const proposed = (session.doc.modules ?? []).map(node => ({ ...node, kind: 'proposed-module' }));
+      const lowered = query.trim().toLowerCase();
+      let candidates = lowered
+        ? [...index.searchableNodes.filter(item => item.text.includes(lowered)).map(item => item.node),
+          ...proposed.filter(node => [node.name, node.path, node.id].some(value =>
+            String(value ?? '').toLowerCase().includes(lowered)))]
+        : [...localIds].map(id => index.nodeById.get(id)).filter(Boolean).concat(proposed);
+      candidates = [...new Map(candidates.map(node => [node.id, node])).values()].slice(0, 30);
+      const selectedNode = index.nodeById.get(selected) ?? proposed.find(node => node.id === selected);
+      if (selectedNode && !candidates.some(node => node.id === selected)) candidates.unshift(selectedNode);
+      return candidates;
+    };
+    const endpoint = (label, name, selected, keep) => '<label>' + label +
+      '<input type="search" data-design-endpoint-search="' + name + '" placeholder="Find by name, path or ID">' +
+      '<select name="' + name + '" data-design-endpoint-select="' + name + '">' +
+      nodeOptions(endpointCandidates('', selected), selected, keep) + '</select></label>';
+    const referenceChoices = (initial.refIds ?? []).length
+      ? '<fieldset class="design-reference-list"><legend>Underlying references to change</legend>' +
+        initial.refIds.map(id => {
+          const ref = originalRef(catalog, session.doc, id);
+          const bindings = ref?.bindings?.map?.(binding => typeof binding === 'string' ? binding : binding?.name)
+            .filter(Boolean).join(', ');
+          return '<label><input type="checkbox" name="refId" value="' + esc(id) + '" checked><span><strong>' +
+            esc(ref?.operation || bindings || ref?.specifier || id) + '</strong><small>' +
+            esc(ref?.sourcePath ?? ref?.path ?? ref?.fileId ?? '') + (ref?.line ? ':' + ref.line : '') +
+            '</small></span></label>';
+        }).join('') + '</fieldset>'
+      : '';
+    let content;
+    if (kind === 'module') {
+      content = '<label>Name<input name="name" required autofocus></label>' +
+        '<label>Expected repository path<input name="path" placeholder="packages/order-service"></label>' +
+        '<label>Parent area<select name="parentId">' + nodeOptions(model().nodes) + '</select></label>' +
+        '<label>Responsibility<textarea name="responsibility" rows="3"></textarea></label>' +
+        '<label>Notes<textarea name="notes" rows="2"></textarea></label>';
+    } else if (kind === 'responsibility' || kind === 'edit-responsibility') {
+      content = (kind === 'edit-responsibility' ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') +
+        '<input type="hidden" name="sourceId" value="' + esc(initial.sourceId) +
+        '"><label>Responsibility<textarea name="description" rows="4" required>' + esc(initial.description ?? '') + '</textarea></label>';
+    } else if (kind === 'remove' || kind === 'edit-remove') {
+      content = (kind === 'edit-remove' ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') + referenceChoices +
+        '<p class="design-help">Remove ' + (initial.refIds?.length ?? 0) + ' selected underlying reference' +
+        (initial.refIds?.length === 1 ? '' : 's') + '.</p>' +
+        '<label>Reason<textarea name="description" rows="3">' + esc(initial.description ?? '') + '</textarea></label>' +
+        '<label>Constraints<textarea name="constraints" rows="2">' + esc(initial.constraints ?? '') + '</textarea></label>' +
+        '<label>Behaviour to preserve<textarea name="preserve" rows="3">' + esc(initial.preserve ?? '') + '</textarea></label>';
+    } else {
+      const editing = kind === 'edit-change';
+      const redirect = kind === 'redirect' || (editing && initial.kind === 'redirect');
+      const sourceValue = kind === 'redirect' || (redirect && !hasOwn(initial, 'sourceId')) ? '__keep__' : initial.sourceId;
+      const targetValue = kind === 'redirect' || (redirect && !hasOwn(initial, 'targetId')) ? '__keep__' : initial.targetId;
+      content = (editing ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') + referenceChoices +
+        endpoint('Source', 'sourceId', sourceValue, redirect) +
+        endpoint('Target', 'targetId', targetValue, redirect) +
+        '<label>Type<select name="type">' + TYPES.map(type => '<option' +
+        (type === (initial.type ?? 'unknown') ? ' selected' : '') + '>' + type + '</option>').join('') +
+        '</select></label><label>Operation<input name="operation" value="' + esc(initial.operation ?? '') +
+        '"></label><label>Purpose<textarea name="description" rows="3">' + esc(initial.description ?? '') +
+        '</textarea></label><label>Inputs<textarea name="inputs" rows="2" placeholder="Describe the expected input">' + esc(initial.inputs ?? '') + '</textarea></label>' +
+        '<label>Outputs<textarea name="outputs" rows="2" placeholder="Describe the expected output">' + esc(initial.outputs ?? '') + '</textarea></label>' +
+        '<label>Errors<textarea name="errors" rows="2" placeholder="Describe error behavior">' + esc(initial.errors ?? '') + '</textarea></label>' +
+        '<label>Constraints<textarea name="constraints" rows="2">' + esc(initial.constraints ?? '') + '</textarea></label>' +
+        '<label>Behaviour to preserve<textarea name="preserve" rows="2">' + esc(initial.preserve ?? '') + '</textarea></label>';
+    }
+    const title = kind === 'module' ? 'Proposed module' : kind === 'redirect' ? 'Redirect references' :
+      kind === 'remove' || kind === 'edit-remove' ? 'Remove selected references' :
+      kind === 'responsibility' || kind === 'edit-responsibility' ? 'Change responsibility' :
+      kind === 'edit-change' ? 'Edit architectural change' : 'Proposed dependency';
+    const titleId = uid('design-dialog-title');
+    host.insertAdjacentHTML('beforeend', '<div class="design-popover-backdrop" data-design-action="cancel-form" aria-hidden="true"></div>' +
+      '<form class="design-popover" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" data-design-form="' +
+      (kind === 'module' ? 'new-module' : kind) + '"><h3 id="' + esc(titleId) + '">' + esc(title) + '</h3>' +
+      '<p class="design-help">Choose Add or Update to include these fields in the design. Cancel leaves the saved design unchanged.</p>' +
+      content + '<div><button class="button primary">' + (kind === 'edit-change' || kind === 'edit-remove' || kind === 'edit-responsibility' ? 'Update change' :
+        kind === 'redirect' ? 'Redirect' : kind === 'remove' ? 'Remove references' : 'Add change') +
+      '</button><button type="button" class="button" data-design-action="cancel-form">Cancel</button></div></form>');
+    const dialog = host.querySelector('.design-popover');
+    dialog?.querySelector('[autofocus],input:not([type="hidden"]),textarea,select,button')?.focus?.();
+  }
+
+  function updateEndpointSearch(input) {
+    const select = host.querySelector('[data-design-endpoint-select="' + CSS.escape(input.dataset.designEndpointSearch) + '"]');
+    if (!select) return;
+    const selected = select.value;
+    const query = input.value.trim().toLowerCase();
+    const visibleNodes = model().nodes;
+    const localIds = new Set(visibleNodes.flatMap(node => [node.id, ...(node.fileIds ?? [])]));
+    const index = catalogIndex(catalog);
+    const proposed = (session.doc.modules ?? []).map(node => ({ ...node, kind: 'proposed-module' }));
+    let candidates = query
+      ? [...index.searchableNodes.filter(item => item.text.includes(query)).map(item => item.node),
+        ...proposed.filter(node => [node.name, node.path, node.id].some(value =>
+          String(value ?? '').toLowerCase().includes(query)))]
+      : [...localIds].map(id => index.nodeById.get(id)).filter(Boolean).concat(proposed);
+    candidates = [...new Map(candidates.map(node => [node.id, node])).values()].slice(0, 30);
+    const selectedNode = index.nodeById.get(selected) ?? proposed.find(node => node.id === selected);
+    if (selectedNode && !candidates.some(node => node.id === selected)) candidates.unshift(selectedNode);
+    const keep = [...select.options].some(option => option.value === '__keep__');
+    select.innerHTML = nodeOptions(candidates, selected, keep);
+  }
+
+  function commitPendingEditorFields() {
+    const read = (form, name) => form?.elements?.namedItem(name)?.value?.trim?.() ?? '';
+    const intent = host.querySelector('form[data-design-form="intent"]');
+    const moduleForm = host.querySelector('form[data-design-form="module"]');
+    const name = host.querySelector('[data-design-field="name"]')?.value?.trim();
+    const changed = session.edit(design => {
+      const before = JSON.stringify([design.name, design.status, design.intent, design.modules]);
+      if (name) design.name = name;
+      if (intent) {
+        design.status = read(intent, 'status');
+        for (const field of ['objective', 'reasoning', 'constraints', 'preserve', 'questions', 'scope', 'notes'])
+          design.intent[field] = read(intent, field);
+      }
+      if (moduleForm) {
+        const module = design.modules.find(item => item.id === read(moduleForm, 'id'));
+        if (module) {
+          module.name = read(moduleForm, 'name');
+          module.responsibility = read(moduleForm, 'responsibility');
+          module.notes = read(moduleForm, 'notes');
+          const path = read(moduleForm, 'path');
+          if (path) module.path = path;
+          else delete module.path;
+        }
+      }
+      if (JSON.stringify([design.name, design.status, design.intent, design.modules]) !== before)
+        design.verification = { implementedIds: [], results: [] };
+    });
+    if (changed) { report = null; prompt = ''; agentRequest = ''; }
+    return changed;
+  }
+
+  function requireClosedChangeForm() {
+    if (host.querySelector('.design-popover'))
+      throw new Error('Add or cancel the open architectural change before saving, opening another design, or generating a prompt.');
+  }
+
+  async function action(name) {
+    if (name === 'new') {
+      requireClosedChangeForm();
+      if (session.replace(newDesign(catalog, (catalog.repository?.name ?? 'Repository') + ' architecture'))) {
+        restoreEditorState(); render();
+      }
+    } else if (name === 'open') {
+      requireClosedChangeForm();
+      if (await withCompatibilityCheck(() => session.open())) { restoreEditorState(); await verifyActiveDesign(); }
+    }
+    else if (name === 'import') {
+      requireClosedChangeForm();
+      if (await withCompatibilityCheck(() => session.importFile())) { restoreEditorState(); await verifyActiveDesign(); }
+    }
+    else if (name === 'save') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(false)) render(); }
+    else if (name === 'save-as') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(true)) render(); }
+    else if (name === 'duplicate') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.duplicate()) { restoreEditorState(); render(); } }
+    else if (name === 'export') { requireClosedChangeForm(); commitPendingEditorFields(); await session.exportFile(); options.onNotice?.('Downloaded design copy.'); }
+    else if (name === 'close') { requireClosedChangeForm(); commitPendingEditorFields(); if (session.close()) render(); }
+    else if (name === 'undo') {
+      if (session.undo()) { report = null; prompt = ''; agentRequest = ''; }
+      render();
+    }
+    else if (name === 'redo') {
+      if (session.redo()) { report = null; prompt = ''; agentRequest = ''; }
+      render();
+    }
+    else if (name === 'more-edges') { edgeLimit += 30; render(); }
+    else if (name === 'zoom-in') {
+      zoom = Math.min(1.6, Math.round((zoom + .1) * 10) / 10);
+      mutate(design => { design.layout.zoom = zoom; }, false);
+    }
+    else if (name === 'zoom-out') {
+      zoom = Math.max(.55, Math.round((zoom - .1) * 10) / 10);
+      mutate(design => { design.layout.zoom = zoom; }, false);
+    }
+    else if (name === 'fit') {
+      const viewport = host.querySelector('.design-canvas-scroll');
+      if (viewport) zoom = Math.max(.55, Math.min(1, (viewport.clientWidth - 24) / graphSize.width,
+        (viewport.clientHeight - 24) / graphSize.height));
+      session.edit(design => { design.layout.zoom = zoom; design.layout.pan = { x: 0, y: 0 }; });
+      render();
+      host.querySelector('.design-canvas-scroll')?.scrollTo?.({ left: 0, top: 0 });
+    }
+    else if (name === 'add-module') showForm('module');
+    else if (name === 'add-dependency') showForm('dependency');
+    else if (name === 'cancel-form') closePopover();
+    else if (name === 'close-prompt') { prompt = ''; render(); }
+    else if (name === 'redirect') {
+      const item = model().edges.find(edge => edge.id === selectedEdgeId);
+      const selectedRefIds = checkedRefs();
+      const refs = selectedRefIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
+      const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
+      showForm('redirect', {
+        ...(item ?? {}),
+        refIds: selectedRefIds,
+        operation: operations.length === 1 ? operations[0] : '',
+      });
+    } else if (name === 'remove-references') {
+      const item = model().edges.find(edge => edge.id === selectedEdgeId);
+      const refIds = checkedRefs();
+      if (item && refIds.length) showForm('remove', {
+        refIds,
+        description: 'Remove selected ' + words(item.type) + (refIds.length === 1 ? ' reference' : ' references'),
+      });
+    } else if (name === 'remove-module') {
+      const id = selectedNodeId;
+      mutate(design => {
+        const parent = design.modules.find(module => module.id === id)?.parentId;
+        design.modules = design.modules.filter(module => module.id !== id);
+        for (const module of design.modules) if (module.parentId === id) {
+          if (parent) module.parentId = parent;
+          else delete module.parentId;
+        }
+        for (const change of design.changes) {
+          if (change.sourceId === id) change.sourceId = null;
+          if (change.targetId === id) change.targetId = null;
+          if (change.nodeId === id) delete change.nodeId;
+        }
+        delete design.layout.positions[id];
+        delete design.bindings[id];
+      });
+      selectedNodeId = '';
+    } else if (name === 'change-responsibility') showForm('responsibility', { sourceId: selectedNodeId });
+    else if (name === 'rescan') {
+      requireClosedChangeForm();
+      commitPendingEditorFields();
+      if (options.rescan) await options.rescan();
+      if (dead) return;
+      catalog = await options.request('design-catalog');
+      await verifyActiveDesign();
+    } else if (name === 'prompt') {
+      requireClosedChangeForm();
+      commitPendingEditorFields();
+      const requested = session.doc;
+      const response = await options.request('design-prompt', { design: requested, purpose, filename: session.filename });
+      if (dead || session.doc !== requested) return;
+      prompt = response.prompt;
+      agentRequest = response.agentRequest ?? '';
+      render();
+      host.querySelector('.design-prompt textarea')?.focus();
+    } else if (name === 'checkpoint') {
+      if (!report) throw new Error('Verify the current design first.');
+      session.edit(design => { design.verification = verificationCheckpoint(design, report); });
+      render();
+    } else if (name === 'copy-prompt') {
+      await navigator.clipboard.writeText(prompt);
+      options.onNotice?.('Implementation prompt copied.');
+    } else if (name === 'copy-agent-request') {
+      await navigator.clipboard.writeText(agentRequest);
+      options.onNotice?.('Prompt-refinement request copied.');
+    }
+  }
+
+  const onClick = async event => {
+    const trigger = event.target.closest('[data-design-action]');
+    if (trigger) {
+      try { await action(trigger.dataset.designAction); }
+      catch (error) { options.onNotice?.(error.message); }
+      return;
+    }
+    const modeButton = event.target.closest('[data-design-mode]');
+    if (modeButton) {
+      mode = modeButton.dataset.designMode;
+      selectedNodeId = selectedEdgeId = '';
+      mutate(design => { design.layout.mode = mode; }, false);
+      return;
+    }
+    const hierarchyButton = event.target.closest('[data-design-hierarchy]');
+    if (hierarchyButton) {
+      hierarchy = hierarchyButton.dataset.designHierarchy;
+      selectedNodeId = selectedEdgeId = '';
+      render();
+      return;
+    }
+    const focusButton = event.target.closest('[data-design-focus]');
+    if (focusButton) {
+      const next = options.idx?.getAny?.(focusButton.dataset.designFocus);
+      if (next) focus = next;
+      selectedNodeId = selectedEdgeId = '';
+      mutate(design => { design.layout.focusId = focus?.id ?? 'repository'; }, false);
+      return;
+    }
+    const node = event.target.closest('[data-design-select-node]');
+    if (node) {
+      selectedNodeId = node.dataset.designSelectNode;
+      selectedEdgeId = '';
+      render();
+      revealSelectionInspector();
+      return;
+    }
+    const item = event.target.closest('[data-design-select-edge]');
+    if (item) {
+      selectedEdgeId = item.dataset.designSelectEdge;
+      selectedNodeId = '';
+      render();
+      revealSelectionInspector();
+      return;
+    }
+    const browsedEdge = event.target.closest('[data-design-browse-edge]');
+    if (browsedEdge) {
+      selectedEdgeId = browsedEdge.dataset.designBrowseEdge;
+      selectedNodeId = '';
+      render();
+      revealSelectionInspector();
+      return;
+    }
+    const changeButton = event.target.closest('[data-design-select-change]');
+    if (changeButton) {
+      const id = changeButton.dataset.designSelectChange;
+      const change = session.doc.changes.find(item => item.id === id);
+      mode = 'changes';
+      const current = model();
+      selectedEdgeId = current.edges.find(edge => edge.changes?.some(item => item.id === id))?.id ?? '';
+      selectedNodeId = selectedEdgeId ? '' : change?.sourceId ?? change?.targetId ?? '';
+      render();
+      if (change?.kind === 'remove') showForm('edit-remove', change);
+      else if (change?.kind === 'responsibility') showForm('edit-responsibility', change);
+      else if (change) showForm('edit-change', change);
+      return;
+    }
+    const explore = event.target.closest('[data-design-explore]');
+    if (explore) {
+      options.onExplore?.(explore.dataset.designExplore);
+      return;
+    }
+    const revert = event.target.closest('[data-design-revert]');
+    if (revert) mutate(design => {
+      design.changes = design.changes.filter(change => change.id !== revert.dataset.designRevert);
+    });
+    const resultButton = event.target.closest('[data-design-result]');
+    if (resultButton) {
+      const id = resultButton.dataset.designResult;
+      if (id.startsWith('intent:')) {
+        selectedNodeId = selectedEdgeId = '';
+        render();
+        const field = host.querySelector('[name="' + CSS.escape(id.slice('intent:'.length)) + '"]');
+        field?.scrollIntoView?.({ block: 'center' });
+        field?.focus?.();
+        return;
+      }
+      const change = session.doc.changes.find(item => item.id === id);
+      selectedNodeId = session.doc.modules.some(item => item.id === id)
+        ? id
+        : change?.sourceId ?? originalRef(catalog, session.doc, change?.refIds?.[0])?.sourceId ?? '';
+      selectedEdgeId = '';
+      render();
+      revealSelectionInspector();
+    }
+  };
+  const onDoubleClick = event => {
+    const node = event.target.closest('[data-design-select-node]');
+    if (!node) return;
+    const next = options.idx?.getAny?.(node.dataset.designSelectNode);
+    if (!next) return;
+    focus = next;
+    selectedNodeId = selectedEdgeId = '';
+    mutate(design => { design.layout.focusId = focus.id; }, false);
+  };
+
+  const value = (form, name) => form.elements.namedItem(name)?.value?.trim?.() ?? '';
+  const onSubmit = event => {
+    const form = event.target.closest('[data-design-form]');
+    if (!form) return;
+    event.preventDefault();
+    const wasDialog = form.matches('.design-popover');
+    form.querySelector('.design-form-error')?.remove();
+    try {
+      const kind = form.dataset.designForm;
+      const formRefIds = () => [...form.querySelectorAll('[name="refId"]:checked')].map(input => input.value);
+      if (kind === 'governance') {
+      mutate(design => applyDesignGovernance(design, form, catalog));
+    } else if (kind === 'intent') {
+      mutate(design => {
+        design.status = value(form, 'status');
+        for (const name of ['objective', 'reasoning', 'constraints', 'preserve', 'questions', 'scope', 'notes'])
+          design.intent[name] = value(form, name);
+      });
+    } else if (kind === 'new-module') {
+      const id = uid('proposed');
+      const position = nextDesignPosition(model().nodes, session.doc.layout.positions);
+      mutate(design => {
+        design.modules.push({
+          id, name: value(form, 'name'),
+          ...(value(form, 'path') ? { path: value(form, 'path') } : {}),
+          ...(value(form, 'parentId') ? { parentId: value(form, 'parentId') } : {}),
+          responsibility: value(form, 'responsibility'), notes: value(form, 'notes'),
+        });
+        design.layout.positions[id] = position;
+      });
+      selectedNodeId = id;
+      form.remove();
+    } else if (kind === 'module') {
+      mutate(design => {
+        const item = design.modules.find(module => module.id === value(form, 'id'));
+        if (item) {
+          item.name = value(form, 'name');
+          item.responsibility = value(form, 'responsibility');
+          item.notes = value(form, 'notes');
+          if (value(form, 'path')) item.path = value(form, 'path');
+          else delete item.path;
+        }
+      });
+    } else if (kind === 'edit-responsibility') {
+      mutate(design => {
+        const change = design.changes.find(item => item.id === value(form, 'id'));
+        if (!change) throw new Error('This architectural change no longer exists.');
+        change.description = value(form, 'description');
+      });
+    } else if (kind === 'responsibility') {
+      addChange({ kind, sourceId: value(form, 'sourceId'), refIds: [], description: value(form, 'description') });
+      form.remove();
+    } else if (kind === 'edit-remove') {
+      mutate(design => {
+        const change = design.changes.find(item => item.id === value(form, 'id'));
+        if (!change) throw new Error('This architectural change no longer exists.');
+        change.refIds = formRefIds();
+        change.description = value(form, 'description');
+        change.constraints = value(form, 'constraints');
+        change.preserve = value(form, 'preserve');
+        captureBaseline(design, catalog, change.refIds);
+      });
+    } else if (kind === 'remove') {
+      const refIds = formRefIds();
+      addChange({
+        kind: 'remove', refIds,
+        description: value(form, 'description'),
+        constraints: value(form, 'constraints'),
+        preserve: value(form, 'preserve'),
+      });
+      form.remove();
+    } else if (kind === 'edit-change') {
+      const source = value(form, 'sourceId');
+      const target = value(form, 'targetId');
+      mutate(design => {
+        const change = design.changes.find(item => item.id === value(form, 'id'));
+        if (!change) throw new Error('This architectural change no longer exists.');
+        change.type = value(form, 'type') || 'unknown';
+        change.description = value(form, 'description');
+        change.inputs = value(form, 'inputs');
+        change.outputs = value(form, 'outputs');
+        change.errors = value(form, 'errors');
+        change.constraints = value(form, 'constraints');
+        change.preserve = value(form, 'preserve');
+        if (change.kind === 'redirect' && source === '__keep__') delete change.sourceId;
+        else change.sourceId = source || null;
+        if (change.kind === 'redirect' && target === '__keep__') delete change.targetId;
+        else change.targetId = target || null;
+        if (value(form, 'operation')) change.operation = value(form, 'operation');
+        else delete change.operation;
+        if (change.kind === 'redirect') change.refIds = formRefIds();
+        captureBaseline(design, catalog, unique([...(change.refIds ?? []), change.sourceId, change.targetId]));
+      });
+    } else {
+      const item = model().edges.find(edge => edge.id === selectedEdgeId);
+      const source = value(form, 'sourceId');
+      const target = value(form, 'targetId');
+      const change = {
+        kind: kind === 'redirect' ? 'redirect' : 'add',
+        type: value(form, 'type') || item?.type || 'unknown',
+        description: value(form, 'description'),
+        inputs: value(form, 'inputs'),
+        outputs: value(form, 'outputs'),
+        errors: value(form, 'errors'),
+        constraints: value(form, 'constraints'),
+        preserve: value(form, 'preserve'),
+        refIds: kind === 'redirect' ? (formRefIds().length ? formRefIds() : checkedRefs()) : [],
+      };
+      if (kind !== 'redirect' || source !== '__keep__') change.sourceId = source || null;
+      if (kind !== 'redirect' || target !== '__keep__') change.targetId = target || null;
+      if (value(form, 'operation')) change.operation = value(form, 'operation');
+      addChange(change);
+      form.remove();
+      }
+      if (wasDialog) restoreDialogFocus();
+    } catch (error) {
+      form.insertAdjacentHTML('afterbegin', '<p class="design-form-error" role="alert">' + esc(error.message) + '</p>');
+      options.onNotice?.(error.message);
+    }
+  };
+
+  const onChange = event => {
+    if (event.target.matches('[data-design-filter]')) { filter = event.target.value; render(); }
+    else if (event.target.matches('[data-design-edge-filter]')) {
+      edgeFilter = event.target.value;
+      edgeLimit = 30;
+      render();
+    }
+    else if (event.target.matches('[data-design-field="name"]')) {
+      const name = event.target.value;
+      mutate(design => { design.name = name; });
+    } else if (event.target.matches('[data-design-purpose]')) {
+      purpose = event.target.value;
+      if (prompt) { prompt = ''; agentRequest = ''; render(); }
+    }
+    else if (event.target.matches('[data-design-binding]') && event.target.value) {
+      const from = event.target.dataset.designBinding;
+      const to = event.target.value;
+      mutate(design => { design.bindings[from] = to; });
+    }
+  };
+  const onInput = event => {
+    if (event.target.matches('[data-design-endpoint-search]')) updateEndpointSearch(event.target);
+  };
+  function cancelKeyboardConnector(restoreFocus = false) {
+    if (!connector?.keyboard) return false;
+    const prior = connector;
+    connector = null;
+    const port = host.querySelector('[data-design-port="' + CSS.escape(prior.end) + '"][data-node-id="' +
+      CSS.escape(prior.nodeId) + '"]');
+    port?.classList.remove('connecting');
+    port?.setAttribute('aria-pressed', 'false');
+    if (restoreFocus) port?.focus?.();
+    options.onNotice?.(restoreFocus ? 'Connection selection cancelled.' : '');
+    return true;
+  }
+  function activateKeyboardPort(port) {
+    const nodeId = port.dataset.nodeId;
+    const end = port.dataset.designPort;
+    if (!connector?.keyboard) {
+      connector = { kind: 'add', end, nodeId, keyboard: true };
+      port.classList.add('connecting');
+      port.setAttribute('aria-pressed', 'true');
+      options.onNotice?.('Connection start selected. Activate a port on the other module, or press Escape to cancel.');
+      return;
+    }
+    const start = connector;
+    cancelKeyboardConnector(false);
+    if (start.nodeId === nodeId) {
+      options.onNotice?.('Choose a different module for the connection.');
+      port.focus?.();
+      return;
+    }
+    addChange({
+      kind: 'add',
+      sourceId: start.end === 'source' ? start.nodeId : nodeId,
+      targetId: start.end === 'target' ? start.nodeId : nodeId,
+      type: 'unknown', description: 'Connection created on the design canvas', refIds: [],
+    });
+    host.querySelector('[data-design-node="' + CSS.escape(nodeId) + '"] .design-node-main')?.focus?.();
+  }
+  const onKeyDown = event => {
+    const dialog = host.querySelector('.design-popover');
+    if (event.key === 'Escape') {
+      if (dialog) {
+        event.preventDefault();
+        closePopover();
+      } else if (cancelKeyboardConnector(true)) event.preventDefault();
+      return;
+    }
+    const canvas = event.target.closest?.('.design-canvas-scroll');
+    const panDelta = ({ArrowLeft:[-64, 0], ArrowRight:[64, 0], ArrowUp:[0, -64], ArrowDown:[0, 64]})[event.key];
+    if (canvas && panDelta) {
+      event.preventDefault();
+      canvas.scrollBy({ left: panDelta[0], top: panDelta[1] });
+      return;
+    }
+    if (dialog && event.key === 'Tab') {
+      const focusable = [...dialog.querySelectorAll('button,input,select,textarea,[tabindex]:not([tabindex="-1"])')]
+        .filter(element => !element.disabled && element.getClientRects().length);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+    const port = event.target.closest?.('[data-design-port]');
+    if (port && !event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      activateKeyboardPort(port);
+    }
+  };
+  const onScroll = event => {
+    if (!event.target.matches?.('.design-canvas-scroll') || !session.doc) return;
+    const { scrollLeft: x, scrollTop: y } = event.target;
+    const activeId = session.doc.id;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      if (session.doc?.id !== activeId) return;
+      session.edit(design => { design.layout.pan = { x, y }; });
+    }, 120);
+  };
+
+  const onPointerDown = event => {
+    cancelKeyboardConnector(false);
+    const endpoint = event.target.closest('[data-design-endpoint]');
+    const port = event.target.closest('[data-design-port]');
+    if (endpoint) {
+      connector = {
+        kind: 'redirect', end: endpoint.dataset.designEndpoint,
+        item: model().edges.find(edge => edge.id === endpoint.dataset.edgeId),
+        refIds: checkedRefs(),
+      };
+      return;
+    }
+    if (port) {
+      connector = { kind: 'add', end: port.dataset.designPort, nodeId: port.dataset.nodeId };
+      return;
+    }
+    const node = event.target.closest('.design-node');
+    if (!node) {
+      const area = event.target.closest('.design-canvas-scroll');
+      if (area && event.pointerType !== 'touch' && event.button === 0 && !event.target.closest('.design-edge')) {
+        pan = {area, x:event.clientX, y:event.clientY, left:area.scrollLeft, top:area.scrollTop};
+        area.setPointerCapture(event.pointerId);
+      }
+      return;
+    }
+    const position = session.doc.layout.positions[node.dataset.designNode] ?? defaultDesignPositions(model().nodes)[node.dataset.designNode];
+    drag = {
+      id: node.dataset.designNode, x: event.clientX, y: event.clientY, left: position.x, top: position.y, moved: false,
+    };
+    node.setPointerCapture?.(event.pointerId);
+  };
+  const onPointerMove = event => {
+    if (pan) {
+      pan.area.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
+      return;
+    }
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+    drag.moved = true;
+    const node = host.querySelector('[data-design-node="' + CSS.escape(drag.id) + '"]');
+    if (!node) return;
+    node.style.left = Math.max(0, drag.left + (event.clientX - drag.x) / zoom) + 'px';
+    node.style.top = Math.max(0, drag.top + (event.clientY - drag.y) / zoom) + 'px';
+  };
+  const onPointerUp = event => {
+    if (pan) { pan = null; return; }
+    if (drag) {
+      const value = drag;
+      drag = null;
+      const moved = value.moved || Math.hypot(event.clientX - value.x, event.clientY - value.y) >= 5;
+      if (!moved) return;
+      const nextX = Math.max(0, value.left + (event.clientX - value.x) / zoom);
+      const nextY = Math.max(0, value.top + (event.clientY - value.y) / zoom);
+      mutate(design => {
+        design.layout.positions[value.id] = {
+          x: nextX,
+          y: nextY,
+        };
+      }, false);
+      return;
+    }
+    if (!connector) return;
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest?.('[data-design-node]')?.dataset.designNode;
+    if (target && connector.kind === 'add') {
+      addChange({
+        kind: 'add',
+        sourceId: connector.end === 'source' ? connector.nodeId : target,
+        targetId: connector.end === 'target' ? connector.nodeId : target,
+        type: 'unknown', description: 'Connection created on the design canvas', refIds: [],
+      });
+    } else if (target && connector.item && connector.refIds.length) {
+      const refs = connector.refIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
+      const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
+      const change = {
+        kind: 'redirect', refIds: connector.refIds, type: connector.item.type,
+        description: 'Redirect selected ' + words(connector.item.type) +
+          (connector.refIds.length === 1 ? ' reference' : ' references'),
+      };
+      if (operations.length === 1) change.operation = operations[0];
+      change[connector.end === 'source' ? 'sourceId' : 'targetId'] = target;
+      addChange(change);
+    } else if (target && connector.item) {
+      const proposed = connector.item.changes?.find(change => change.kind === 'add');
+      if (proposed) mutate(design => {
+        const change = design.changes.find(item => item.id === proposed.id);
+        if (change) change[connector.end === 'source' ? 'sourceId' : 'targetId'] = target;
+      });
+    }
+    connector = null;
+  };
+
+  host.addEventListener('click', onClick);
+  host.addEventListener('dblclick', onDoubleClick);
+  host.addEventListener('submit', onSubmit);
+  host.addEventListener('change', onChange);
+  host.addEventListener('input', onInput);
+  host.addEventListener('keydown', onKeyDown);
+  host.addEventListener('pointerdown', onPointerDown);
+  host.addEventListener('pointermove', onPointerMove);
+  host.addEventListener('pointerup', onPointerUp);
+  host.addEventListener('scroll', onScroll, true);
+  const cancelPointer = () => { drag = pan = connector = null; };
+  host.addEventListener('pointercancel', cancelPointer);
+  render();
+  if (session.doc && (session.doc.modules.length || session.doc.changes.length || session.doc.intent.objective ||
+      session.doc.baseline.snapshotRevision !== catalog.snapshotRevision))
+    verifyActiveDesign().catch(error => options.onNotice?.(error.message));
+  return {
+    destroy() {
+      dead = true;
+      host.removeEventListener('click', onClick);
+      host.removeEventListener('dblclick', onDoubleClick);
+      host.removeEventListener('submit', onSubmit);
+      host.removeEventListener('change', onChange);
+      host.removeEventListener('input', onInput);
+      host.removeEventListener('keydown', onKeyDown);
+      host.removeEventListener('pointerdown', onPointerDown);
+      host.removeEventListener('pointermove', onPointerMove);
+      host.removeEventListener('pointerup', onPointerUp);
+      host.removeEventListener('scroll', onScroll, true);
+      host.removeEventListener('pointercancel', cancelPointer);
+      clearTimeout(scrollTimer);
+      if (!options.filesFor) session.dispose();
+    },
+    setFocus(area, mapMode = 'structural', selectionId = '') {
+      focus = options.idx?.getAny?.(area) ?? { id: area };
+      hierarchy = mapMode;
+      selectedNodeId = selectionId;
+      if (session.doc) mutate(design => { design.layout.focusId = focus.id; }, false);
+      else render();
+    },
+    hasUnsavedChanges: () => session.dirty,
+    getDesign: () => clone(session.doc),
+    refresh: render,
+  };
+}

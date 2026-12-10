@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "id": "design:checkout-direct",
+  "name": "Keep direct storage access",
+  "revision": 1,
+  "status": "draft",
+  "createdAt": "2026-12-10T13:00:00Z",
+  "updatedAt": "2026-12-10T13:00:00Z",
+  "baseline": {
+    "repository": {
+      "name": "cthru-checkout-example",
+      "anchor": "sha256:a6c6f838778ed2cbc838a0fc9218ba3a25487a67a526ebd14805c8f8c683bbc8"
+    },
+    "snapshotRevision": "sha256:de9731297345f0c7fbe0acd0e1c510233166ae7d7713d943230fefc9cdd3bf2b",
+    "nodes": {
+      "file:checkout%2Fcheckout.js": {
+        "id": "file:checkout%2Fcheckout.js",
+        "kind": "file",
+        "name": "checkout.js",
+        "path": "checkout/checkout.js",
+        "filePath": "checkout/checkout.js",
+        "hash": "sha256:9c7891af17fa96827fdb880c92f126fec80df4b228376edd6a7455c6923cc07c",
+        "parentId": "directory:checkout",
+        "analysisStatus": "parsed",
+        "supported": true,
+        "analysisComplete": true,
+        "dependenciesConfigComplete": true
+      },
+      "file:storage%2Fstorage.js": {
+        "id": "file:storage%2Fstorage.js",
+        "kind": "file",
+        "name": "storage.js",
+        "path": "storage/storage.js",
+        "filePath": "storage/storage.js",
+        "hash": "sha256:b7cfc7a59e67db5a134d58acf2bfa74cdd566f947f7d39c7215ced17087f1ca6",
+        "parentId": "directory:storage",
+        "analysisStatus": "parsed",
+        "supported": true,
+        "analysisComplete": true,
+        "dependenciesConfigComplete": true
+      }
+    },
+    "refs": {
+      "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:0": {
+        "id": "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:0",
+        "sourceId": "file:checkout%2Fcheckout.js",
+        "targetId": "file:storage%2Fstorage.js",
+        "type": "runtime-import",
+        "kind": "import",
+        "specifier": "../storage/storage.js",
+        "line": 1,
+        "bindings": [
+          "submitOrder"
+        ],
+        "basis": "extracted",
+        "sourcePath": "checkout/checkout.js",
+        "targetPath": "storage/storage.js",
+        "sourceHash": "sha256:9c7891af17fa96827fdb880c92f126fec80df4b228376edd6a7455c6923cc07c",
+        "targetHash": "sha256:b7cfc7a59e67db5a134d58acf2bfa74cdd566f947f7d39c7215ced17087f1ca6",
+        "resolution": "internal",
+        "moduleLoad": "runtime"
+      },
+      "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:1": {
+        "id": "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:1",
+        "sourceId": "file:checkout%2Fcheckout.js",
+        "targetId": "file:storage%2Fstorage.js",
+        "type": "runtime-import",
+        "kind": "import",
+        "specifier": "../storage/storage.js",
+        "line": 2,
+        "bindings": [
+          "readReceipt"
+        ],
+        "basis": "extracted",
+        "sourcePath": "checkout/checkout.js",
+        "targetPath": "storage/storage.js",
+        "sourceHash": "sha256:9c7891af17fa96827fdb880c92f126fec80df4b228376edd6a7455c6923cc07c",
+        "targetHash": "sha256:b7cfc7a59e67db5a134d58acf2bfa74cdd566f947f7d39c7215ced17087f1ca6",
+        "resolution": "internal",
+        "moduleLoad": "runtime"
+      }
+    }
+  },
+  "intent": {
+    "objective": "Keep the two existing direct dependencies.",
+    "reasoning": "",
+    "constraints": "",
+    "preserve": "",
+    "questions": "",
+    "scope": "",
+    "notes": ""
+  },
+  "modules": [],
+  "changes": [
+    {
+      "id": "change:keep-both",
+      "kind": "preserve",
+      "refIds": [
+        "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:0",
+        "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:1"
+      ]
+    }
+  ],
+  "layout": {
+    "positions": {},
+    "mode": "proposed"
+  },
+  "governance": {
+    "ruleIds": [],
+    "exceptions": []
+  },
+  "verification": {
+    "implementedIds": [],
+    "results": []
+  },
+  "agentResults": [],
+  "bindings": {}
+}

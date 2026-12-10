@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cthru.dev/schemas/architecture-design-v1.json",
+  "title": "Cthru architecture design",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "name", "revision", "status", "createdAt", "updatedAt", "baseline", "intent", "modules", "changes", "layout", "governance", "verification", "agentResults", "bindings"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "$ref": "#/$defs/text" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["draft", "ready", "implementing", "partial", "verified"] },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "baseline": { "$ref": "#/$defs/baseline" },
+    "intent": { "$ref": "#/$defs/intent" },
+    "modules": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/module" } },
+    "changes": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/change" } },
+    "layout": { "$ref": "#/$defs/layout" },
+    "governance": { "$ref": "#/$defs/governance" },
+    "verification": { "$ref": "#/$defs/verification" },
+    "agentResults": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/agentResult" } },
+    "bindings": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/id" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 1000, "not": { "enum": ["__proto__", "prototype", "constructor"] } },
+    "text": { "type": "string", "minLength": 1, "maxLength": 20000 },
+    "optionalText": { "type": "string", "maxLength": 20000 },
+    "path": { "type": "string", "maxLength": 4000, "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+$" },
+    "stringList": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/id" } },
+    "repository": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": { "name": { "$ref": "#/$defs/text" }, "remote": { "type": "string", "maxLength": 4000 }, "anchor": { "type": "string", "maxLength": 1000 } }
+    },
+    "node": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "name"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "kind": { "$ref": "#/$defs/id" }, "name": { "$ref": "#/$defs/text" },
+        "path": { "$ref": "#/$defs/path" }, "filePath": { "$ref": "#/$defs/path" }, "hash": { "type": "string", "maxLength": 4000 },
+        "parentId": { "$ref": "#/$defs/id" }, "analysisStatus": { "type": "string", "maxLength": 4000 },
+        "supported": { "type": "boolean" }, "analysisComplete": { "type": "boolean" }, "dependenciesConfigComplete": { "type": "boolean" },
+        "incompleteFileCount": { "type": "integer", "minimum": 0 }, "unsupportedFileCount": { "type": "integer", "minimum": 0 },
+        "lineCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "evidence": {
+      "type": "array", "maxItems": 1000,
+      "items": { "type": "object", "additionalProperties": false, "required": ["fileId", "startLine", "endLine"],
+        "properties": { "fileId": { "$ref": "#/$defs/id" }, "startLine": { "type": "integer", "minimum": 1 }, "endLine": { "type": "integer", "minimum": 1 } } }
+    },
+    "contractSide": {
+      "type": "object", "additionalProperties": false, "required": ["summary", "evidence"],
+      "properties": { "summary": { "$ref": "#/$defs/text" }, "evidence": { "$ref": "#/$defs/evidence" } }
+    },
+    "reference": {
+      "type": "object", "additionalProperties": false, "required": ["id", "sourceId", "targetId", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "sourceId": { "$ref": "#/$defs/id" }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "type": { "enum": ["runtime-import", "type-import", "import", "call", "api", "event", "data-access", "unknown"] },
+        "kind": { "type": "string", "maxLength": 4000 }, "operation": { "type": "string", "maxLength": 4000 }, "specifier": { "type": "string", "maxLength": 4000 },
+        "line": { "type": "integer", "minimum": 1 }, "bindings": { "$ref": "#/$defs/stringList" }, "basis": { "type": "string", "maxLength": 4000 },
+        "stale": { "type": "boolean" }, "sourcePath": { "$ref": "#/$defs/path" }, "targetPath": { "$ref": "#/$defs/path" },
+        "sourceHash": { "type": "string", "maxLength": 4000 }, "targetHash": { "type": "string", "maxLength": 4000 },
+        "resolution": { "type": "string", "maxLength": 4000 }, "moduleLoad": { "type": "string", "maxLength": 4000 }, "description": { "type": "string", "maxLength": 4000 },
+        "inputs": { "$ref": "#/$defs/stringList" }, "outputs": { "$ref": "#/$defs/stringList" }, "effects": { "$ref": "#/$defs/stringList" }, "errors": { "$ref": "#/$defs/stringList" },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "contractSides": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "source": { "$ref": "#/$defs/contractSide" }, "target": { "$ref": "#/$defs/contractSide" } } }
+      }
+    },
+    "baseline": {
+      "type": "object", "additionalProperties": false, "required": ["repository", "snapshotRevision", "nodes", "refs"],
+      "properties": {
+        "repository": { "$ref": "#/$defs/repository" }, "snapshotRevision": { "$ref": "#/$defs/id" },
+        "nodes": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/node" } },
+        "refs": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/reference" } }
+      }
+    },
+    "intent": {
+      "type": "object", "additionalProperties": false, "required": ["objective", "reasoning", "constraints", "preserve", "questions", "scope", "notes"],
+      "properties": { "objective": { "$ref": "#/$defs/optionalText" }, "reasoning": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" }, "questions": { "$ref": "#/$defs/optionalText" }, "scope": { "$ref": "#/$defs/optionalText" }, "notes": { "$ref": "#/$defs/optionalText" } }
+    },
+    "module": {
+      "type": "object", "additionalProperties": false, "required": ["id", "name"],
+      "properties": { "id": { "type": "string", "pattern": "^proposed:", "maxLength": 1000 }, "name": { "$ref": "#/$defs/text" }, "path": { "$ref": "#/$defs/path" }, "parentId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" }, "notes": { "$ref": "#/$defs/optionalText" } }
+    },
+    "change": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "refIds"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "kind": { "enum": ["add", "remove", "redirect", "responsibility", "preserve"] },
+        "sourceId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "refIds": { "$ref": "#/$defs/stringList" }, "type": { "enum": ["runtime-import", "type-import", "import", "call", "api", "event", "data-access", "unknown"] },
+        "operation": { "$ref": "#/$defs/optionalText" }, "description": { "$ref": "#/$defs/optionalText" }, "inputs": { "$ref": "#/$defs/optionalText" }, "outputs": { "$ref": "#/$defs/optionalText" },
+        "errors": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" },
+        "nodeId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" }
+      }
+    },
+    "position": { "type": "object", "additionalProperties": false, "required": ["x", "y"], "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
+    "layout": {
+      "type": "object", "additionalProperties": false, "required": ["positions"],
+      "properties": { "positions": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/position" } }, "mode": { "enum": ["current", "proposed", "changes"] }, "focusId": { "$ref": "#/$defs/id" }, "zoom": { "type": "number", "minimum": 0.01, "maximum": 100 }, "pan": { "$ref": "#/$defs/position" } }
+    },
+    "governance": {
+      "type": "object", "additionalProperties": false, "required": ["ruleIds", "exceptions"],
+      "properties": { "ruleFingerprints": { "type": "object", "additionalProperties": { "$ref": "#/$defs/id" } }, "ruleIds": { "$ref": "#/$defs/stringList", "uniqueItems": true }, "exceptions": { "type": "array", "maxItems": 5000, "items": { "type": "object", "additionalProperties": false, "required": ["ruleId", "reason"], "properties": { "ruleId": { "$ref": "#/$defs/id" }, "reason": { "$ref": "#/$defs/text" } } } } }
+    },
+    "verificationResult": {
+      "type": "object", "additionalProperties": false, "required": ["id", "changeId", "status"],
+      "properties": { "id": { "$ref": "#/$defs/id" }, "changeId": { "$ref": "#/$defs/id" }, "status": { "enum": ["implemented", "partial", "outstanding", "conflicting", "requires-review", "unverifiable"] }, "method": { "enum": ["deterministic", "agent"] }, "detail": { "$ref": "#/$defs/optionalText" }, "evidence": { "$ref": "#/$defs/evidence" }, "referenceIds": { "$ref": "#/$defs/stringList" } }
+    },
+    "verification": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "lastVerifiedRevision": { "$ref": "#/$defs/id" }, "verifiedAt": { "type": "string", "format": "date-time" }, "implementedIds": { "$ref": "#/$defs/stringList" },
+        "executionIds": { "$ref": "#/$defs/stringList" },
+        "results": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/verificationResult" } }, "designFingerprint": { "type": "string", "maxLength": 200 },
+        "designRevision": { "type": "integer", "minimum": 1 }, "stateRevision": { "$ref": "#/$defs/id" },
+        "summary": {
+          "type": "object", "additionalProperties": false,
+          "required": ["total", "implemented", "partial", "outstanding", "conflicting", "requires-review", "unverifiable", "verified", "percent", "regressed"],
+          "properties": {
+            "total": { "type": "number", "minimum": 0 }, "implemented": { "type": "number", "minimum": 0 },
+            "partial": { "type": "number", "minimum": 0 }, "outstanding": { "type": "number", "minimum": 0 },
+            "conflicting": { "type": "number", "minimum": 0 }, "requires-review": { "type": "number", "minimum": 0 },
+            "unverifiable": { "type": "number", "minimum": 0 }, "verified": { "type": "number", "minimum": 0 },
+            "regressed": { "type": "number", "minimum": 0 }, "needsReassessment": { "type": "integer", "minimum": 0 }, "percent": { "type": "number", "minimum": 0, "maximum": 100 }
+          }
+        }
+      }
+    },
+    "agentResult": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "text", "designRevision", "snapshotRevision", "createdAt"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "kind": { "enum": ["prompt", "assessment"] }, "purpose": { "type": "string", "maxLength": 2000 }, "requirementId": { "type": "string", "maxLength": 2000 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500000 }, "designRevision": { "type": "integer", "minimum": 1 }, "snapshotRevision": { "$ref": "#/$defs/id" },
+        "stateRevision": { "$ref": "#/$defs/id" }, "designFingerprint": { "type": "string", "maxLength": 200 }, "evidence": { "$ref": "#/$defs/evidence" },
+        "createdAt": { "type": "string", "format": "date-time" }, "stale": { "type": "boolean" }, "source": { "type": "string", "maxLength": 2000 }, "author": { "type": "string", "maxLength": 2000 }, "summary": { "$ref": "#/$defs/optionalText" },
+        "outcome": { "enum": ["supported", "contradicted", "inconclusive"] }
+      },
+      "allOf": [{
+        "if": { "properties": { "kind": { "const": "assessment" } }, "required": ["kind"] },
+        "then": {
+          "required": ["requirementId", "outcome", "evidence"],
+          "properties": { "evidence": { "$ref": "#/$defs/evidence", "minItems": 1 } }
+        },
+        "else": { "not": { "required": ["outcome"] } }
+      }]
+    }
+  }
+}

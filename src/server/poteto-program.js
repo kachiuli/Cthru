@@ -17,7 +17,7 @@ function invalid(message) {
 // Headless operations never acquire the viewer lock or switch its active subject.
 export async function preparePotetoContext(operation, requestedRoot, settings = {}) {
   const root = await realpath(path.resolve(requestedRoot));
-  const needsLocal = ['init', 'instructions', 'review'].includes(operation);
+  const needsLocal = ['init', 'instructions', 'review', 'design'].includes(operation);
   const saved = needsLocal ? (await readSavedCheckout(root))?.state : null;
   const header = await readProjectProfile(root);
   if (header.errors.length) throw invalid(header.errors.join('\n'));
@@ -31,7 +31,7 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
   if (header.present !== portable.present || header.profileRaw !== portable.profileRaw)
     throw Object.assign(new Error('Project profile changed during the scan. Retry the command.'), {code:'RULES_STALE',status:409});
   if (portable.errors.length) throw invalid(portable.errors.join('\n'));
-  if (!portable.present && !['init','instructions'].includes(operation))
+  if (!portable.present && !['init','instructions','design'].includes(operation))
     throw invalid('No .poteto/project.yaml in this checkout. Preview adoption with cthru poteto init --repo .');
   let local = { rules: [], ruleErrors: [] };
   if (needsLocal && (saved || operation === 'init')) {
@@ -45,11 +45,12 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
   const activeRules = operation === 'instructions' && !portable.present ? local.rules : portable.rules;
   const rulesForFreshness = [...portable.rules, ...local.rules.filter(entry =>
     !portable.rules.some(other => other.rule.id === entry.rule.id))];
-  const agentAnalysis = operation === 'review' && saved?.agentAnalysis
+  const agentAnalysis = ['review', 'design'].includes(operation) && saved?.agentAnalysis
     ? markAgentAnalysisStale(saved.agentAnalysis, snapshot, rulesForFreshness, saved.snapshot)
     : undefined;
   const baseline = ['check','review'].includes(operation) ? await readSnapshotBaseline(snapshot) : null;
-  return { root, snapshot, project: portable.profile, rules: activeRules, localRules: local.rules, baseline,
+  return { root, snapshot, project: portable.profile, rules: operation === 'design' ? rulesForFreshness : activeRules, localRules: local.rules, baseline,
+    ...(operation === 'design' && { stateRevision: saved?.stateRevision ?? null, verificationRuns: saved?.verificationRuns ?? [] }),
     localErrors: local.ruleErrors, agentAnalysis,
     repositoryId: repositoryId(snapshot) };
 }

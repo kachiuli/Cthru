@@ -5,6 +5,7 @@ import './lenses.css';
 import './inspector.css';
 import './rule-view.css';
 import './user-guide.css';
+import './design-editor.css';
 import { selectionFragment } from '../viewer-link.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import {
@@ -36,6 +37,7 @@ import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import { renderUserGuide } from './user-guide.js';
+import { showDesignEditor } from './design-host.js';
 import {
   investigationChoices,
   investigationNeedsWorkspaceRefresh,
@@ -57,6 +59,7 @@ const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
 const investigationPage = 'Needs investigation';
+const designPage = 'Architecture design';
 const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
@@ -422,7 +425,7 @@ function restoreMapLink(fragment) {
   neighborhoodId = fields.get('neighborhood') || (!fields.has('focus') && source ? id : '');
   activeRule = view.rules.find(entry => entry.rule.id === fields.get('rule'))?.rule.id ?? '';
   graphTransform = null;
-  page = fields.get('view') === 'investigations' ? investigationPage : mapPage;
+  page = fields.get('view') === 'investigations' ? investigationPage : fields.get('view') === 'design' ? designPage : mapPage;
 }
 
 function syncMapLink() {
@@ -437,7 +440,7 @@ function syncMapLink() {
     neighborhood: neighborhoodId,
     limit: graphNodeLimit > defaultGraphNodes && graphNodeLimit,
     rule: activeRule,
-    view: page === investigationPage ? 'investigations' : false,
+    view: page === investigationPage ? 'investigations' : page === designPage ? 'design' : false,
   });
   replaceMapHistoryState(fragment);
 }
@@ -1437,7 +1440,7 @@ function render() {
     <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong><button class="icon-button nav-close" aria-label="Close navigation" ${action('mobile')}>${icon('x', 20)}</button></div>
     <div class="side-inner"><div class="nav-label">Repository</div>
     <button class="repo-switch" ${action('open')}><span class="repo-icon">${icon('folder-git-2', 18)}</span><strong>${esc(s?.name || 'Open repository')}</strong>${icon('chevrons-up-down', 14)}</button>
-    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
+    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(designPage, 'pencil-ruler')}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
     <div class="nav-label views-label">Poteto lenses</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</nav></div>
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 18)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <button class="nav-scrim" tabindex="-1" aria-label="Dismiss navigation" ${action('mobile')}></button>
@@ -1451,8 +1454,17 @@ function render() {
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${workspaceNotices(s)}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
+  if (page === designPage && s) {
+    showDesignEditor(document.querySelector('#design-host'), {
+      view, idx, focus, selected, mode: graphMode, includeExternal,
+      request: (key, data = {}) => request(key, { stateRevision: view.stateRevision, ...data }),
+      rescan: async () => accept(await request('refresh', {})),
+      onExplore: id => locate(idx.getAny(id?.id ?? id) || focus, false),
+      onNotice: notice,
+    });
+  }
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');
     observedWidth = Math.floor(canvas.getBoundingClientRect().width);

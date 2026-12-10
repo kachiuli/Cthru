@@ -1,5 +1,38 @@
 # Cthru verification
 
+## Portable architecture designs
+
+Tested the working changes based on `20697203783817378eb5fc391b684b3cc773668d` on Windows with Node 24.18.1. Two disposable copies of the Checkout example exercised the host-agent workflow. All source changes used to test drift were confined to those copies.
+
+| Check | Observed result |
+|---|---|
+| Browser to file | Real Chrome opened Checkout, added Order Service, selected just `submitOrder` from two parallel imports and redirected it. Moving a node changed layout alone. Undo and redo restored the selected change. Separate source- and target-endpoint drags preserved their individual selections. |
+| Restart and continuation | The browser downloaded an unfinished design, closed the editor, restarted both Chrome and the local service and imported the file. Notes, positions and the selected reference survived. Save As created a separate alternative with the service-to-storage route. Reopening the first file preserved its earlier state. |
+| Agent using the actual browser download | An independent coding agent consumed the alternative without a model API key. It changed the one Checkout import, added a service module and kept `readReceipt` direct. `node check.mjs` checked receipt absence, order submission, receipt lookup and the missing-ID error. The two affected modules also passed `node --check`. Two structural requirements and two current source-backed assessments satisfied all four requirements in this design. |
+| Regression after implementation | Restoring the direct order import made that redirect outstanding on rescan. The service-to-storage requirement still matched. Two assessments required fresh evidence. The fixture’s behavioural check still passed, and the follow-up prompt identified the architectural regression. The original downloaded proposal had the same SHA-256 before and after implementation. |
+| Published example | The public completed example additionally specifies receipt lookup as an explicit structural requirement. It verified 5/5 after implementation. Restoring the direct order path yielded 2/5, one structural regression and two requirements awaiting fresh evidence. [Report](examples/checkout/verification.json) |
+
+The technical review found that a receipt import could inherit the removed order import’s ordinal ID. Reconciliation now uses binding and route evidence and retains parallel baseline references. The review also identified incomplete named contracts, invalid imported citations and stale Poteto evidence that could overstate progress. The browser review found overlapping drag targets and a blank gutter when fitting the canvas. Endpoint handles now sit above the connections, and zoom is anchored at the top-left corner of the scrollable area. The independent agent handoff caught a Ready design reverting to Draft on Save As. The separate file now keeps its Ready status. That handoff also showed that a passing receipt test could coexist with a regressed architectural requirement.
+
+### Full Shello compatibility check
+
+The authorized, clean local checkout was at `bf1f67d462702e6178d5928a4e19798ceb494672`. In a separate external workspace, `node src/cli.js scan C:/dev/shello-rewrite --budget-mib 96` scanned scope `**` in **37.104 seconds**. The observed fingerprint was `sha256:8cf3a2a0de3b44646f4bb32b86bd9d2a5dc64633774fbd11168f455efc437d4b`.
+
+| Measurement | Result |
+|---|---|
+| Inventory and parsing | 4,157 files, 2,292 parsed, 1,865 unsupported, 0 excluded, 0 skipped and 61,783,338 bytes analyzed |
+| Dependencies | 17,647 structural references, including 13,044 resolved internal and 4,480 external. 28 internal references were unresolved (including 2 workspace references), 11 had incomplete configuration and 84 were computed. Eight had uncertain module-load behaviour. |
+| Browser | Chrome showed 30 overview nodes and drew 45 of 156 connection bundles. The browser listed the other 111. Opening one area showed 17 nodes. The observed map and design editor both loaded without a browser exception. |
+| Portable design | A local design captured one selected import and independently verified its preservation against this checkout. The private design and source stayed outside Cthru. Shello’s dependencies, tests, CI and application were not run. Its working tree remained clean. |
+
+### Repeatable checks
+
+Run `npm test`, `npm run typecheck`, `npm run build`, `npm run test:browser-design` and `npm run test:browser-navigation`. The browser checks use an installed Chrome or Chromium. Set `CHROME_PATH` if it is outside the standard locations. The design test exercises actual upload and download; native file handling, external-write conflicts and cancelled replacements also have focused file-session tests.
+
+The full Node test run passed 288 tests, with zero failures and one Windows symlink test skipped. Type checking and the production build passed. The existing Chrome navigation regression also passed, including restoring focus, selection, pan and zoom through browser history.
+
+The scanner supports JavaScript and TypeScript. Imported behavioural outcomes retain their execution scope. A changed snapshot can require reassessing an unchanged semantic claim. A bare checkout without a portable repository identifier may require the original baseline or manual identity review. [Walkthrough and examples](docs/design-workflow.md)
+
 ## Responsibilities and evidence for each side of a contract
 
 Tested on Windows with Node 24.18.1 using the uncommitted changes based on `995e9fc933db8a4b9ee2b62d066cb1b866ab2956`. The read-only acceptance subject was a clean, full Shello checkout at `bf1f67d462702e6178d5928a4e19798ceb494672`. Its source and saved map stayed outside Cthru. The existing coding agent supplied the analysis without a model API key.

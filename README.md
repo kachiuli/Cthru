@@ -4,6 +4,8 @@ Cthru turns a local JavaScript or TypeScript repository into an interactive arch
 
 Your existing coding agent can add feature groups, plain-language responsibilities, and communication contracts. This workflow uses the agent you are already working with and requires no separate model API key.
 
+Open **Architecture design** from the map to draw a proposed module, change one dependency and keep the other connections intact. Save an unfinished proposal as a portable `.cthru.json` file. Your coding agent can implement it from that file, and Cthru can compare it with a fresh scan.
+
 ## Start here
 
 You need Node.js 22.18 or later in the 22.x series, or Node.js 24 or newer. Run these commands in the Cthru checkout.
@@ -29,6 +31,8 @@ In the browser, choose **User guide** in the header whenever you need a walkthro
 For a remote coding environment, use an authorized port forward or run Cthru and the repository checkout on your own machine. A loopback URL printed on a remote machine is available only on that machine.
 
 ## A useful first session
+
+To try the design workflow on a small example, run `node src/cli.js viewer examples/checkout/subject --view design`. Open the [unfinished Checkout design](examples/checkout/unfinished.cthru.json), inspect the two Checkout → Storage imports and finish the route through Order Service. The [design walkthrough](docs/design-workflow.md) covers saving alternatives, handing a file to an agent and checking for drift.
 
 1. On Cthru’s own map, choose **Search repository** and enter `extractReferences`. Select the function in `src/scanner.js` to see its declaration and source.
 2. Open **Static analysis** to inspect dependencies for that selection. To explore another file, return to **Architecture map** and use the breadcrumbs or search.

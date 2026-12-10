@@ -1,0 +1,41 @@
+import { esc, words } from './items.js';
+
+export function designGovernance(design, catalog, selected, report) {
+  const rules = catalog.rules || [];
+  const known = new Map(rules.map(rule => [rule.id, rule]));
+  const chosen = design.governance.ruleIds;
+  if (!rules.length && !chosen.length) return '';
+  const ids = [...new Set([...chosen, ...known.keys()])];
+  const files = new Set(selected?.fileIds ?? (selected?.fileId ? [selected.fileId] : [selected?.id]));
+  const assessments = report?.governance?.assessments || [];
+  const cards = ids.map(id => {
+    const rule = known.get(id);
+    const applies = rule?.evaluation?.includedFileIds?.some(fid => files.has(fid));
+    const exception = design.governance.exceptions.find(item => item.ruleId === id)?.reason ?? '';
+    const comparisons = assessments.filter(item => item.ruleId === id).map(item =>
+      '<li>' + esc(words(item.status)) + ' · ' + esc(item.changeId) + '</li>').join('');
+    return '<details><summary>' + esc(rule?.title || id) + (applies ? ' · applies here' : '') + '</summary>' +
+      '<p>' + esc(rule?.requirement || 'This saved rule reference is missing from the active workspace.') + '</p>' +
+      (rule ? '<p>' + esc(rule.categories.join(' · ')) + ' · ' + esc(words(rule.evaluation?.status)) + '</p>' : '') +
+      (rule?.evaluation?.findingCount ? '<p>Across the rule scope, ' + rule.evaluation.violationCount +
+        ' confirmed violation findings and ' + rule.evaluation.unresolvedCount + ' unresolved findings.</p>' : '') +
+      (comparisons ? '<ul>' + comparisons + '</ul>' : '') +
+      '<label><input type="checkbox" name="ruleId" value="' + esc(id) + '"' + (chosen.includes(id) ? ' checked' : '') +
+      '> Link this requirement to the design</label>' +
+      '<label>Reason for an intentional exception<textarea data-exception-rule="' + esc(id) +
+      '" rows="2">' + esc(exception) + '</textarea></label></details>';
+  }).join('');
+  return '<details class="design-inspector-block design-governance"><summary>Poteto rules (' + ids.length +
+    ')</summary><form data-design-form="governance">' + cards + '<button class="button">Save rule references</button></form></details>';
+}
+
+export function applyDesignGovernance(design, form, catalog) {
+  const ruleIds = [...form.querySelectorAll('[name="ruleId"]:checked')].map(input => input.value);
+  const exceptions = [...form.querySelectorAll('[data-exception-rule]')].filter(input => input.value.trim())
+    .map(input => ({ruleId: input.dataset.exceptionRule, reason: input.value.trim()}));
+  const linked = [...new Set([...ruleIds, ...exceptions.map(item => item.ruleId)])];
+  const fingerprints = { ...design.governance.ruleFingerprints };
+  for (const rule of catalog.rules) if (linked.includes(rule.id)) fingerprints[rule.id] = rule.fingerprint;
+  design.governance = { ruleIds: linked, exceptions,
+    ruleFingerprints: Object.fromEntries(Object.entries(fingerprints).filter(([id])=>linked.includes(id))) };
+}

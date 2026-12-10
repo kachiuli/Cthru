@@ -11,8 +11,9 @@ import { selectionFragment } from './viewer-link.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
+  design: 'design show|validate|compare|diff|verify|prompt|attach <file>  Portable architecture proposals. Use design help for options.',
   poteto: 'poteto init|instructions|check|review|baseline|sync --repo <path>  Use poteto help for options',
-  viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations]     Open the map or the selected investigation queue',
+  viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations|design]     Open the map, investigation queue or design editor',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
@@ -87,7 +88,7 @@ function decodeCursor(token) {
   return value;
 }
 
-async function health(url) {
+async function health(url, needsDesign = false) {
   let response;
   try {
     response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(2000), redirect: 'error' });
@@ -108,6 +109,8 @@ async function health(url) {
       'VIEWER_MISMATCH'
     );
   }
+  if (needsDesign && info.designSchemaVersion !== 1)
+    fail('Restart the local Cthru service to open Architecture design, or choose a separate CTHRU_PORT and CTHRU_WORKSPACE.', 'VIEWER_MISMATCH');
   if (
     process.env.CTHRU_WORKSPACE &&
     path.relative(path.resolve(process.env.CTHRU_WORKSPACE), info.workspaceBase) !== ''
@@ -117,8 +120,8 @@ async function health(url) {
   return true;
 }
 
-async function ensureViewer(url, mayStart, subject, scanSettings) {
-  if (await health(url)) return false;
+async function ensureViewer(url, mayStart, subject, scanSettings, needsDesign) {
+  if (await health(url, needsDesign)) return false;
   if (!mayStart) fail('Start the local Cthru service with the viewer or scan command.', 'VIEWER_OFFLINE');
   try {
     await access(path.join(installation, 'dist', 'app.js'));
@@ -150,7 +153,7 @@ async function ensureViewer(url, mayStart, subject, scanSettings) {
     const startupDeadline = Date.now() + 180_000;
     while (Date.now() < startupDeadline) {
       await delay(150);
-      if (await health(url)) return true;
+      if (await health(url, needsDesign)) return true;
       if (child.exitCode !== null || child.pid === undefined) break;
     }
     fail(
@@ -224,6 +227,10 @@ function summary(metadata, url) {
 }
 
 async function main() {
+  if (process.argv[2] === 'design') {
+    const { runDesignCli } = await import('./design-cli.js');
+    return runDesignCli(process.argv.slice(3));
+  }
   if (process.argv[2] === 'poteto') {
     const { runPotetoCli } = await import('./poteto-cli.js');
     return runPotetoCli(process.argv.slice(3));
@@ -256,8 +263,8 @@ async function main() {
   if (!command || command === 'help' || values.help)
     return { name: 'Cthru', commands: usage, guide: path.join(installation, 'AGENT-GUIDE.md') };
   if (!Object.hasOwn(usage, command)) fail('Unknown command. Use help.');
-  if (values.view !== undefined && (command !== 'viewer' || values.view !== 'investigations'))
-    fail('Use --view investigations with viewer.');
+  if (values.view !== undefined && (command !== 'viewer' || !['design','investigations'].includes(values.view)))
+    fail('Use --view design or --view investigations with viewer.');
   if (values.category !== undefined && command !== 'query')
     fail('--category is only valid for query investigations.');
   if (values.cursor && !['source', 'search'].includes(command))
@@ -293,7 +300,7 @@ async function main() {
         ...(values.scope && { scope: values.scope }),
       }
     : undefined;
-  const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject, scanSettings);
+  const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject, scanSettings, values.view === 'design');
   let metadata = await api(url, 'meta');
   if (command === 'viewer' || command === 'scan') {
     const same = metadata.root && subject && path.relative(metadata.root, subject) === '';

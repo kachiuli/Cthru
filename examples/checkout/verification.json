@@ -1,0 +1,185 @@
+{
+  "example": "Isolated Checkout acceptance run",
+  "implemented": {
+    "designId": "design:checkout-service",
+    "designRevision": 2,
+    "snapshotRevision": "sha256:a71742f76aa98233787f523eb030f22b9c9f7f6875f9ef5a059081c5a1e7f76e",
+    "summary": {
+      "total": 5,
+      "implemented": 5,
+      "partial": 0,
+      "outstanding": 0,
+      "conflicting": 0,
+      "requires-review": 0,
+      "unverifiable": 0,
+      "verified": 5,
+      "percent": 100,
+      "regressed": 0,
+      "needsReassessment": 0
+    },
+    "results": [
+      {
+        "id": "proposed:order-service",
+        "kind": "module",
+        "status": "implemented",
+        "method": "agent",
+        "reason": "A current source-backed agent assessment supports this requirement. Runtime behavior still depends on recorded execution evidence.",
+        "assessment": {
+          "id": "assessment:order-service-ownership",
+          "outcome": "supported",
+          "evidence": [
+            {
+              "fileId": "file:services%2Forder-service.js",
+              "startLine": 1,
+              "endLine": 1
+            }
+          ]
+        },
+        "evidence": {
+          "nodeIds": [
+            "file:services%2Forder-service.js"
+          ]
+        }
+      },
+      {
+        "id": "change:route-orders",
+        "kind": "redirect",
+        "status": "implemented",
+        "method": "deterministic",
+        "reason": "Every selected dependency follows the requested route and parallel dependencies remain."
+      },
+      {
+        "id": "change:service-to-storage",
+        "kind": "add",
+        "status": "implemented",
+        "method": "deterministic",
+        "reason": "One current dependency matches the proposed endpoints and identifying details.",
+        "evidence": {
+          "referenceIds": [
+            "edge:services%2Forder-service.js:reexport:..%2Fstorage%2Fstorage.js:value:0"
+          ],
+          "nodeIds": [
+            "file:services%2Forder-service.js",
+            "file:storage%2Fstorage.js"
+          ]
+        }
+      },
+      {
+        "id": "change:keep-receipts",
+        "kind": "preserve",
+        "status": "implemented",
+        "method": "deterministic",
+        "reason": "Every selected dependency that must remain is still present.",
+        "evidence": {
+          "referenceIds": [
+            "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:0"
+          ]
+        }
+      },
+      {
+        "id": "intent:preserve",
+        "kind": "intent",
+        "status": "implemented",
+        "method": "agent",
+        "reason": "A current source-backed agent assessment supports this requirement. Runtime behavior still depends on recorded execution evidence.",
+        "assessment": {
+          "id": "assessment:checkout-receipt-behaviour",
+          "outcome": "supported",
+          "evidence": [
+            {
+              "fileId": "file:checkout%2Fcheckout.js",
+              "startLine": 1,
+              "endLine": 10
+            },
+            {
+              "fileId": "file:storage%2Fstorage.js",
+              "startLine": 3,
+              "endLine": 12
+            },
+            {
+              "fileId": "file:check.mjs",
+              "startLine": 4,
+              "endLine": 7
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "afterRestoringDirectOrderImport": {
+    "designId": "design:checkout-service",
+    "designRevision": 2,
+    "snapshotRevision": "sha256:eee1912a786fec1c70f137e66323e25005927cd6c403f904bdf42a80ded00ee2",
+    "summary": {
+      "total": 5,
+      "implemented": 2,
+      "partial": 1,
+      "outstanding": 1,
+      "conflicting": 0,
+      "requires-review": 0,
+      "unverifiable": 1,
+      "verified": 2,
+      "percent": 40,
+      "regressed": 1,
+      "needsReassessment": 2
+    },
+    "results": [
+      {
+        "id": "proposed:order-service",
+        "kind": "module",
+        "status": "partial",
+        "method": "agent",
+        "reason": "The module exists, but its requested responsibility lacks matching current source-backed analysis.",
+        "needsReassessment": true,
+        "evidence": {
+          "nodeIds": [
+            "file:services%2Forder-service.js"
+          ]
+        }
+      },
+      {
+        "id": "change:route-orders",
+        "kind": "redirect",
+        "status": "outstanding",
+        "reason": "The selected dependencies have not been redirected to the requested route.",
+        "regressed": true
+      },
+      {
+        "id": "change:service-to-storage",
+        "kind": "add",
+        "status": "implemented",
+        "method": "deterministic",
+        "reason": "One current dependency matches the proposed endpoints and identifying details.",
+        "evidence": {
+          "referenceIds": [
+            "edge:services%2Forder-service.js:reexport:..%2Fstorage%2Fstorage.js:value:0"
+          ],
+          "nodeIds": [
+            "file:services%2Forder-service.js",
+            "file:storage%2Fstorage.js"
+          ]
+        }
+      },
+      {
+        "id": "change:keep-receipts",
+        "kind": "preserve",
+        "status": "implemented",
+        "method": "deterministic",
+        "reason": "Every selected dependency that must remain is still present.",
+        "evidence": {
+          "referenceIds": [
+            "edge:checkout%2Fcheckout.js:import:..%2Fstorage%2Fstorage.js:value:1"
+          ]
+        }
+      },
+      {
+        "id": "intent:preserve",
+        "kind": "intent",
+        "status": "unverifiable",
+        "method": "agent",
+        "reason": "High-level preserved behavior is not established by structural matching and needs a current source-backed assessment.",
+        "needsReassessment": true
+      }
+    ]
+  }
+}

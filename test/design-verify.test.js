@@ -1,0 +1,515 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { designPrompt } from '../src/design/prompt.js';
+import { verifyDesign } from '../src/design/verify.js';
+import { designAction, designFingerprint } from '../src/server/design-review.js';
+
+const checkout = { id: 'component:checkout', kind: 'component', name: 'Checkout', path: 'src/checkout' };
+const storage = { id: 'component:storage', kind: 'component', name: 'Storage', path: 'src/storage' };
+const service = {
+  id: 'component:order-service', kind: 'component', name: 'Order Service', path: 'src/order-service',
+  responsibility: 'Coordinates order submission.', roleStale: false,
+};
+const submit = {
+  id: 'edge:submit', sourceId: checkout.id, targetId: storage.id,
+  type: 'runtime-import', operation: 'submitOrder', specifier: '../storage/orders.js', line: 8,
+  bindings: ['submitOrder'],
+};
+const receipt = {
+  id: 'edge:receipt', sourceId: checkout.id, targetId: storage.id,
+  type: 'runtime-import', operation: 'getReceipt', specifier: '../storage/receipts.js', line: 9,
+  bindings: ['getReceipt'],
+};
+
+function design() {
+  return {
+    schemaVersion: 1,
+    id: 'design:order-service',
+    name: 'Order Service',
+    revision: 3,
+    status: 'ready',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    baseline: {
+      repository: { name: 'fixture', anchor: 'fixture:anchor' },
+      snapshotRevision: 'snapshot:before',
+      nodes: Object.fromEntries([checkout, storage].map(node => [node.id, node])),
+      refs: { [submit.id]: submit, [receipt.id]: receipt },
+    },
+    intent: {
+      objective: 'Route order submission through an Order Service.',
+      reasoning: 'Keep order coordination out of Checkout.',
+      constraints: 'Do not change receipt retrieval.',
+      preserve: 'Receipt retrieval behavior and result shape.',
+      questions: '',
+      scope: 'Checkout order submission.',
+      notes: '',
+    },
+    modules: [{
+      id: 'proposed:order-service', name: 'Order Service', path: 'src/order-service',
+      responsibility: 'Coordinates order submission.', notes: 'A disconnected draft can be saved.',
+    }],
+    changes: [
+      {
+        id: 'change:redirect-submit', kind: 'redirect', targetId: 'proposed:order-service',
+        refIds: [submit.id], description: 'Send submissions to the Order Service.',
+      },
+      {
+        id: 'change:service-storage', kind: 'add',
+        refIds: [],
+        sourceId: 'proposed:order-service', targetId: storage.id, type: 'runtime-import',
+        operation: 'storeOrder', description: 'The service persists the accepted order.',
+      },
+      {
+        id: 'change:preserve-receipt', kind: 'preserve',
+        refIds: [receipt.id], description: 'Checkout continues retrieving receipts directly.',
+      },
+    ],
+    layout: { positions: { 'proposed:order-service': { x: 420, y: 160 } } },
+    governance: { ruleIds: ['layers'], exceptions: [] },
+    verification: { implementedIds: [], results: [] },
+    agentResults: [],
+    bindings: {},
+  };
+}
+
+function catalog(refs, includeService = false) {
+  return {
+    repository: { name: 'fixture', anchor: 'fixture:anchor' },
+    snapshotRevision: 'snapshot:current',
+    stateRevision: 'state:one',
+    nodes: [checkout, storage, ...(includeService ? [service] : [])],
+    refs,
+    rules: [{ id: 'layers', status: 'no-violation-found', findings: [] }],
+    coverage: {
+      inventoryTruncated: false, partialParsedFiles: 0, skippedByLimit: 0, skippedByError: 0,
+    },
+  };
+}
+
+test('an exact proposed file path matches its module even when it declares functions', () => {
+  const doc = design();
+  doc.modules[0].path = 'services/orders.js';
+  delete doc.modules[0].responsibility;
+  const observed = catalog([]);
+  observed.nodes.push({id:'file:service',kind:'file',path:'services/orders.js'},
+    {id:'symbol:handler',kind:'symbol',filePath:'services/orders.js'});
+  const module = verifyDesign(doc, observed).results[0];
+  assert.equal(module.status, 'implemented');
+  assert.deepEqual(module.evidence.nodeIds, ['file:service']);
+});
+
+test('recorded execution stays separate from architectural conformance', () => {
+  const doc = design(), observed = catalog([]);
+  const run = {id:'verification:checkout', scope:{kind:'repository', fileIds:[], ruleIds:[]},
+    command:'node check.mjs', status:'passed', snapshotRevision:observed.snapshotRevision};
+  observed.executions = [run];
+  const withExecution = designAction(doc, observed);
+  assert.equal(withExecution.executions[0].status, 'passed');
+  assert.equal(withExecution.executions[0].stale, false);
+  assert.equal(withExecution.summary.implemented, 0);
+  observed.snapshotRevision = 'snapshot:after';
+  assert.equal(designAction(doc, observed).executions[0].stale, true);
+});
+
+test('verifies selected redirects and preserves the parallel receipt dependency', () => {
+  const current = verifyDesign(design(), catalog([submit, receipt]));
+  assert.deepEqual(current.results.map(item => item.status), [
+    'outstanding', 'outstanding', 'outstanding', 'implemented', 'unverifiable', 'unverifiable',
+  ]);
+  assert.equal(current.summary.percent, 17);
+
+  const implementedDesign = design();
+  implementedDesign.bindings['proposed:order-service'] = service.id;
+  const redirected = {
+    ...submit, id: 'edge:checkout-service', targetId: service.id, specifier: '../order-service/index.js',
+  };
+  const serviceStorage = {
+    id: 'edge:service-storage', sourceId: service.id, targetId: storage.id,
+    type: 'runtime-import', operation: 'storeOrder',
+  };
+  const complete = verifyDesign(
+    implementedDesign,
+    catalog([redirected, receipt, serviceStorage], true)
+  );
+  assert.deepEqual(complete.results.map(item => item.status), [
+    'implemented', 'implemented', 'implemented', 'implemented', 'unverifiable', 'unverifiable',
+  ]);
+  assert.equal(complete.summary.percent, 67);
+
+  const drift = verifyDesign(
+    { ...implementedDesign, verification: {
+      implementedIds: complete.results.filter(item => item.status === 'implemented').map(item => item.id),
+      results: [],
+      designFingerprint: 'sha256:design',
+      designRevision: implementedDesign.revision,
+    } },
+    catalog([redirected, receipt, serviceStorage, submit], true),
+    { designFingerprint: 'sha256:design' }
+  );
+  assert.equal(drift.results[1].status, 'conflicting');
+  assert.equal(drift.results[1].regressed, true);
+  assert.equal(drift.summary.regressed, 1);
+});
+
+test('redirect verification tolerates ordinal reuse by a provably distinct preserved import', () => {
+  const value = design();
+  value.modules[0].responsibility = '';
+  value.bindings['proposed:order-service'] = service.id;
+  value.changes = [
+    { id: 'change:submit', kind: 'redirect', targetId: service.id, refIds: [submit.id] },
+    { id: 'change:receipt', kind: 'preserve', refIds: [receipt.id] },
+  ];
+  const movedSubmit = { ...submit, id: 'edge:moved-submit', targetId: service.id, specifier: '../order-service/index.js' };
+  const renumberedReceipt = { ...receipt, id: submit.id };
+  const report = verifyDesign(value, catalog([movedSubmit, renumberedReceipt], true));
+  assert.deepEqual(report.results.slice(0, 3).map(item => item.status), ['implemented', 'implemented', 'implemented']);
+});
+
+test('a redirect reports a missing unaffected parallel reference as conflicting', () => {
+  const value = design();
+  value.bindings['proposed:order-service'] = service.id;
+  const redirected = { ...submit, id: 'edge:moved', targetId: service.id };
+  const report = verifyDesign(value, catalog([redirected], true));
+  assert.equal(report.results[1].status, 'conflicting');
+  assert.deepEqual(report.results[1].evidence.missingPreservedReferenceIds, [receipt.id]);
+});
+
+test('ambiguous dependency matches require review instead of claiming implementation', () => {
+  const value = design();
+  value.bindings['proposed:order-service'] = service.id;
+  value.changes = [{
+    id: 'change:add', kind: 'add', sourceId: service.id, targetId: storage.id,
+    type: 'api', refIds: [], description: 'An operation that still needs identity.',
+  }];
+  const report = verifyDesign(value, catalog([
+    { id: 'relationship:a', sourceId: service.id, targetId: storage.id, type: 'api', operation: 'POST /a' },
+    { id: 'relationship:b', sourceId: service.id, targetId: storage.id, type: 'api', operation: 'POST /b' },
+  ], true));
+  assert.equal(report.results.find(item => item.id === 'change:add').status, 'requires-review');
+});
+
+test('responsibility changes remain unverified until current source-backed analysis agrees', () => {
+  const value = design();
+  value.changes = [{
+    id: 'change:responsibility', kind: 'responsibility', sourceId: checkout.id,
+    refIds: [], description: 'Collects payment details.',
+  }];
+  assert.equal(verifyDesign(value, catalog([])).results.find(item => item.id === 'change:responsibility').status, 'unverifiable');
+  const matching = catalog([]);
+  matching.nodes = [{ ...checkout, responsibility: 'Collects payment details.' }, storage];
+  assert.equal(verifyDesign(value, matching).results.find(item => item.id === 'change:responsibility').status, 'implemented');
+});
+
+test('generated implementation and follow-up prompts preserve intent and omit visual layout', () => {
+  const value = design();
+  const report = verifyDesign(value, catalog([submit, receipt]));
+  const implementation = designPrompt(value, report, 'implementation');
+  assert.match(implementation, /Order Service\.cthru\.json/);
+  assert.match(implementation, /edge:submit/);
+  assert.match(implementation, /bindings submitOrder/);
+  assert.match(implementation, /specifier \.\.\/storage\/orders\.js/);
+  assert.match(implementation, /edge:receipt/);
+  assert.match(implementation, /Checkout → Order Service/);
+  assert.match(implementation, /Coordinates order submission/);
+  assert.match(implementation, /Do not change receipt retrieval/);
+  assert.match(implementation, /selected underlying reference IDs/);
+  assert.doesNotMatch(implementation, /420|positions|zoom|colour/i);
+
+  const followUp = designPrompt(value, report, 'follow-up');
+  assert.match(followUp, /change:redirect-submit/);
+  assert.match(followUp, /change:service-storage/);
+  assert.doesNotMatch(followUp, /### change:preserve-receipt/);
+  assert.doesNotMatch(followUp, /change:preserve-receipt: implemented/);
+  assert.match(followUp, /cthru design verify "Order Service\.cthru\.json" --repo <checkout>/);
+  assert.match(designPrompt(value, report, 'investigation'), /Source modification requires separate user authorization/);
+});
+
+test('free-standing intent, constraints, preservation and questions remain explicit open requirements', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [];
+  value.intent.questions = 'Which retry policy is acceptable?';
+  const report = verifyDesign(value, catalog([]));
+  assert.deepEqual(report.results.map(item => [item.id, item.status]), [
+    ['intent:objective', 'unverifiable'],
+    ['intent:constraints', 'unverifiable'],
+    ['intent:preserve', 'unverifiable'],
+    ['intent:questions', 'requires-review'],
+  ]);
+  assert.equal(report.summary.percent, 0);
+  const prompt = designPrompt(value, report, 'follow-up');
+  assert.match(prompt, /intent:objective: unverifiable/);
+  assert.match(prompt, /intent:questions: requires-review/);
+});
+
+test('high-level change constraints cannot be certified by a matching edge alone', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:guarded-add', kind: 'add', refIds: [], sourceId: checkout.id, targetId: storage.id,
+    type: 'runtime-import', operation: 'submitOrder', constraints: 'Authentication remains enforced.',
+  }];
+  const report = verifyDesign(value, catalog([submit, receipt]));
+  assert.equal(report.results[0].status, 'partial');
+  assert.equal(report.results[0].assessmentEligible, true);
+  assert.match(report.results[0].reason, /constraint/i);
+});
+
+test('unknown prompt purposes are rejected and large prompts stay bounded', () => {
+  assert.throws(() => designPrompt(design(), null, 'deploy'), /Unknown design prompt purpose/);
+  const value = design();
+  value.changes = Array.from({ length: 200 }, (_, index) => ({
+    id: `change:${index}`, kind: 'add', sourceId: checkout.id, targetId: storage.id,
+    refIds: [], description: 'x'.repeat(500),
+  }));
+  const prompt = designPrompt(value);
+  assert.ok(prompt.length <= 28_000);
+  assert.match(prompt, /Summary truncated/);
+});
+
+test('foreign repositories fail closed and incomplete scopes cannot certify removal', () => {
+  const foreign = catalog([submit, receipt]);
+  foreign.repository.anchor = 'other:anchor';
+  const incompatible = verifyDesign(design(), foreign);
+  assert.ok(incompatible.results.every(item => item.status === 'requires-review'));
+
+  const value = design();
+  value.modules = [];
+  value.changes = [{ id: 'change:remove', kind: 'remove', refIds: [submit.id] }];
+  const incomplete = catalog([receipt]);
+  incomplete.coverage.skippedByLimit = 1;
+  const report = verifyDesign(value, incomplete);
+  assert.equal(report.results[0].status, 'unverifiable');
+  assert.match(report.results[0].reason, /incomplete structural source scope/);
+
+  const configIncomplete = catalog([receipt]);
+  configIncomplete.nodes = configIncomplete.nodes.map(node =>
+    node.id === checkout.id
+      ? { ...node, analysisComplete: true, dependenciesConfigComplete: false }
+      : node
+  );
+  assert.equal(verifyDesign(value, configIncomplete).results[0].status, 'unverifiable');
+  const computed = catalog([receipt, { id:'edge:computed', sourceId:checkout.id, targetId:null,
+    resolution:'unresolved', type:'runtime-import' }]);
+  assert.equal(verifyDesign(value, computed).results[0].status, 'unverifiable');
+});
+
+test('semantic relationships require current evidence and requested contract details', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:http', kind: 'add', refIds: [], sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders', inputs: 'OrderDraft', outputs: 'OrderReceipt',
+  }];
+  const observed = {
+    id: 'relationship:orders', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders', basis: 'documented', stale: false,
+    inputs: ['OrderDraft'], outputs: [],
+  };
+  const partial = verifyDesign(value, catalog([observed]));
+  assert.equal(partial.results[0].status, 'partial');
+  assert.equal(partial.results[0].method, 'agent');
+  const complete = verifyDesign(value, catalog([{ ...observed, outputs: ['OrderReceipt'] }]));
+  assert.equal(complete.results[0].status, 'implemented');
+  assert.equal(complete.results[0].method, 'agent');
+  const stale = verifyDesign(value, catalog([{ ...observed, stale: true }]));
+  assert.equal(stale.results[0].status, 'outstanding');
+
+  const substringOnly = verifyDesign(value, catalog([{ ...observed, outputs: ['OrderReceiptEnvelope'] }]));
+  assert.equal(substringOnly.results[0].status, 'partial');
+  const wrongCase = verifyDesign(value, catalog([{ ...observed, operation: 'post /orders', outputs: ['OrderReceipt'] }]));
+  assert.equal(wrongCase.results[0].status, 'outstanding');
+});
+
+test('another explicit redirect does not become an implicit preservation requirement', () => {
+  const value = design();
+  value.modules[0].responsibility = '';
+  value.bindings['proposed:order-service'] = service.id;
+  value.changes = [
+    { id: 'change:submit', kind: 'redirect', targetId: service.id, refIds: [submit.id] },
+    { id: 'change:receipt', kind: 'redirect', targetId: service.id, refIds: [receipt.id] },
+  ];
+  const movedSubmit = { ...submit, id: 'edge:moved-submit', targetId: service.id, specifier: '../order-service/index.js' };
+  const movedReceipt = { ...receipt, id: 'edge:moved-receipt', targetId: service.id, specifier: '../order-service/index.js' };
+  const report = verifyDesign(value, catalog([movedSubmit, movedReceipt], true));
+  assert.deepEqual(report.results.slice(0, 3).map(item => item.status), ['implemented', 'implemented', 'implemented']);
+});
+
+test('Poteto boundary assessments expose potential, current and exception states', () => {
+  const checkoutFile = {
+    id: 'file:checkout.ts', kind: 'file', name: 'checkout.ts', path: 'src/checkout/checkout.ts',
+    analysisStatus: 'parsed', supported: true, analysisComplete: true, dependenciesConfigComplete: true,
+  };
+  const storageFile = {
+    id: 'file:storage.ts', kind: 'file', name: 'storage.ts', path: 'src/storage/storage.ts',
+    analysisStatus: 'parsed', supported: true, analysisComplete: true, dependenciesConfigComplete: true,
+  };
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:forbidden', kind: 'add', refIds: [], sourceId: checkoutFile.id,
+    targetId: storageFile.id, type: 'runtime-import', operation: 'submitOrder',
+  }];
+  value.governance.exceptions = [{ ruleId: 'layers', reason: 'Temporary migration path.' }];
+  const rule = {
+    id: 'layers', title: 'Layer boundary', requirement: 'Checkout cannot import storage.',
+    include: ['src/checkout/**'], exclude: [],
+    check: { kind: 'forbid-import', targets: ['src/storage/**'] },
+    evaluation: { status: 'no-violation-found', includedFileIds: [checkoutFile.id], findings: [] },
+  };
+  const base = catalog([]);
+  base.nodes.push(checkoutFile, storageFile);
+  base.rules = [rule];
+  const potential = verifyDesign(value, base);
+  const assessment = potential.governance.assessments[0];
+  assert.equal(assessment.status, 'potential-violation');
+  assert.equal(assessment.exception, 'Temporary migration path.');
+
+  const edge = {
+    id: 'edge:forbidden', sourceId: checkoutFile.id, targetId: storageFile.id,
+    type: 'runtime-import', operation: 'submitOrder', basis: 'extracted',
+  };
+  const current = structuredClone(base);
+  current.refs = [edge];
+  current.rules[0].evaluation.findings = [{ status: 'violation-found', edgeId: edge.id }];
+  assert.equal(verifyDesign(value, current).governance.assessments[0].status, 'current-violation');
+});
+
+test('stale Poteto rules and uncertain import intent remain advisory', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:uncertain', kind: 'add', refIds: [], sourceId: checkout.id,
+    targetId: storage.id, type: 'import', operation: 'submitOrder',
+  }];
+  const rule = {
+    id: 'layers', title: 'Layer boundary', requirement: 'Checkout cannot import storage.',
+    include: ['src/checkout/**'], exclude: [], stale: false,
+    check: { kind: 'forbid-import', targets: ['src/storage/**'] },
+    evaluation: { status: 'no-violation-found', evaluatedRevision: 'snapshot:current', findings: [] },
+  };
+  const current = catalog([]);
+  current.nodes = [
+    { ...checkout, kind: 'file', path: 'src/checkout/checkout.ts', analysisStatus: 'parsed', supported: true },
+    { ...storage, kind: 'file', path: 'src/storage/storage.ts', analysisStatus: 'parsed', supported: true },
+  ];
+  current.rules = [rule];
+  assert.equal(verifyDesign(value, current).governance.assessments[0].status, 'requires-review');
+  current.rules[0].stale = true;
+  value.changes[0].type = 'runtime-import';
+  const stale = verifyDesign(value, current);
+  assert.equal(stale.governance.assessments[0].status, 'requires-review');
+  assert.ok(stale.warnings.some(message => /rule layers.*stale/i.test(message)));
+
+  current.rules[0].stale = false;
+  current.rules[0].evaluation.status = 'violation-found';
+  current.rules[0].evaluation.findingCount = 2;
+  const debt = verifyDesign(value, current);
+  assert.ok(debt.warnings.some(message => /2 violation findings/.test(message)));
+});
+
+test('duplicate, contradictory and cyclic proposals are surfaced as warnings', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [
+    { id: 'change:a', kind: 'redirect', refIds: [submit.id], targetId: checkout.id },
+    { id: 'change:b', kind: 'remove', refIds: [submit.id] },
+    { id: 'change:c', kind: 'add', refIds: [], sourceId: storage.id, targetId: checkout.id,
+      type: 'runtime-import' },
+    { id: 'change:d', kind: 'add', refIds: [], sourceId: storage.id, targetId: checkout.id,
+      type: 'runtime-import' },
+  ];
+  const report = verifyDesign(value, catalog([submit, receipt]));
+  assert.ok(report.warnings.some(message => /contradictory/.test(message)));
+  assert.ok(report.warnings.some(message => /same route/.test(message)));
+  assert.ok(report.warnings.some(message => /dependency cycle/.test(message)));
+});
+
+test('only current cited assessments can resolve semantic-only verification', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:responsibility', kind: 'responsibility', refIds: [], nodeId: checkout.id,
+    responsibility: 'Collects payment details.',
+  }];
+  const assessment = {
+    id: 'assessment:responsibility',
+    kind: 'assessment',
+    requirementId: 'change:responsibility',
+    outcome: 'supported',
+    designRevision: value.revision,
+    snapshotRevision: 'snapshot:current',
+    stateRevision: 'state:one',
+    designFingerprint: 'sha256:current-design',
+    stale: false,
+    evidence: [{ fileId: 'file:checkout.ts', startLine: 1, endLine: 8 }],
+  };
+  const current = catalog([]);
+  current.nodes.push({
+    id: 'file:checkout.ts', kind: 'file', name: 'checkout.ts', path: 'src/checkout.ts', lineCount: 20,
+    analysisStatus: 'parsed', supported: true, analysisComplete: true, dependenciesConfigComplete: true,
+  });
+  const fresh = verifyDesign(value, current, {
+    designFingerprint: 'sha256:current-design',
+    currentAssessments: [assessment],
+  });
+  assert.equal(fresh.results[0].status, 'implemented');
+  assert.equal(fresh.results[0].method, 'agent');
+  assert.match(fresh.results[0].reason, /Runtime behavior still depends/);
+
+  const stale = verifyDesign(value, current, {
+    designFingerprint: 'sha256:current-design',
+    currentAssessments: [{ ...assessment, stale: true }],
+  });
+  assert.equal(stale.results[0].status, 'unverifiable');
+
+  const missingState = verifyDesign(value, current, {
+    designFingerprint: 'sha256:current-design',
+    currentAssessments: [{ ...assessment, stateRevision: undefined }],
+  });
+  assert.equal(missingState.results[0].status, 'unverifiable');
+
+  const contradicted = verifyDesign(value, current, {
+    designFingerprint: 'sha256:current-design',
+    currentAssessments: [{ ...assessment, outcome: 'contradicted' }],
+  });
+  assert.equal(contradicted.results[0].status, 'conflicting');
+});
+
+test('imported assessment citations must resolve to exact current source ranges', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:responsibility', kind: 'responsibility', refIds: [], nodeId: checkout.id,
+    responsibility: 'Collects payment details.',
+  }];
+  const fingerprint = designFingerprint(value);
+  value.agentResults = [{
+    id: 'assessment:spoofed', kind: 'assessment', requirementId: 'change:responsibility',
+    outcome: 'supported', text: 'Claimed without real evidence.', designRevision: value.revision,
+    snapshotRevision: 'snapshot:current', stateRevision: 'state:one', designFingerprint: fingerprint,
+    evidence: [{ fileId: 'file:missing.ts', startLine: 500, endLine: 500 }],
+    createdAt: '2026-01-01T00:00:00.000Z',
+  }];
+  const report = designAction(value, catalog([]));
+  assert.equal(report.results[0].status, 'unverifiable');
+  assert.equal(report.agentResults[0].stale, true);
+});
+
+test('persisted checkpoints detect proposed-module drift as a regression', () => {
+  const value = design();
+  value.modules[0].responsibility = '';
+  value.changes = [];
+  value.bindings['proposed:order-service'] = service.id;
+  value.verification = {
+    implementedIds: ['proposed:order-service'], results: [], designFingerprint: 'sha256:design',
+    designRevision: value.revision,
+  };
+  const drifted = catalog([]);
+  const report = verifyDesign(value, drifted, { designFingerprint: 'sha256:design' });
+  assert.equal(report.results[0].status, 'outstanding');
+  assert.equal(report.results[0].regressed, true);
+  assert.equal(report.summary.regressed, 1);
+});

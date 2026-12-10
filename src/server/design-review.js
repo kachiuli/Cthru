@@ -1,0 +1,91 @@
+import { createHash } from 'node:crypto';
+import { validateDesign, reconcileDesign } from '../design/document.js';
+import { exactCitation, verifyDesign } from '../design/verify.js';
+import { designPrompt } from '../design/prompt.js';
+import { verificationRecordApplies } from '../verification-record.js';
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  return value;
+}
+
+export function designFingerprint(doc) {
+  const content = ['id','name','baseline','intent','modules','changes','governance','bindings']
+    .map(key => doc[key]);
+  return 'sha256:' + createHash('sha256').update(JSON.stringify(canonical(content))).digest('hex');
+}
+
+function hasExactCurrentCitations(result, catalog) {
+  if (result.kind !== 'assessment') return true;
+  if (!Array.isArray(result.evidence) || !result.evidence.length) return false;
+  return result.evidence.every(citation => exactCitation(catalog, citation));
+}
+
+export function designAction(input, catalog, purpose = null, filename = '') {
+  const design = validateDesign(input);
+  const fingerprint = designFingerprint(design);
+  const reconciliation = reconcileDesign(design, catalog);
+  const stale = result => result.designRevision !== design.revision ||
+    result.designFingerprint !== fingerprint || result.snapshotRevision !== catalog.snapshotRevision ||
+    Boolean(catalog.stateRevision != null && result.stateRevision !== catalog.stateRevision) ||
+    !hasExactCurrentCitations(result, catalog);
+  const agentResults = (design.agentResults || []).map(result => ({ ...result, stale: stale(result) }));
+  const currentAssessments = agentResults.filter(result => result.kind === 'assessment' && !result.stale && result.evidence?.length);
+  const report = verifyDesign(design, catalog, { reconciliation, designFingerprint: fingerprint, currentAssessments });
+  for (const rule of catalog.rules || []) {
+    const saved = design.governance.ruleFingerprints?.[rule.id];
+    if (saved && saved !== rule.fingerprint)
+      report.warnings.push('Poteto rule ' + rule.id + ' changed since it was linked. Review its current requirements.');
+  }
+  const subjects = new Set(Object.values(reconciliation.nodes).map(match => match.id).filter(Boolean));
+  const modulePaths = new Set(design.modules.map(module => module.path).filter(Boolean));
+  const files = new Set();
+  for (const node of catalog.nodes) if (subjects.has(node.id) || modulePaths.has(node.path)) {
+    for (const file of node.fileIds ?? [node.fileId ?? node.id]) files.add(file);
+  }
+  const executionIds = new Set(design.verification.executionIds ?? []);
+  const executions = reconciliation.compatible ? (catalog.executions ?? []).filter(run =>
+    executionIds.has(run.id) || verificationRecordApplies(run, files) ||
+    run.scope.ruleIds.some(rule => design.governance.ruleIds.includes(rule)))
+    .map(({id,command,status,scope,snapshotRevision}) => ({id,command,status,scope:scope.kind,
+      snapshotRevision, stale:snapshotRevision !== catalog.snapshotRevision})) : [];
+  const output = { ...report, reconciliation, executions, designId: design.id, designRevision: design.revision,
+    designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision,
+    agentResults };
+  if (purpose) {
+    if (!['investigation','implementation','follow-up'].includes(purpose)) throw new Error('Unknown prompt purpose.');
+    const handoff = [
+      'Read the attached .cthru.json design and inspect the current checkout with Cthru.',
+      'Run cthru design diff FILE --repo CHECKOUT. Investigate only the selected references, affected interfaces and applicable Poteto rules.',
+      'Return a refined implementation prompt with exact current source citations, migration steps, proposed acceptance checks and remaining decisions. Keep observed source evidence separate from any check you actually executed; a citation is not a passing test result. Wait for a separate implementation instruction before editing source.',
+      'To save the refinement, use the revision fields from the diff in a result JSON and run cthru design attach FILE RESULT.json --repo CHECKOUT --out REVIEWED.cthru.json.',
+      'Requested design ' + design.id + ', revision ' + design.revision + ', source ' + catalog.snapshotRevision + '.',
+    ].join('\n');
+    return { prompt: designPrompt(design, output, purpose, filename), agentRequest: handoff, designId: design.id, designRevision: design.revision,
+      designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision };
+  }
+  return output;
+}
+
+export function compareDesigns(a, b) {
+  const left = validateDesign(a), right = validateDesign(b);
+  const { compatible } = reconcileDesign(left, {repository: right.baseline.repository, snapshotRevision: right.baseline.snapshotRevision,
+    nodes: Object.values(right.baseline.nodes), refs: Object.values(right.baseline.refs), rules: []});
+  if (!compatible) throw new Error('The two designs concern different repositories.');
+  const deltas = {};
+  for (const field of ['modules','changes']) {
+    const before = new Map(left[field].map(value => [value.id,value]));
+    const after = new Map(right[field].map(value => [value.id,value]));
+    deltas[field] = {
+      added: right[field].filter(value => !before.has(value.id)), removed: left[field].filter(value => !after.has(value.id)),
+      modified: right[field].filter(value => before.has(value.id) &&
+        JSON.stringify(canonical(value)) !== JSON.stringify(canonical(before.get(value.id))))
+        .map(value => ({ before: before.get(value.id), after: value })),
+    };
+  }
+  const changedIntent = Object.keys(left.intent).filter(key => left.intent[key] !== right.intent[key]);
+  return { left: left.name, right: right.name, ...deltas, changedIntent, governanceChanged:
+    JSON.stringify(canonical(left.governance)) !== JSON.stringify(canonical(right.governance)) };
+}

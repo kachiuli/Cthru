@@ -1,0 +1,78 @@
+# Design, implement and verify an architecture
+
+Start in Cthru with `npm ci` and `npm run build`. You can try this walkthrough on the [Checkout example](../examples/checkout/subject). Copy that example to a temporary directory before asking an agent to change it. Keep the design files beside that directory.
+
+1. **Explore.** Run `node src/cli.js viewer /path/to/checkout` and open the printed address. Find Checkout and Storage. Checkout imports two operations from Storage, one for submitting orders and one for reading receipts.
+2. **Design.** Open **Architecture design** from the area you are exploring. Add an **Order Service** module and describe its responsibility. Give it an expected repository-relative location such as `services/order-service.js` when you know it. Leaving the location open is fine for a draft.
+3. **Redirect one reference.** Select the Checkout → Storage connection. Use the reference list to select only the import for `submitOrder`. Redirect its destination to Order Service. You can use the form or the connection handles. Move the module separately to arrange the drawing.
+4. **Save unfinished work.** Use **Save**. Keep the resulting `.cthru.json` file. **Open** resumes a saved design in a later session. **Import copy** and download also work in browsers without a native file picker. Cthru offers local recovery when the same browser still has a draft.
+5. **Try an alternative.** Use **Save As** or **Duplicate** to give the alternative its own identity. Add the Order Service → Storage dependency. Record the instruction to preserve direct receipt lookup. Look at **Current**, **Proposed** and **Changes** to inspect both routes. Reopen the first file whenever you want the earlier design.
+6. **Hand the file to your agent.** Generate an implementation prompt, or attach the design to your existing agent chat and use the short instruction below. For an unfinished design, choose an investigation prompt and ask the agent to resolve the open questions first.
+7. **Verify.** After implementation, **Rescan & verify** compares the working tree against each requirement. Inspect its supporting references, rule warnings and remaining decisions. Run the behavioural tests in the checkout. Save a verification checkpoint in the design.
+8. **Check for drift.** Reopen that file later and verify again. A previously satisfied requirement can regress when its dependency changes. Generate a follow-up prompt to work on the outstanding items.
+
+> Read the attached design. Use Cthru to compare it with this checkout. Implement the outstanding decisions, preserve receipt retrieval, run the relevant tests and verify the result. Ask me about any unresolved architectural choice.
+
+The design stores repository-relative identities and the original references needed to identify a change. User-authored descriptions may include private information. Review the file before sharing it.
+
+### Worked examples
+
+| What to open | What it shows |
+|---|---|
+| [Unfinished design](../examples/checkout/unfinished.cthru.json) | A service boundary and a selected import saved before the second route was decided. |
+| [Completed proposal](../examples/checkout/order-service.cthru.json) | Only order submission moves. Direct receipt lookup remains a requirement. |
+| [Alternative](../examples/checkout/alternative.cthru.json) | Both original paths stay direct. Compare this file with the completed proposal using `cthru design compare`. |
+| [Investigation request](../examples/checkout/investigation.md) and [implementation prompt](../examples/checkout/implementation.md) | Generated instructions for the existing coding agent, including the exact selected references. |
+| [Verification result](../examples/checkout/verification.json) and [follow-up prompt](../examples/checkout/follow-up.md) | The observed result after implementation and after restoring the original order import. An outdated assessment requires fresh evidence. |
+
+## Use the CLI without a browser
+
+Run these commands in Cthru, substituting your design filename and checkout path. The examples use the installed `cthru` command. You can also use `node src/cli.js`.
+
+```sh
+cthru design validate order-service.cthru.json
+cthru design show order-service.cthru.json
+cthru design compare unfinished.cthru.json order-service.cthru.json
+cthru design diff order-service.cthru.json --repo ./checkout
+cthru design prompt order-service.cthru.json --purpose implementation --repo ./checkout --text
+cthru design verify order-service.cthru.json --repo ./checkout --record first-check.cthru.json
+cthru design prompt first-check.cthru.json --purpose follow-up --repo ./checkout --text
+```
+
+`show`, `validate` and `compare` read only the design files. `diff`, `prompt`, `attach` and `verify` scan the specified checkout. Set `CTHRU_WORKSPACE` to the viewer's workspace when its locally saved interpretations or rules are relevant. Use `--budget-mib 96` or repeated `--scope` options for a large repository. The CLI returns JSON by default. A successful comparison may still contain outstanding requirements. Inspect `summary` and `results` for conformance.
+
+For a local Shello checkout on Windows, run the following in Cthru and open the second command’s `viewerUrl`. The budget covers the complete source inventory at the tested revision.
+
+```powershell
+node src/cli.js scan C:/dev/shello-rewrite --budget-mib 96
+node src/cli.js viewer C:/dev/shello-rewrite --view design
+```
+
+## Return an agent assessment
+
+The agent can return a refined prompt directly in chat. To associate its work with a portable design, run `design diff` and copy the returned identity fields into a result file. This example illustrates the shape of a source-backed assessment. Replace the sample identifiers, values and source ranges with those from the actual checkout.
+
+```json
+{
+  "id": "assessment:order-service-ownership",
+  "kind": "assessment",
+  "requirementId": "proposed:order-service",
+  "outcome": "supported",
+  "text": "The service accepts the checkout order and delegates persistence to the existing storage operation.",
+  "designId": "design:checkout-service",
+  "designRevision": 2,
+  "designFingerprint": "<from design diff>",
+  "snapshotRevision": "<from design diff>",
+  "stateRevision": "<from design diff>",
+  "createdAt": "2026-12-10T13:00:00Z",
+  "evidence": [{"fileId":"file:services%2Forder-service.js","startLine":1,"endLine":5}]
+}
+```
+
+Copy `stateRevision` whenever the diff returns it. An assessment must include an outcome, a requirement ID and at least one exact current file range. The requirement may be a proposed module, a change, or an explicit semantic ID such as `intent:objective`, `intent:constraints` or `intent:preserve`. Use `kind: "prompt"` and `text` for a refined implementation prompt. Save the result beside the design and run:
+
+```sh
+cthru design attach order-service.cthru.json result.json --repo ./checkout --out reviewed.cthru.json
+```
+
+Open the new file in Cthru and verify. Changing the design, snapshot or workspace state makes the old assessment stale. Use `cthru verification-import` to record a test you actually ran. The design report lists relevant executions with their scope, outcome and source snapshot. A checkpoint retains their IDs. Only satisfied architectural requirements contribute to the percentage. [Design format and reconciliation](architecture-design.md)
