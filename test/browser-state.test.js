@@ -60,6 +60,7 @@ test('compact browser state preserves navigation identities and completeness wit
   assert.equal(compactSymbol.name, symbol.name);
   assert.equal(compactSymbol.signature, undefined);
   assert.equal(compactEdge.id, edge.id);
+  assert.deepEqual(compactEdge.bindingNames, ['store']);
   assert.equal(compactEdge.moduleLoad, 'uncertain');
   assert.equal(compactEdge.moduleLoadReason, undefined);
   assert.equal(compactEdge.conditionContext, undefined);

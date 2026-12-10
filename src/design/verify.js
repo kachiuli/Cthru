@@ -1,4 +1,5 @@
 import { reconcileDesign } from './document.js';
+import { referenceIdentityLabel, referenceIdentityStatus } from './reference-identity.js';
 import { ruleScopeForPath } from '../server/rules.js';
 
 const IMPLEMENTED = 'implemented';
@@ -48,18 +49,15 @@ function resolveNode(design, nodes, id, reconciliation = null) {
 
 function referenceEquivalent(reference, candidate, endpoints = null) {
   if (!reference || !candidate) return false;
-  if (candidate.sourceId !== (endpoints?.sourceId ?? reference.sourceId) ||
-      candidate.targetId !== (endpoints?.targetId ?? reference.targetId)) return false;
-  if (reference.type && reference.type !== 'unknown' && candidate.type !== reference.type) return false;
-  if (reference.operation && String(candidate.operation ?? '').trim() !== String(reference.operation).trim()) {
-    const namedImport = ['import','runtime-import','type-import'].includes(candidate.type) &&
-      (candidate.bindings ?? []).includes(reference.operation);
-    if (!namedImport) return false;
+  if (reference.type === 'unknown') return false;
+  if (reference.type !== candidate.type) return false;
+  if (reference.operation && ['import','runtime-import','type-import'].includes(candidate.type) &&
+      (candidate.bindings ?? []).includes(reference.operation)) {
+    return candidate.sourceId === (endpoints?.sourceId ?? reference.sourceId) &&
+      candidate.targetId === (endpoints?.targetId ?? reference.targetId) &&
+      (!reference.specifier || candidate.specifier === reference.specifier);
   }
-  if (reference.specifier && candidate.specifier !== reference.specifier) return false;
-  const expectedBindings = reference.bindings ?? [];
-  const actualBindings = new Set(candidate.bindings ?? []);
-  return expectedBindings.every(binding => actualBindings.has(binding));
+  return referenceIdentityStatus(reference, candidate, endpoints ?? {}) === 'matched';
 }
 
 function referenceMatches(reference, refs, endpoints = null, reconciliation = null) {
@@ -332,6 +330,9 @@ function desiredReference(change, baseline = {}) {
 function verifyAdd(change, design, nodes, refs, reconciliation) {
   if (!change.sourceId || !change.targetId || !change.type || change.type === 'unknown')
     return result(change, REVIEW, 'Choose the endpoints and relationship type before verifying this design intention.');
+  if (SEMANTIC_TYPES.has(change.type) && !change.operation)
+    return result(change, REVIEW,
+      'Name the API endpoint, function, event, or data operation before Cthru can identify this proposed relationship reliably.');
   const source = resolveNode(design, nodes, change.sourceId, reconciliation);
   const target = resolveNode(design, nodes, change.targetId, reconciliation);
   if (source.status !== 'matched' || target.status !== 'matched') {
@@ -424,6 +425,7 @@ function companionReferences(change, design, refs, reconciliation) {
       pairs.has(`${ref.sourceId}\0${ref.targetId}`))
     .map(reference => ({
       reference,
+      uncertain: ['requires-review', 'conflicting'].includes(reconciliation?.refs?.[reference.id]?.status),
       present: referenceMatches(reference, refs, null, reconciliation).length > 0,
     }));
 }
@@ -459,7 +461,14 @@ function verifyRedirect(change, design, catalog, nodes, refs, reconciliation) {
       duplicated: expectedIds.length > 0 && originalIds.length > 0,
     };
   });
-  const removedCompanions = companionReferences(change, design, refs, reconciliation).filter(item => !item.present);
+  const companions = companionReferences(change, design, refs, reconciliation);
+  const uncertainCompanions = companions.filter(item => item.uncertain);
+  if (uncertainCompanions.length)
+    return result(change, REVIEW, 'An unaffected parallel dependency cannot be identified reliably in the current repository.', {
+      details,
+      evidence: { referenceIds: uncertainCompanions.map(item => item.reference.id) },
+    });
+  const removedCompanions = companions.filter(item => !item.present);
   if (removedCompanions.length)
     return result(change, CONFLICTING, 'An unaffected parallel dependency is missing.', {
       details,
@@ -505,11 +514,31 @@ function verifyPreserve(change, design, catalog, nodes, refs, reconciliation) {
     return result(change, UNVERIFIABLE, 'This preservation requirement has no structural reference to compare.');
   if (selected.some(item => !item.reference))
     return result(change, REVIEW, 'The preservation requirement is missing baseline reference details.');
+  const uncertain = selected.filter(item =>
+    ['requires-review', 'conflicting'].includes(reconciliation?.refs?.[item.id]?.status)
+  );
+  if (uncertain.length) {
+    const candidates = uncertain.flatMap(item => reconciliation.refs[item.id]?.candidates ?? []);
+    return result(change, REVIEW,
+      `${referenceIdentityLabel(uncertain[0].reference)} could not be identified reliably in the current repository. Review the candidate operation and its source evidence before confirming preservation.`,
+      { evidence: { referenceIds: [...new Set(candidates)] } });
+  }
   const matches = new Map(selected.map(item => [
     item.id,
     referenceMatches(item.reference, refs, null, reconciliation).filter(usableReference),
   ]));
   const missing = selected.filter(item => !matches.get(item.id).length);
+  const contractIncomplete = requestedContract(change).length
+    ? selected.filter(item => matches.get(item.id).length &&
+        !matches.get(item.id).some(reference => contractMatches(change, reference)))
+    : [];
+  if (!missing.length && contractIncomplete.length)
+    return result(change, PARTIAL,
+      `The dependency is still present, but its requested ${requestedContract(change).join(', ')} contract is not fully supported by current evidence.`, {
+        method: 'agent',
+        assessmentEligible: true,
+        evidence: { referenceIds: selected.flatMap(item => matches.get(item.id).map(ref => ref.id)) },
+      });
   if (!missing.length)
     return result(change, IMPLEMENTED, 'Every selected dependency that must remain is still present.', {
       method: selected.some(item => SEMANTIC_TYPES.has(item.reference.type)) ? 'agent' : 'deterministic',

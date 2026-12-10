@@ -5,12 +5,20 @@ import { designGovernance, applyDesignGovernance } from './design-governance.js'
 import { ancestry, esc, icon, words } from './items.js';
 import { catalogIndex, designEditorModel, nodeTitle, originalRef } from './design-projection.js';
 import { defaultDesignPositions, nextDesignPosition, renderDesignEdge, renderDesignNode, renderEndpointHandles } from './design-canvas.js';
+import {
+  dependencyBundleLabel,
+  dependencyDetail,
+  dependencyOperation,
+  dependencyRoute,
+} from '../dependency-description.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection } from './design-projection.js';
 
 const TYPES = ['runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown'];
 const STATUSES = ['draft', 'ready', 'implementing', 'partial', 'verified'];
 const MODES = ['current', 'proposed', 'changes'];
+// Confirmation is local to this page and this design/checkout comparison.
+const confirmedComparisons = new Set();
 const clone = value => structuredClone(value);
 const unique = values => [...new Set(values.filter(Boolean))];
 const uid = prefix => prefix + ':' + (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2));
@@ -43,7 +51,7 @@ function changesList(design, catalog) {
     return '<li><button type="button" data-design-select-change="' + esc(change.id) +
       '"><span class="design-change-state ' + esc(change.kind) + '">' + esc(words(change.kind)) +
       '</span><strong>' + esc(nodeTitle(catalog, source, design)) + ' → ' + esc(nodeTitle(catalog, target, design)) +
-      '</strong><small>' + (refs.length ? refs.length + ' selected reference' + (refs.length === 1 ? '' : 's') :
+      '</strong><small>' + (refs.length ? dependencyBundleLabel(refs) + ' · ' + refs.length + ' selected ' + (refs.length === 1 ? 'reference' : 'references') :
         esc(change.operation || 'Design intention')) + '</small></button>' +
       '<button type="button" class="icon-button" data-design-revert="' + esc(change.id) +
       '" aria-label="Revert change">' + icon('rotate-ccw', 14) + '</button></li>';
@@ -73,15 +81,15 @@ function refInspector(item, catalog, design) {
     esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
     (refs.length ? '<fieldset class="design-reference-list"><legend>Underlying references</legend>' +
       refs.map(ref => {
-        const bindings = Array.isArray(ref.bindings)
-          ? ref.bindings.map(binding => typeof binding === 'string' ? binding : binding?.name).filter(Boolean).join(', ')
-          : '';
-        const title = ref.operation || bindings || ref.specifier || words(ref.type);
-        const detail = unique([bindings && bindings !== title ? bindings : '', ref.specifier, ref.sourcePath ?? ref.path ?? ref.fileId ?? ref.id])
-          .join(' · ');
+        const title = dependencyOperation(ref);
+        const route = dependencyRoute(ref, {
+          source: nodeTitle(catalog, ref.sourceId, design),
+          target: nodeTitle(catalog, ref.targetId, design) || ref.specifier,
+        });
+        const detail = `${route} · ${dependencyDetail(ref, { includeSpecifier: true })}`;
         return '<label><input type="checkbox" name="design-ref" value="' + esc(ref.id) +
         '" checked><span><strong>' + esc(title) +
-        '</strong><small>' + esc(detail) + (ref.line ? ':' + ref.line : '') +
+        '</strong><small>' + esc(detail) +
         '</small></span></label>' + contractDetails(ref);
       }).join('') + '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
     (item.changes ?? []).map(contractDetails).join('') +
@@ -111,7 +119,29 @@ function nodeInspector(node, design) {
     '<button class="button danger" type="button" data-design-action="remove-module">Remove module</button></div></form>';
 }
 
-function reportHtml(report) {
+function requirementLabel(item, design, catalog) {
+  const intentLabel = ({
+    'intent:objective': 'Architectural objective',
+    'intent:reasoning': 'Architectural reasoning',
+    'intent:constraints': 'Architectural constraints',
+    'intent:preserve': 'Behavior to preserve',
+    'intent:scope': 'Requested scope',
+  })[item.id];
+  if (intentLabel) return intentLabel;
+  const change = (design.changes ?? []).find(candidate => candidate.id === item.id);
+  const module = (design.modules ?? []).find(candidate => candidate.id === item.id);
+  if (module) return `Introduce ${module.name}`;
+  if (!change) return item.id;
+  const refs = (change.refIds ?? []).map(id => originalRef(catalog, design, id)).filter(Boolean);
+  const source = change.sourceId ?? refs[0]?.sourceId;
+  const target = change.targetId ?? refs[0]?.targetId;
+  if (change.kind === 'responsibility') return `Responsibility of ${nodeTitle(catalog, source ?? target, design)}`;
+  const route = `${nodeTitle(catalog, source, design)} → ${nodeTitle(catalog, target, design)}`;
+  const operation = change.operation || dependencyBundleLabel(refs, change);
+  return `${words(change.kind)} ${operation} · ${route}`;
+}
+
+function reportHtml(report, design, catalog) {
   if (!report) return '';
   const summary = report.summary ?? {};
   const assessments = (report.agentResults ?? []).length
@@ -123,8 +153,8 @@ function reportHtml(report) {
   const results = (report.results ?? []).length
     ? '<ol class="design-result-list">' + report.results.map(item =>
       '<li><button type="button" data-design-result="' + esc(item.id) + '"><span class="design-change-state ' +
-      esc(item.status) + '">' + esc(words(item.status)) + '</span><strong>' + esc(item.reason) +
-      '</strong><small>' + esc(item.method ? words(item.method) + ' verification' : words(item.kind)) +
+      esc(item.status) + '">' + esc(words(item.status)) + '</span><strong>' + esc(requirementLabel(item, design, catalog)) +
+      '</strong><small>' + esc(item.reason) + ' · ' + esc(item.method ? words(item.method) + ' verification' : words(item.kind)) +
       (item.regressed ? ' · Architectural drift' : item.needsReassessment ? ' · Renew the evidence' : '') +
       '</small></button></li>').join('') + '</ol>'
     : '';
@@ -135,11 +165,14 @@ function reportHtml(report) {
     (summary.regressed || summary.needsReassessment ? '<p>' + summary.regressed +
       ' regressed · ' + summary.needsReassessment + ' need fresh evidence</p>' : '') +
     (report.warnings ?? []).map(item => '<p class="design-warning">' + esc(item) + '</p>').join('') +
+    (report.reconciliation?.repository?.confirmable && !report.reconciliation.compatible
+      ? '<button type="button" class="button" data-design-action="confirm-repository">Review repository match</button>' : '') +
     results + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
       report.executions.length + ')</summary>' + report.executions.map(run => '<p><code>' + esc(run.command) +
       '</code> · ' + esc(words(run.status)) + ' · ' + esc(run.scope) + ' scope' +
       (run.stale ? ' · Older snapshot' : '') + '</p>').join('') + '</details>' : '') +
-    '<button type="button" class="button" data-design-action="checkpoint">Record verification checkpoint</button></section>';
+    (report.reconciliation?.compatible === false ? '' :
+      '<button type="button" class="button" data-design-action="checkpoint">Record verification checkpoint</button>') + '</section>';
 }
 
 function reconciliationHtml(report, catalog, visible) {
@@ -154,7 +187,7 @@ function reconciliationHtml(report, catalog, visible) {
   const nodeChoices = visible.nodes.map(node => ({ id: node.id, label: node.name ?? node.path ?? node.id }));
   const refChoices = unique(visible.edges.flatMap(item => item.refIds))
     .map(id => catalogIndex(catalog).refById.get(id)).filter(Boolean)
-    .map(ref => ({ id: ref.id, label: ref.operation ?? ref.specifier ?? ref.id }));
+    .map(ref => ({ id: ref.id, label: `${dependencyOperation(ref)} · ${dependencyRoute(ref)}` }));
   return '<section class="design-reconciliation"><h3>References to review</h3>' +
     '<p>Choose a conservative current match, then verify again.</p>' +
     unresolved.map(({ id, kind, item }) => '<label><span>' + esc(id) + '<small>' +
@@ -201,17 +234,31 @@ function emptyHtml() {
 
 export async function mountDesignEditor(host, options) {
   let catalog = await options.request('design-catalog');
-  const key = catalog.repository?.remote ?? catalog.repository?.anchor ?? catalog.repository?.name ?? 'repository';
-  const checkDocument = input => {
+  const key = catalog.repository?.id ?? catalog.repository?.remote ?? catalog.repository?.name ?? 'repository';
+  const legacyRecoveryKeys = [catalog.repository?.remote, catalog.repository?.anchor, catalog.repository?.name]
+    .filter(value => value && value !== key);
+  const acceptLegacyRecovery = design =>
+    design.baseline?.snapshotRevision === catalog.snapshotRevision ||
+    Boolean(catalog.repository?.remote && design.baseline?.repository?.remote === catalog.repository.remote);
+  const comparisonKey = design => JSON.stringify([design.id, design.baseline.repository, design.baseline.snapshotRevision,
+    catalog.repository.id, catalog.snapshotRevision]);
+  function checkDocument(input) {
     const design = validateDesign(input);
-    const reconciliation = reconcileDesign(design, catalog);
-    if (!reconciliation.compatible)
-      throw new Error('This design belongs to another repository. ' + reconciliation.repository.detail);
-    return design;
-  };
+    const key = comparisonKey(design);
+    const match = reconcileDesign(design, catalog, { confirmRepository: confirmedComparisons.has(key) });
+    if (match.compatible) return design;
+    if (match.repository.confirmable) {
+      const root = options.view?.snapshot?.root || catalog.repository.name;
+      const confirmed = window.confirm('“' + design.name + '” has the same package layout as this checkout.\n\n' +
+        root + '\n\nConfirm that this is the project intended by the saved design?');
+      if (confirmed) { confirmedComparisons.add(key); return design; }
+      throw new DOMException('Repository comparison cancelled.', 'AbortError');
+    }
+    throw new Error(match.repository.detail);
+  }
   const session = options.filesFor
-    ? options.filesFor(key, checkDocument)
-    : createDesignFiles(key, { checkDocument });
+    ? options.filesFor(key, checkDocument, { legacyRecoveryKeys, acceptLegacyRecovery })
+    : createDesignFiles(key, { checkDocument, legacyRecoveryKeys, acceptLegacyRecovery });
   if (!session.doc) {
     await session.recover();
     if (!session.doc && !session.recoveryError)
@@ -223,6 +270,7 @@ export async function mountDesignEditor(host, options) {
   let focus = options.idx?.getAny?.(session.doc?.layout?.focusId) ?? options.focus;
   const hasSemanticGroups = () => catalogIndex(catalog).hasGroups;
   let hierarchy = options.mode === 'semantic' && hasSemanticGroups() ? 'semantic' : 'structural';
+  let showAllAreas = Boolean(options.allAreas);
   let mode = session.doc?.layout?.mode ?? 'proposed';
   let selectedNodeId = '';
   let selectedEdgeId = '';
@@ -244,7 +292,7 @@ export async function mountDesignEditor(host, options) {
   let dead = false;
 
   const baseModel = () => {
-    try { return options.project?.(focus?.id ?? 'repository', hierarchy) ?? { nodes: [] }; }
+    try { return options.project?.(focus?.id ?? 'repository', hierarchy, showAllAreas) ?? { nodes: [] }; }
     catch { return { nodes: [] }; }
   };
   let lastModel;
@@ -292,7 +340,7 @@ export async function mountDesignEditor(host, options) {
     if (!session.doc) return null;
     const requested = session.doc;
     const requestedSnapshot = catalog.snapshotRevision;
-    const next = await options.request('design-report', { design: requested });
+    const next = await options.request('design-report', { design: requested, confirmRepository: confirmedComparisons.has(comparisonKey(requested)) });
     const stillCurrent = session.doc?.id === requested.id &&
       session.doc?.revision === requested.revision &&
       session.doc?.updatedAt === requested.updatedAt &&
@@ -314,7 +362,7 @@ export async function mountDesignEditor(host, options) {
   function render() {
     if (dead) return;
     if (!session.doc) {
-      host.innerHTML = emptyHtml();
+      host.innerHTML = emptyHtml() + (session.recoveryWarning ? '<p class="design-warning" role="status">' + esc(session.recoveryWarning) + '</p>' : '');
       return;
     }
     const design = session.doc;
@@ -373,13 +421,18 @@ export async function mountDesignEditor(host, options) {
       '<span class="design-eyebrow">' + icon('drafting-compass', 15) + 'Architecture Design Mode</span>' +
       '<input class="design-name" data-design-field="name" value="' + esc(design.name) + '" aria-label="Design name">' +
       '<small>Revision ' + design.revision + ' · ' + esc(words(design.status)) + '</small></div>' +
-      toolbar(session) + '</header><div class="design-scope-bar"><nav aria-label="Design area">' +
+      toolbar(session) + '</header>' +
+      (session.recoveryWarning ? '<p class="design-warning" role="status">' + esc(session.recoveryWarning) + '</p>' : '') +
+      '<div class="design-scope-bar"><nav aria-label="Design area">' +
       trail.map(item => '<button type="button" data-design-focus="' + esc(item.id) + '"' +
         (item.id === focus?.id ? ' aria-current="page"' : '') + '>' + esc(item.title ?? item.record?.name ?? item.id) + '</button>').join('<span>›</span>') +
       '</nav><div class="switcher"><button type="button" data-design-hierarchy="structural" aria-pressed="' +
       (hierarchy === 'structural') + '">Physical</button><button type="button" data-design-hierarchy="semantic" aria-pressed="' +
       (hierarchy === 'semantic') + '"' + (hasSemanticGroups() ? '' : ' disabled title="No agent-defined feature groups have been submitted yet."') +
-      '>Features</button></div></div><div class="design-command-bar"><div class="switcher">' +
+      '>Features</button></div>' +
+      (baseModel().otherAreaCount ? '<button type="button" class="subtle-button" data-design-action="overview-areas">' +
+        (showAllAreas ? 'Show main areas' : 'Show all areas (+' + baseModel().otherAreaCount + ')') + '</button>' : '') +
+      '</div><div class="design-command-bar"><div class="switcher">' +
       MODES.map(value => '<button type="button" data-design-mode="' + value + '" aria-pressed="' +
         (value === mode) + '" class="' + (value === mode ? 'chosen' : '') + '">' + esc(words(value)) +
         '</button>').join('') + '</div>' +
@@ -412,7 +465,7 @@ export async function mountDesignEditor(host, options) {
       (current.hiddenNodes ? ' · ' + current.hiddenNodes + ' modules outside this view' : '') +
       '</span><span>Moving a module changes its layout only.</span></div>' + connectionBrowser +
       '</section><aside class="design-sidebar">' + sidebarLead +
-      designGovernance(design, catalog, governedSelection, report) + reportHtml(report) + reconciliationHtml(report, catalog, current) +
+      designGovernance(design, catalog, governedSelection, report) + reportHtml(report, design, catalog) + reconciliationHtml(report, catalog, current) +
       promptHtml(prompt, agentRequest, purpose) + '</aside></div></section>';
     const viewport = host.querySelector('.design-canvas-scroll');
     if (viewport && design.layout.pan) {
@@ -483,11 +536,12 @@ export async function mountDesignEditor(host, options) {
       ? '<fieldset class="design-reference-list"><legend>Underlying references to change</legend>' +
         initial.refIds.map(id => {
           const ref = originalRef(catalog, session.doc, id);
-          const bindings = ref?.bindings?.map?.(binding => typeof binding === 'string' ? binding : binding?.name)
-            .filter(Boolean).join(', ');
           return '<label><input type="checkbox" name="refId" value="' + esc(id) + '" checked><span><strong>' +
-            esc(ref?.operation || bindings || ref?.specifier || id) + '</strong><small>' +
-            esc(ref?.sourcePath ?? ref?.path ?? ref?.fileId ?? '') + (ref?.line ? ':' + ref.line : '') +
+            esc(ref ? dependencyOperation(ref) : id) + '</strong><small>' +
+            esc(ref ? `${dependencyRoute(ref, {
+              source: nodeTitle(catalog, ref.sourceId, session.doc),
+              target: nodeTitle(catalog, ref.targetId, session.doc) || ref.specifier,
+            })} · ${dependencyDetail(ref, { includeSpecifier: true })}` : '') +
             '</small></span></label>';
         }).join('') + '</fieldset>'
       : '';
@@ -691,18 +745,26 @@ export async function mountDesignEditor(host, options) {
       if (dead) return;
       catalog = await options.request('design-catalog');
       await verifyActiveDesign();
+    } else if (name === 'overview-areas') {
+      showAllAreas = !showAllAreas;
+      render();
+    } else if (name === 'confirm-repository') {
+      checkDocument(session.doc);
+      await verifyActiveDesign();
     } else if (name === 'prompt') {
       requireClosedChangeForm();
       commitPendingEditorFields();
       const requested = session.doc;
-      const response = await options.request('design-prompt', { design: requested, purpose, filename: session.filename });
+      checkDocument(requested);
+      const response = await options.request('design-prompt', { design: requested, purpose, filename: session.filename,
+        confirmRepository: confirmedComparisons.has(comparisonKey(requested)) });
       if (dead || session.doc !== requested) return;
       prompt = response.prompt;
       agentRequest = response.agentRequest ?? '';
       render();
       host.querySelector('.design-prompt textarea')?.focus();
     } else if (name === 'checkpoint') {
-      if (!report) throw new Error('Verify the current design first.');
+      if (!report || report.reconciliation?.compatible === false) throw new Error('Verify this design against its intended checkout first.');
       session.edit(design => { design.verification = verificationCheckpoint(design, report); });
       render();
     } else if (name === 'copy-prompt') {

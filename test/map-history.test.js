@@ -16,6 +16,7 @@ const map = {
   focus: { kind: 'directory', id: 'directory:src' },
   selection: { kind: 'file', id: 'file:app' },
   graphMode: 'semantic',
+  allAreas: true,
   includeExternal: true,
   neighborhoodId: 'file:app',
   graphNodeLimit: 68,
@@ -77,6 +78,7 @@ test('production history capture and restoration preserve every interactive map 
     }),
     {
       graphMode: 'semantic',
+      allAreas: true,
       includeExternal: true,
       neighborhoodId: 'file:app',
       graphNodeLimit: 68,

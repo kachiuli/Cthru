@@ -1,3 +1,5 @@
+import { referenceIdentityLabel, referenceIdentityStatus } from './reference-identity.js';
+
 export const MAX_DESIGN_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
 const MAX_ITEMS = 10_000;
@@ -327,10 +329,13 @@ export function validateDesign(value) {
 
   exactObject(design.baseline, 'design.baseline', ['repository', 'snapshotRevision', 'nodes', 'refs'],
     ['repository', 'snapshotRevision', 'nodes', 'refs']);
-  exactObject(design.baseline.repository, 'design.baseline.repository', ['name', 'remote', 'anchor'], ['name']);
+  exactObject(design.baseline.repository, 'design.baseline.repository', ['name', 'remote', 'anchor', 'anchorKind', 'localId'], ['name']);
   text(design.baseline.repository.name, 'design.baseline.repository.name', { required: true, maximum: 2_000 });
   portableRemote(design.baseline.repository.remote, 'design.baseline.repository.remote');
   text(design.baseline.repository.anchor, 'design.baseline.repository.anchor', { maximum: 1_000 });
+  text(design.baseline.repository.localId, 'design.baseline.repository.localId', { maximum: 1_000 });
+  if (design.baseline.repository.anchorKind !== undefined && design.baseline.repository.anchorKind !== 'package-layout')
+    fail('design.baseline.repository.anchorKind is not supported.');
   identifier(design.baseline.snapshotRevision, 'design.baseline.snapshotRevision');
   keyedRecords(design.baseline.nodes, 'design.baseline.nodes', nodeReference);
   keyedRecords(design.baseline.refs, 'design.baseline.refs', dependencyReference);
@@ -392,6 +397,8 @@ export function newDesign(catalog, name = 'Untitled architecture design') {
         name: catalog.repository.name,
         ...(catalog.repository.remote ? { remote: catalog.repository.remote } : {}),
         ...(catalog.repository.anchor ? { anchor: catalog.repository.anchor } : {}),
+        ...(catalog.repository.anchorKind ? { anchorKind: catalog.repository.anchorKind } : {}),
+        ...(catalog.repository.localId ? { localId: catalog.repository.localId } : {}),
       },
       snapshotRevision: catalog.snapshotRevision,
       nodes: {},
@@ -496,17 +503,25 @@ function uniqueCandidate(candidates, detail) {
   return null;
 }
 
-function repositoryCompatibility(saved, current, sameSnapshot) {
+function repositoryCompatibility(saved, current, sameSnapshot, confirmRepository) {
   if (saved.remote && current.remote)
     return saved.remote === current.remote
       ? { compatible: true, detail: 'Repository remote matched.' }
       : { compatible: false, detail: 'Repository remote differs.' };
-  if (saved.anchor && current.anchor)
-    return saved.anchor === current.anchor
-      ? { compatible: true, detail: 'Repository anchor matched.' }
-      : { compatible: false, detail: 'Repository anchor differs.' };
+  if (saved.localId && current.localId && saved.localId === current.localId)
+    return { compatible: true, detail: 'The saved design belongs to this exact local checkout.' };
   if (sameSnapshot)
     return { compatible: true, detail: 'Exact repository snapshot matched.' };
+  if (saved.anchor && current.anchor) {
+    const sameLayout = saved.anchor === current.anchor;
+    if (sameLayout && confirmRepository)
+      return { compatible: true, confirmed: true,
+        detail: 'Package layout matched and this comparison explicitly confirmed the checkout.' };
+    return saved.anchor === current.anchor
+      ? { compatible: false, confirmable: true,
+          detail: 'The package layout matches, but layout alone cannot prove repository identity. Confirm this checkout explicitly before comparing.' }
+      : { compatible: false, detail: 'The package layout differs from the saved design. Review repository compatibility manually.' };
+  }
   return {
     compatible: false,
     detail: saved.name === current.name
@@ -515,20 +530,19 @@ function repositoryCompatibility(saved, current, sameSnapshot) {
   };
 }
 
-function sameBindings(left = [], right = []) {
-  return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+function refSignatureStatus(saved, current, nodeResults) {
+  const mapped = oldId => nodeResults[oldId]?.id ?? oldId;
+  return referenceIdentityStatus(saved, {
+    ...current,
+    bindings: current.bindings?.map(binding => typeof binding === 'string' ? binding : binding.name),
+  }, {
+    sourceId: mapped(saved.sourceId),
+    targetId: saved.targetId == null ? null : mapped(saved.targetId),
+  });
 }
 
 function refSignatureMatches(saved, current, nodeResults) {
-  const mapped = oldId => nodeResults[oldId]?.id ?? oldId;
-  return saved.type === current.type &&
-    mapped(saved.sourceId) === current.sourceId &&
-    (saved.targetId === null || saved.targetId === undefined
-      ? current.targetId === null || current.targetId === undefined
-      : mapped(saved.targetId) === current.targetId) &&
-    (saved.operation ? saved.operation === current.operation : true) &&
-    (saved.specifier ? saved.specifier === current.specifier : true) &&
-    (saved.bindings ? sameBindings(saved.bindings, current.bindings?.map(binding => typeof binding === 'string' ? binding : binding.name)) : true);
+  return refSignatureStatus(saved, current, nodeResults) === 'matched';
 }
 
 function referencesProvablyDistinct(left, right) {
@@ -542,12 +556,13 @@ function referencesProvablyDistinct(left, right) {
 }
 
 /** Reconcile portable baseline identities against a current observed catalog. */
-export function reconcileDesign(input, catalog) {
+export function reconcileDesign(input, catalog, { confirmRepository = false } = {}) {
   const design = validateDesign(input);
   const compatibility = repositoryCompatibility(
     design.baseline.repository,
     catalog.repository ?? {},
-    design.baseline.snapshotRevision === catalog.snapshotRevision
+    design.baseline.snapshotRevision === catalog.snapshotRevision,
+    confirmRepository
   );
   const warnings = [];
   if (!compatibility.compatible) warnings.push(compatibility.detail);
@@ -602,12 +617,19 @@ export function reconcileDesign(input, catalog) {
       claimedCurrentRefs.add(exact.id);
       continue;
     }
-    const candidates = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id) && refSignatureMatches(saved, ref, nodeResults));
+    const available = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id));
+    const candidates = available.filter(ref => refSignatureMatches(saved, ref, nodeResults));
+    const uncertain = available.filter(ref => refSignatureStatus(saved, ref, nodeResults) === 'uncertain');
     const exactReusedBySibling = exact && Object.entries(design.baseline.refs).some(([otherId, other]) =>
       otherId !== savedId && referencesProvablyDistinct(saved, other) &&
       refSignatureMatches(other, exact, nodeResults)
     );
-    refResults[savedId] = uniqueCandidate(candidates, 'Dependency provenance matched at a new identity.') ??
+    const label = referenceIdentityLabel(saved);
+    refResults[savedId] = uniqueCandidate(candidates, `${label} matched at a new record ID using its route and identifying evidence.`) ??
+      (uncertain.length
+        ? { status: 'requires-review', detail: `${uncertain.length} relationship${uncertain.length === 1 ? '' : 's'} follow the same route as ${label}, but their operation identity is not established. Review their descriptions, contracts, and source evidence.`,
+            candidates: uncertain.map(ref => ref.id) }
+        : null) ??
       (exactReusedBySibling
         ? { status: 'missing-reference', detail: 'The original dependency reference is absent; its ID was reused by a distinct captured reference.' }
         : exact

@@ -148,7 +148,10 @@ export function createApp(workspace, initialError = '') {
                 designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
               workspace.guard(data);
               if (url.pathname === '/api/design-catalog') return designCache.catalog;
-              return designAction(data.design, designCache.catalog, url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null, data.filename);
+              return designAction(data.design, designCache.catalog,
+                url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null,
+                data.filename,
+                { confirmRepository: data.confirmRepository === true });
             }
             case '/api/browser-detail':
               return browserDetail(workspace.state(), {

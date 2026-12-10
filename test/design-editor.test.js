@@ -63,7 +63,18 @@ test('bundles visible edges while preserving every underlying reference', () => 
   const projection = designProjection(newDesign(catalog), catalog, 'current');
   const [bundle] = bundleDesignEdges(projection.edges);
   assert.deepEqual(bundle.refIds.sort(), [receipt.id, submit.id]);
-  assert.equal(bundle.operation, '2 operations');
+  assert.equal(bundle.operation, '2 API requests');
+});
+
+test('import bundles count source references separately from imported members', () => {
+  const [bundle] = bundleDesignEdges([
+    { id: 'edge:one', sourceId: checkout.id, targetId: storage.id, type: 'runtime-import', state: 'unchanged',
+      refIds: ['edge:one'], original: { id: 'edge:one', type: 'runtime-import', bindings: ['a', 'b', 'c'] } },
+    { id: 'edge:two', sourceId: checkout.id, targetId: storage.id, type: 'runtime-import', state: 'unchanged',
+      refIds: ['edge:two'], original: { id: 'edge:two', type: 'runtime-import', bindings: ['d', 'e'] } },
+  ]);
+  assert.equal(bundle.operation, '2 imports · 5 members');
+  assert.equal(bundle.refIds.length, 2);
 });
 
 test('large catalogs stay bounded to the projected hierarchy and explicit search', () => {
@@ -116,6 +127,122 @@ test('reconciles changed reference identities without hiding an unrelated reused
   const removed = differences.edges.find(edge => edge.state === 'removed');
   assert.equal(removed.operation, submit.operation,
     'the removal still describes the portable saved baseline, not the reused current ID');
+});
+
+test('keeps a proposed semantic relationship when the observed route has a different intent', () => {
+  const semanticCatalog = {
+    ...catalog,
+    refs: [{
+      id: 'relationship:read-receipt', sourceId: checkout.id, targetId: storage.id,
+      type: 'api', description: 'Reads an existing receipt.',
+      inputs: ['Receipt id'], outputs: ['Receipt'], basis: 'documented',
+      evidence: [{ fileId: 'file:checkout', startLine: 24, endLine: 25 }],
+    }],
+  };
+  const design = newDesign(semanticCatalog, 'Submit orders');
+  design.changes.push({
+    id: 'change:submit-order', kind: 'add', sourceId: checkout.id, targetId: storage.id,
+    refIds: [], type: 'api', description: 'Submits a new order.',
+    inputs: 'Order request', outputs: 'Order confirmation',
+  });
+
+  const projected = designProjection(design, semanticCatalog, 'proposed');
+  assert.ok(projected.edges.some(edge => edge.id === 'change:submit-order' && edge.state === 'added'),
+    'same endpoints and relationship type do not erase a different requested contract');
+});
+
+test('keeps a named semantic proposal when its requested contract differs', () => {
+  const observed = {
+    ...catalog,
+    refs: [{
+      id: 'relationship:submit-order', sourceId: checkout.id, targetId: storage.id,
+      type: 'api', operation: 'POST /orders', description: 'Submits an order.',
+      inputs: ['Legacy order'], outputs: ['Legacy id'], basis: 'documented',
+    }],
+  };
+  const design = newDesign(observed, 'Submit typed orders');
+  design.changes.push({
+    id: 'change:typed-submit', kind: 'add', sourceId: checkout.id, targetId: storage.id,
+    refIds: [], type: 'api', operation: 'POST /orders', description: 'Submits an order.',
+    inputs: 'Order request', outputs: 'Order confirmation', errors: 'Validation error',
+  });
+
+  const projected = designProjection(design, observed, 'proposed');
+  assert.ok(projected.edges.some(edge => edge.id === 'change:typed-submit' && edge.state === 'added'),
+    'a matching operation name does not conceal a different requested contract');
+});
+
+test('recognizes a structural addition by an imported binding when the raw operation is its specifier', () => {
+  const observed = {
+    ...catalog,
+    refs: [{
+      id: 'edge:checkout-storage', sourceId: checkout.id, targetId: storage.id,
+      type: 'runtime-import', operation: '../storage.js', specifier: '../storage.js',
+      bindingNames: ['submitOrder'], moduleLoad: 'runtime',
+    }],
+  };
+  const design = newDesign(observed, 'Use submitOrder');
+  design.changes.push({
+    id: 'change:submit-binding', kind: 'add', sourceId: checkout.id, targetId: storage.id,
+    refIds: [], type: 'runtime-import', operation: 'submitOrder',
+  });
+
+  const projected = designProjection(design, observed, 'proposed');
+  assert.equal(projected.edges.some(edge => edge.id === 'change:submit-binding'), false,
+    'the displayed binding identifies the already observed structural import');
+});
+
+test('a redirect matches its new file route without retaining the old import specifier', () => {
+  const original = {
+    ...catalog,
+    refs: [{
+      id: 'edge:direct-submit', sourceId: checkout.id, targetId: storage.id,
+      type: 'runtime-import', operation: '../storage.js', specifier: '../storage.js',
+      bindingNames: ['submitOrder'], moduleLoad: 'runtime',
+    }],
+  };
+  const design = newDesign(original, 'Route orders through a service');
+  design.modules.push({ id: 'proposed:order-service', name: 'Order Service', path: 'services/order-service.js' });
+  design.bindings['proposed:order-service'] = 'module:order-service';
+  design.changes.push({
+    id: 'change:redirect-submit', kind: 'redirect', refIds: ['edge:direct-submit'],
+    targetId: 'proposed:order-service', type: 'runtime-import',
+  });
+  captureBaseline(design, original, ['edge:direct-submit']);
+  const implemented = {
+    ...original,
+    snapshotRevision: 'sha256:implemented',
+    nodes: [...original.nodes, { id: 'module:order-service', name: 'Order Service', kind: 'component' }],
+    refs: [{
+      id: 'edge:service-submit', sourceId: checkout.id, targetId: 'module:order-service',
+      type: 'runtime-import', operation: '../services/order-service.js', specifier: '../services/order-service.js',
+      bindingNames: ['submitOrder'], moduleLoad: 'runtime',
+    }],
+  };
+
+  const projected = designProjection(design, implemented, 'proposed');
+  assert.equal(projected.edges.some(edge => edge.state === 'redirected'), false,
+    'the implemented route is not duplicated merely because its specifier changed');
+});
+
+test('does not treat stale evidence as an implemented design relationship', () => {
+  const staleCatalog = {
+    ...catalog,
+    refs: [{
+      id: 'relationship:stale-submit', sourceId: checkout.id, targetId: storage.id,
+      type: 'api', operation: 'POST /orders', description: 'Submits a new order.',
+      stale: true, basis: 'inferred',
+    }],
+  };
+  const design = newDesign(staleCatalog, 'Submit orders');
+  design.changes.push({
+    id: 'change:submit-order', kind: 'add', sourceId: checkout.id, targetId: storage.id,
+    refIds: [], type: 'api', operation: 'POST /orders', description: 'Submits a new order.',
+  });
+
+  const projected = designProjection(design, staleCatalog, 'proposed');
+  assert.ok(projected.edges.some(edge => edge.id === 'change:submit-order' && edge.state === 'added'),
+    'stale evidence cannot silently certify a proposal as already implemented');
 });
 
 test('bounds a dense canvas while keeping proposed connections selectable', () => {

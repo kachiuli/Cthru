@@ -13,6 +13,16 @@ import {
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { contractEvidenceLabel } from "../contract.js";
 import { resolutionSummary } from "../resolution-status.js";
+import {
+  dependencyBindingLabel,
+  dependencyBindingNames,
+  dependencyBundleLabel,
+  dependencyDetail,
+  dependencyOperation,
+  dependencyRoute,
+  dependencyTypeLabel,
+  dependencyVerb,
+} from "../dependency-description.js";
 import { potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 
 const section = (label, body, className = "") =>
@@ -62,6 +72,97 @@ function linkedNodeList(values, idx) {
 
 function lookupItem(idx, id) {
   return idx.getAny(id) ?? null;
+}
+
+function dependencyPartitions(edges, ids) {
+  const internal = [], outgoing = [], incoming = [];
+  for (const edge of edges) {
+    const sourceInside = ids.has(edge.sourceId);
+    const targetInside = ids.has(edge.targetId);
+    if (sourceInside && targetInside) internal.push(edge);
+    else if (sourceInside) outgoing.push(edge);
+    else if (targetInside) incoming.push(edge);
+  }
+  return { internal, outgoing, incoming };
+}
+
+function dependencyPartner(edge, direction, idx) {
+  const id = direction === "outgoing" ? edge.targetId : edge.sourceId;
+  const endpoint = id ? lookupItem(idx, id) : null;
+  const item = endpoint?.kind === "file" && endpoint.parentKind !== "repository"
+    ? idx.get(endpoint.parentKind, endpoint.parentId) ?? endpoint
+    : endpoint;
+  const key = item?.id || id ||
+    `${edge.sourceId ?? "unknown-source"}:${edge.resolution ?? "unresolved"}:${edge.specifier}`;
+  return { item, key, label: item?.file?.path ?? item?.title ?? edge.specifier ?? key };
+}
+
+function dependencyPartners(edges, direction, idx) {
+  const groups = new Map();
+  for (const edge of edges) {
+    const { item, key, label } = dependencyPartner(edge, direction, idx);
+    const group = groups.get(key) ?? { item, label, edges: [] };
+    group.edges.push(edge);
+    groups.set(key, group);
+  }
+  if (!groups.size) return "<p>None found in the scanned source.</p>";
+  const sorted = [...groups.values()].sort((a, b) => b.edges.length - a.edges.length);
+  return `<ul class="plain-list">${sorted.slice(0, 8).map(group => {
+      const types = [...new Set(group.edges.map(dependencyTypeLabel))].join(" · ");
+      const target = group.item ? itemLink(group.item, group.label) : `<code>${esc(group.label)}</code>`;
+      return `<li>${target}<small>${esc(types)} · ${group.edges.length} ${group.edges.length === 1 ? "reference" : "references"}</small></li>`;
+    }).join("")}</ul>${sorted.length > 8
+      ? `<p>Showing 8 of ${sorted.length} areas.</p>${button("Browse all dependencies", "contract-overflow", "list-tree", "subtle-button")}`
+      : ""}`;
+}
+
+function dependencyContext(edges, ids, idx) {
+  const { internal, outgoing, incoming } = dependencyPartitions(edges, ids);
+  const summary = (partnerCount, referenceCount) =>
+    `${partnerCount} ${partnerCount === 1 ? "area" : "areas"} via ${referenceCount} ${referenceCount === 1 ? "reference" : "references"}`;
+  return section("Dependencies",
+    row("Uses outside this area", summary(new Set(outgoing.map(edge => dependencyPartner(edge, "outgoing", idx).key)).size, outgoing.length)) +
+    dependencyPartners(outgoing, "outgoing", idx) +
+    row("Used by outside areas", summary(new Set(incoming.map(edge => dependencyPartner(edge, "incoming", idx).key)).size, incoming.length)) +
+    dependencyPartners(incoming, "incoming", idx) +
+    row("Internal references", `${internal.length} ${internal.length === 1 ? "reference" : "references"}`));
+}
+
+const packageSpecifier = value => {
+  const parts = String(value ?? "").split("/");
+  return parts[0]?.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+};
+
+const dependencyRole = field => ({
+  dependencies: "Runtime dependency",
+  optionalDependencies: "Optional runtime dependency",
+  peerDependencies: "Peer dependency",
+  devDependencies: "Development dependency",
+})[field] ?? words(field);
+
+function declaredPackages(record, snapshot, ids) {
+  const declarations = record.dependencyDeclarations ?? [];
+  if (!declarations.length) return "";
+  const grouped = new Map();
+  for (const declaration of declarations) {
+    const entry = grouped.get(declaration.name) ?? { name: declaration.name, declarations: [] };
+    entry.declarations.push(declaration);
+    grouped.set(declaration.name, entry);
+  }
+  const observed = new Map();
+  for (const edge of snapshot.edges) if (ids.has(edge.sourceId)) {
+    const name = packageSpecifier(edge.specifier);
+    if (name) observed.set(name, (observed.get(name) ?? 0) + 1);
+  }
+  const rows = [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name)).map(entry => {
+    const roles = entry.declarations.map(declaration =>
+      `${dependencyRole(declaration.field)} · ${declaration.specifier}`).join("; ");
+    const count = observed.get(entry.name) ?? 0;
+    return `<li><strong>${esc(entry.name)}</strong><span>${esc(roles)}</span><small>${count
+      ? `${count} observed ${count === 1 ? "import" : "imports"} in parsed source`
+      : "No observed import in the parsed scope"}</small></li>`;
+  }).join("");
+  return `<details><summary>${grouped.size} declared package${grouped.size === 1 ? "" : "s"}</summary><p>Declarations come from package.json. Observed imports reflect only the parsed scope.</p><ul class="plain-list">${rows}</ul></details>`;
 }
 
 function interpretationDetails(record, idx, prefix = "") {
@@ -213,7 +314,8 @@ function renderContracts(view, item, idx, selectedFileIds) {
 }
 
 function agentRelationship(record, idx) {
-  return relationshipContract(record, idx);
+  return relationshipContract(record, idx) +
+    button("Trace this workflow", "trace-workflow", "route", "button full", record.id, "relationship");
 }
 
 function agentConnection(record, idx) {
@@ -236,6 +338,7 @@ function agentConnection(record, idx) {
     ${row("Freshness", `${currentCount} current · ${staleCount} stale`)}
     ${row("Evidence basis", bases.map(words).join(" · "))}
     ${section("Underlying contracts", contracts.join(""))}
+    ${button("Trace this workflow", "trace-workflow", "route", "button full", record.id, "connection")}
   </section>`;
 }
 
@@ -244,15 +347,13 @@ function structuralFacts(item, idx, view, subjects) {
   const file = item.file;
   const record = item.record;
   const ids = new Set(subjects);
-  const incoming = snapshot.edges.filter((edge) => ids.has(edge.targetId));
-  const outgoing = snapshot.edges.filter((edge) => ids.has(edge.sourceId));
   let html = "";
 
   if (item.kind === "repository") {
     html += `<p class="intro">${snapshot.components.length} structural components across ${snapshot.files.length} scanned files.</p>`;
     if (snapshot.coverage) {
       const c = snapshot.coverage;
-      html += section("Scan coverage",
+      const scanDetails = section("Scan coverage",
         row("Inventoried", c.inventoriedFiles) + row("Parsed JS / TS", c.parsedFiles) +
         row("Outside parsing scope", c.excludedFiles) + row("Unsupported formats", c.unsupportedFiles) +
         row("Skipped by limits / errors", `${c.skippedByLimit} / ${c.skippedByError}`) +
@@ -264,8 +365,9 @@ function structuralFacts(item, idx, view, subjects) {
         row("Computed references", c.computedReferences) +
         row("Resolution coverage", resolutionSummary(snapshot)) +
         row("Parsing scope", (snapshot.scanSettings?.scope ?? ["**"]).join(", ")));
+      html += `<details class="technical-details"><summary>Technical scan details · ${esc(resolutionSummary(snapshot))}</summary>${scanDetails}`;
     }
-    html += section(
+    const snapshotDetails = section(
       "Snapshot",
       row("Fingerprint", revision(snapshot.revision)) +
         (snapshot.compiler ? row("Scanner TypeScript", snapshot.compiler.scannerVersion) +
@@ -282,10 +384,11 @@ function structuralFacts(item, idx, view, subjects) {
           snapshot.languageFamily ?? "JavaScript / TypeScript",
         ),
     );
-    html += section(
+    const sourceDetails = section(
       "Source directory",
       `<div class="path-box">${icon("folder-open", 15)}<code>${esc(snapshot.root)}</code></div>`,
     );
+    html += snapshot.coverage ? `${snapshotDetails}${sourceDetails}</details>` : snapshotDetails + sourceDetails;
   }
 
   if (item.kind === "group") {
@@ -306,11 +409,7 @@ function structuralFacts(item, idx, view, subjects) {
         )
         .join("") || "<p>No current files.</p>",
     );
-    html += section(
-      "Structural context",
-      row("Imports from feature", outgoing.length) +
-        row("Imports into feature", incoming.length),
-    );
+    html += dependencyContext(snapshot.edges, ids, idx);
   }
 
   if (["component", "package", "directory"].includes(item.kind)) {
@@ -331,10 +430,10 @@ function structuralFacts(item, idx, view, subjects) {
           (candidate) => ids.has(candidate.id) &&
             (candidate.analysisStatus ? ["parsed", "partial"].includes(candidate.analysisStatus) : candidate.supported && candidate.analysisComplete),
         ).length,
-      ) +
-        row("Imports from here", outgoing.length) +
-        row("Imports into here", incoming.length),
+      ),
     );
+    html += dependencyContext(snapshot.edges, ids, idx);
+    if (item.kind === "package") html += declaredPackages(record, snapshot, ids);
     if (item.kind === "package" && record.publicExports?.length) {
       const exports = record.publicExports.map((entry) => row(
         entry.key, entry.targets.map(({ target, conditions }) =>
@@ -428,6 +527,7 @@ function structuralFacts(item, idx, view, subjects) {
 
   if (item.kind === "edge") {
     const target = idx.get("file", record.targetId);
+    const source = idx.get("file", record.sourceId);
     const loadSummary = record.moduleLoad === "runtime"
       ? `This reference loads the target module at runtime through ${esc(edgeLabel(record))} syntax.`
       : record.moduleLoad === "erased"
@@ -438,6 +538,10 @@ function structuralFacts(item, idx, view, subjects) {
             ? "The source module references types from this target."
             : `The source module references this target through ${esc(edgeLabel(record))} syntax.`;
     html += `<p class="intro">${loadSummary}</p>`;
+    html += `<p class="intro"><strong>${esc(dependencyRoute(record, {
+      source: source?.file?.path,
+      target: target?.file?.path,
+    }))}</strong><br>${esc(dependencyDetail(record))}</p>`;
     html += section(
       "Extracted dependency",
       row("Kind", edgeLabel(record)) +
@@ -488,11 +592,9 @@ function structuralFacts(item, idx, view, subjects) {
     html += section(
       "Imported interface",
       list(
-        record.bindings?.map((binding) =>
-          typeof binding === "string"
-            ? binding
-            : `${binding.imported || binding.name || binding.local || binding.exported || "binding"}${binding.typeOnly ? binding.explicitTypeOnly ? " (explicit type)" : " (type)" : ""}`,
-        ),
+        record.bindings?.length
+          ? record.bindings.map(dependencyBindingLabel)
+          : dependencyBindingNames(record),
         "No named bindings on this reference.",
       ),
     );
@@ -511,49 +613,38 @@ function structuralFacts(item, idx, view, subjects) {
     if (record.origin === "agent") return html;
     const source = lookupItem(idx, record.source);
     const target = lookupItem(idx, record.target);
-    const originLabel =
-      record.origin === "agent"
-        ? record.count === 1
-          ? "investigated relationship"
-          : "investigated relationships"
-        : record.count === 1
-          ? "extracted reference"
-          : "extracted references";
-    html += `<p class="intro">${record.count} ${originLabel} aggregated at this architectural level.</p>`;
+    const memberItems = (record.members ?? [])
+      .map(memberId => idx.get("edge", memberId) ?? idx.get("relationship", memberId))
+      .filter(Boolean);
+    const memberRecords = memberItems.map(member => member.record);
+    const sourceName = source?.title ?? record.source;
+    const targetName = target?.title ?? record.target;
+    html += `<p class="intro"><strong>${esc(sourceName)} ${esc(dependencyVerb(memberRecords[0] ?? record))} ${esc(targetName)}</strong><br>${esc(dependencyBundleLabel(memberRecords, record))}</p>`;
     html += `<div class="contract-route">${source ? itemLink(source) : `<code>${esc(record.source)}</code>`}${icon("arrow-right", 14)}${target ? itemLink(target) : `<code>${esc(record.target)}</code>`}</div>`;
-    html += section(
-      "Directed dependency",
-      row("Relationship", words(record.type)) +
-        row(
-          "Evidence kind",
-          record.origin === "agent"
-            ? "Agent interpretation"
-            : "Extracted source",
-        ) +
-        row("References", record.count) +
-        (record.operation ? row("Operation", record.operation) : "") +
-        (record.basis ? row("Basis", words(record.basis)) : "") +
-        (record.stale ? row("Currency", "Needs refresh") : ""),
-    );
-    const members = (record.members ?? [])
-      .map(
-        (memberId) =>
-          idx.get("edge", memberId) ?? idx.get("relationship", memberId),
-      )
-      .filter(Boolean)
-      .map((edge) =>
-        itemLink(
-          edge,
-          edge.kind === "relationship"
-            ? edge.record.operation || edge.record.description
-            : `${edge.file?.path ?? edge.record.sourceId}:${edge.record.line}`,
-        ),
-      )
+    const members = memberItems
+      .map((edge) => {
+        if (edge.kind === "relationship") return itemLink(edge,
+          `${dependencyTypeLabel(edge.record)} · ${dependencyOperation(edge.record)}`);
+        const targetFile = idx.files.get(edge.record.targetId);
+        const route = dependencyRoute(edge.record, {
+          source: edge.file?.path,
+          target: targetFile?.path,
+        });
+        return itemLink(edge, `${route} · ${dependencyDetail(edge.record)}`);
+      })
       .join("");
     html += section(
       "Underlying references",
       members || "<p>No individual references are available.</p>",
     );
+    html += `<details class="technical-details"><summary>Technical dependency details</summary>${section(
+      "Extracted status",
+      row("Relationship", words(record.type)) +
+        row("References", record.count) +
+        (record.operation ? row("Operation", record.operation) : "") +
+        (record.basis ? row("Basis", words(record.basis)) : "") +
+        (record.stale ? row("Currency", "Needs refresh") : ""),
+    )}</details>`;
   }
 
   if (item.kind === "external" || item.kind === "unresolved") {
@@ -562,13 +653,14 @@ function structuralFacts(item, idx, view, subjects) {
       "Reference",
       row("Specifier", item.title) + row("State", words(item.kind)),
     );
-    const source = idx.get("file", record.sourceId);
-    if (source) {
-      html += section(
-        "Source dependency",
-        `<p>Referenced from ${itemLink(source, source.file.path)}.</p>${sourceButton({ fileId: record.sourceId, startLine: record.line, endLine: record.line }, idx)}`,
-      );
-    }
+    const references = record.references?.length ? record.references : [record];
+    const sources = references.map(reference => {
+      const source = idx.get("file", reference.sourceId);
+      if (!source) return "";
+      return `<p>${itemLink(source, source.file.path)}<small>${esc(dependencyDetail(reference))}</small></p>` +
+        sourceButton({ fileId: reference.sourceId, startLine: reference.line, endLine: reference.line }, idx);
+    }).join("");
+    if (sources) html += section("Source dependency references", sources);
     html += `<p>External and unresolved targets are dependency context, not additional rule subjects.</p>`;
   }
 
@@ -665,16 +757,20 @@ export function inspector(view, item, idx) {
         `<button type="button" class="relationship-link" ${action("select", relationship.id, "relationship")}>${badge(words(relationship.type), "blue")}<span>${esc(relationship.operation || relationship.description)}</span>${relationship.stale ? badge("Stale", "amber") : ""}</button>`,
     )
     .join("");
+  const structureFirst = item.kind === "edge" ||
+    (item.kind === "connection" && item.record.origin !== "agent");
+  const mainContent = structureFirst
+    ? `<div class="fact-label"><span></span> Dependency evidence</div>${facts}${primaryAnalysis}${contracts.html}`
+    : `${primaryAnalysis}${contracts.hasContracts ? contracts.html : ""}` +
+      `<div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}` +
+      (contracts.hasContracts ? "" : contracts.html);
 
   return `<aside class="inspector panel"><header class="panel-head"><span>${icon("panel-right")} Inspector</span></header>
     <div class="inspector-body">
       <div class="inspect-kind"><b class="tile ${item.color}">${icon(item.icon, 20)}</b><span>${esc(item.kind)}</span></div>
       <h2 tabindex="-1">${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
-      ${primaryAnalysis}
-      ${contracts.hasContracts ? contracts.html : ""}
-      <div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}
+      ${mainContent}
       ${item.kind === "group" ? section("Feature boundary evidence", evidenceList(item.record.evidence, idx)) : ""}
-      ${contracts.hasContracts ? "" : contracts.html}
       ${renderPotetoSummary(potetoRows(view, item, idx, fileIds, links), item, true, links)}
       ${groupContent ? section(item.kind === "symbol" ? "Semantic feature membership (via file)" : "Semantic feature membership", groupContent) : ""}
       ${relationshipContent && item.kind !== "connection" ? section("Investigated dependencies", `<p>An interpreted import remains a dependency claim. It does not establish a runtime contract.</p>${relationshipContent}`, "related-contracts") : ""}

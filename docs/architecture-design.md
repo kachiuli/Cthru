@@ -8,7 +8,7 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 
 | Field | Purpose |
 |---|---|
-| `baseline.repository` | Portable repository identity. A normalized remote is preferred. A package-manifest anchor is used when one is available. |
+| `baseline.repository` | The normalized Git remote when available, an opaque local checkout identifier and an optional package-layout fingerprint. The fingerprint helps identify a possible match for manual confirmation. |
 | `baseline.snapshotRevision` | Source fingerprint when the design baseline was captured. |
 | `baseline.nodes` | Observed modules, files or declarations referenced by the design. |
 | `baseline.refs` | Individually selected imports, calls, API operations, events or data-access records. Bindings and operation names keep parallel references distinguishable. |
@@ -27,7 +27,9 @@ Verification keeps high-level requirements explicit. A free-standing objective w
 
 ## Repository reconciliation
 
-When a design is opened against a later scan, Cthru compares the portable repository identity, then resolves the small captured baseline. A bare repository can reopen at the exact source fingerprint it was saved from. A later revision needs a normalized remote, package-manifest anchor or explicit manual review. It uses explicit bindings first, followed by stable IDs, repository-relative paths, containing files and content identity. Name-only candidates require review. Dependency references use endpoint identity, type, operation or specifier, and imported bindings. This allows an import to remain identifiable when removing a neighboring import changes occurrence numbering.
+When you open a design, Cthru checks the repository identity before comparing dependencies. A matching remote, the original local checkout, or the exact saved snapshot can establish a match. Two unrelated projects can have identical package names and paths. If the layout is the only match, verify the checkout yourself and explicitly confirm the comparison. A conflicting remote remains a mismatch.
+
+Cthru compares imports by route, specifier and bindings, so removing a neighboring import can change its ordinal without changing its meaning. For an investigated relationship, it checks the named operation or matching description, contract and citations. A same-route candidate with insufficient evidence appears as **Requires review**. Inspect the individual candidates before binding an old reference to a current one.
 
 Results use `matched`, `conflicting`, `missing-reference` and `requires-review` during reconciliation. Implementation verification then classifies each requested change as `implemented`, `partial`, `outstanding`, `conflicting`, `requires-review` or `unverifiable`.
 

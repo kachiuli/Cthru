@@ -37,6 +37,7 @@ import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import { renderUserGuide } from './user-guide.js';
+import { openWorkflowTrace } from './workflow-trace.js';
 import { showDesignEditor } from './design-host.js';
 import {
   investigationChoices,
@@ -47,6 +48,7 @@ import {
 } from './investigations.js';
 import {
   fileIdsFor,
+  edgeDisplayLabel,
   graphConnectionsForSelection,
   graphNodeAction,
   graphSelectionId,
@@ -75,6 +77,7 @@ let connectionLimit = 8,
   noticeTimer,
   observedWidth = 0;
 let graphMode = 'structural',
+  allAreas = false,
   includeExternal = false,
   neighborhoodId = '',
   graphNodeLimit = defaultGraphNodes,
@@ -118,6 +121,7 @@ function captureMapState() {
     focus,
     selection: selected,
     graphMode,
+    allAreas,
     includeExternal,
     neighborhoodId,
     graphNodeLimit,
@@ -207,6 +211,7 @@ async function restoreMapHistory(map, generation) {
     ruleIds: view.rules.map((entry) => entry.rule.id),
   });
   graphMode = settings.graphMode;
+  allAreas = settings.allAreas;
   includeExternal = settings.includeExternal;
   neighborhoodId = settings.neighborhoodId;
   graphNodeLimit = settings.graphNodeLimit;
@@ -329,6 +334,7 @@ async function accept(next, reset = false, fragment = '') {
     lensPages = {};
     lensRuleId = '';
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
+    allAreas = false;
     includeExternal = false;
     neighborhoodId = '';
     graphNodeLimit = defaultGraphNodes;
@@ -419,6 +425,7 @@ function restoreMapLink(fragment) {
   focus = linkedFocus && ['repository', 'package', 'component', 'directory', 'group', 'file', 'symbol'].includes(linkedFocus.kind)
     ? linkedFocus : source ?? item ?? idx.root;
   selected = item ?? focus;
+  allAreas = fields.get('areas') === 'all' || (!fields.has('areas') && Boolean(projectedSelectionId));
   revealOnDraw = true;
   includeExternal = fields.get('external') === '1' || item?.record?.resolution === 'external';
   graphNodeLimit = Math.max(defaultGraphNodes, Math.min(200, Number(fields.get('limit')) || defaultGraphNodes));
@@ -436,6 +443,7 @@ function syncMapLink() {
   const fragment = selectionFragment(view.repositoryId, selectionId, {
     focus: focus.id,
     mode: graphMode,
+    areas: allAreas ? 'all' : 'main',
     external: includeExternal && '1',
     neighborhood: neighborhoodId,
     limit: graphNodeLimit > defaultGraphNodes && graphNodeLimit,
@@ -898,6 +906,13 @@ async function act(el) {
     return;
   }
   if (a === 'agent' || a === 'agent-request') return showAgentRequest(item);
+  if (a === 'trace-workflow') {
+    const revision = view.snapshot.revision;
+    return openWorkflowTrace({
+      records: view.agentAnalysis?.relationships ?? [], idx, initialId: id, initialMembers: item?.record?.members, showDialog,
+      readSource: (fileId, startLine, endLine) => request('source', { fileId, startLine, endLine, revision, page: true }),
+    });
+  }
   if (a === 'contract-request') return showAgentRequest(item, 'contract');
   if (a === 'investigation-agent') {
     const record = investigationState.response?.items?.find((entry) => entry.id === id);
@@ -1024,6 +1039,13 @@ async function act(el) {
       graphMode = id;
       graphNodeLimit = defaultGraphNodes;
       graphTransform = null;
+      render();
+      break;
+    case 'overview-areas':
+      allAreas = !allAreas;
+      graphTransform = null;
+      graphNodeLimit = defaultGraphNodes;
+      selected = focus;
       render();
       break;
     case 'more-edges':
@@ -1458,7 +1480,7 @@ function render() {
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === designPage && s) {
     showDesignEditor(document.querySelector('#design-host'), {
-      view, idx, focus, selected, mode: graphMode, includeExternal,
+      view, idx, focus, selected, mode: graphMode, includeExternal, allAreas,
       request: (key, data = {}) => request(key, { stateRevision: view.stateRevision, ...data }),
       rescan: async () => accept(await request('refresh', {})),
       onExplore: id => locate(idx.getAny(id?.id ?? id) || focus, false),
@@ -1513,6 +1535,7 @@ function projectCurrentGraph() {
     analysis: view.agentAnalysis,
     idx,
     focus,
+    overview: allAreas ? 'all' : 'main',
     mode: graphMode,
     includeExternal,
     neighborhoodId,
@@ -1532,6 +1555,12 @@ function mapContent(s) {
     .join('');
   const scope = view.rules.find((entry) => entry.rule.id === activeRule);
   currentGraph = projectCurrentGraph();
+  // Search and shared links can arrive at a supporting area before the user
+  // has opened the overview filter. Reveal an explicitly requested selection.
+  if (!allAreas && currentGraph.otherAreaIds.includes(selected?.id)) {
+    allAreas = true;
+    currentGraph = projectCurrentGraph();
+  }
   if (projectedSelectionId) {
     const projected = currentGraph.items.get(projectedSelectionId);
     if (projected) selected = projected;
@@ -1575,7 +1604,8 @@ function mapContent(s) {
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
     <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><div class="map-location">${canGoBack ? `<button type="button" class="map-back" aria-label="Back to previous map view" title="Back to previous map view" ${action('map-back')}>${icon('arrow-left', 15)}<span>Back</span></button>` : ''}<nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav></div><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
-    <div class="map-toolbar"><span class="map-hint">Open a node to explore. Choose Details to inspect it here.</span><div class="graph-tools"><button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
+    <div class="map-toolbar"><span class="map-hint">Arrows point from the area using a dependency to the area it uses.</span><div class="graph-tools"><button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
+    ${currentGraph.otherAreaCount ? `<div class="overview-filter"><span>${allAreas ? 'All areas' : 'Main areas'}</span><button type="button" class="subtle-button" ${action('overview-areas')}>${allAreas ? 'Show main areas' : 'Show all areas (+' + currentGraph.otherAreaCount + ')'}</button></div>` : ''}
     <div id="map-window" aria-label="Directed architecture graph"></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}</div></div></section>
     <div class="map-context-actions">${currentGraph.hiddenNodes ? button(`Browse hidden nodes (${currentGraph.hiddenNodes})`, 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Show ${Math.min(200 - graphNodeLimit, defaultGraphNodes, currentGraph.hiddenNodes)} more`, 'show-omitted', 'plus', 'subtle-button') : ''}</div>
@@ -1585,16 +1615,13 @@ function mapContent(s) {
 function connections() {
   const related = graphConnectionsForSelection(currentGraph, selected, idx, focus);
   const shown = related.slice(0, connectionLimit);
-  return `<section class="panel connections"><header class="panel-head"><span>${icon('git-pull-request', 17)} Visible dependencies <small>${related.length}</small></span></header>${
+  return `<section class="panel connections"><header class="panel-head"><span>${icon('git-pull-request', 17)} Connections for this selection <small>${related.length}</small></span>${button('Follow a workflow', 'trace-workflow', 'route', 'subtle-button')}</header>${
     shown.length
       ? `<div class="edge-rows">${shown
           .map((edge) => {
             const source = currentGraph.items.get(edge.source);
             const target = currentGraph.items.get(edge.target);
-            const label = edge.mixedOperation
-              ? `${edge.count} ${edge.type} · mixed operations`
-              : edge.operation || `${edge.count} ${edge.type}`;
-            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span>${esc(source?.title ?? edge.source)}</span>${icon('arrow-right', 14)}<span>${esc(target?.title ?? edge.target)}</span><small>${esc(label)}</small></button>`;
+            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span class="edge-sentence">${esc(source?.title ?? edge.source)} <span class="edge-verb">${esc(edge.verb)}</span> ${esc(target?.title ?? edge.target)}</span><small>${esc(edgeDisplayLabel(edge))}</small></button>`;
           })
           .join('')}</div>`
       : '<p class="empty">No directed relationships at this level.</p>'

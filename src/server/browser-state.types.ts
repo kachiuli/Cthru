@@ -30,6 +30,7 @@ export interface StructuralFileRecord {
 
 export interface StructuralEdgeRecord {
   id: string;
+  bindings?: Array<string | { imported?: string; name?: string; local?: string; typeOnly?: boolean }>;
   sourceId: string;
   targetId?: string;
   kind?: string;

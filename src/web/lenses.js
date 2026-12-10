@@ -8,6 +8,13 @@ import {
   verificationSourceUrl,
 } from "../verification-record.js";
 import {
+  dependencyBindingNames,
+  dependencyDetail,
+  dependencyOperation,
+  dependencyRoute,
+  dependencyTypeLabel,
+} from "../dependency-description.js";
+import {
   action,
   badge,
   button,
@@ -125,6 +132,26 @@ const relationshipText = r => [r.id, r.type, r.operation, r.description, r.sourc
   contractEvidenceLabel(r), r.contractSides?.source?.summary, r.contractSides?.target?.summary,
   ...(r.inputs ?? []), ...(r.outputs ?? [])].join(" ");
 
+function nodeName(idx, id, fallback = "") {
+  const item = id ? idx.getAny(id) : null;
+  return item?.file?.path ?? item?.title ?? (fallback || id || "Unresolved target");
+}
+
+function dependencySearchText(reference, idx) {
+  return [reference.id, reference.specifier, reference.kind, reference.type, reference.resolution,
+    nodeName(idx, reference.sourceId), nodeName(idx, reference.targetId),
+    dependencyOperation(reference), ...dependencyBindingNames(reference)].join(" ");
+}
+
+function dependencyRecord(reference, idx) {
+  const source = nodeName(idx, reference.sourceId, reference.sourcePath);
+  const target = nodeName(idx, reference.targetId, reference.targetPath || reference.specifier);
+  return recordButton(idx.getAny(reference.id), dependencyRoute(reference, { source, target }),
+    dependencyDetail(reference, { includeSpecifier: true }),
+    reference.basis && reference.basis !== "extracted" ? words(reference.basis) : moduleLoadLabel(reference),
+    reference.stale);
+}
+
 function codebaseContent(view, idx, files, target, relevant, options) {
   const groups = (view.agentAnalysis?.groups ?? []).filter(relevant);
   const roles = (view.agentAnalysis?.roles ?? []).filter(relevant);
@@ -143,19 +170,50 @@ function codebaseContent(view, idx, files, target, relevant, options) {
 
 function staticContent(view, idx, files, target, relevant, options) {
   const ids = new Set(files.map(f => f.id));
-  const edges = view.snapshot.edges.filter(e => ids.has(e.sourceId) || ids.has(e.targetId));
-  const relationships = (view.agentAnalysis?.relationships ?? []).filter(relevant);
+  const exactSelection = ["edge", "relationship", "connection"].includes(target.kind);
+  const memberIds = target.kind === "connection" ? target.record.members ?? [] : [];
+  const members = [
+    ...view.snapshot.edges.filter(edge => memberIds.includes(edge.id)),
+    ...(view.agentAnalysis?.relationships ?? []).filter(record => memberIds.includes(record.id)),
+  ];
+  const endpointIds = exactSelection ? new Set([
+    target.record?.sourceId, target.record?.targetId, target.record?.source, target.record?.target,
+    ...members.flatMap(record => [record.sourceId, record.targetId]),
+  ].filter(Boolean).flatMap(id => idx.filesForNode(id))) : ids;
+  const allEdges = view.snapshot.edges.filter(e => endpointIds.has(e.sourceId) || endpointIds.has(e.targetId));
+  const relatedRelationship = record => !exactSelection ? relevant(record) :
+    [record.sourceId, record.targetId].filter(Boolean)
+      .flatMap(id => idx.filesForNode(id)).some(fileId => endpointIds.has(fileId));
+  const allRelationships = (view.agentAnalysis?.relationships ?? []).filter(relatedRelationship);
+  const exactEdgeIds = new Set(target.kind === "edge" ? [target.id]
+    : target.kind === "connection" && target.record.origin !== "agent" ? target.record.members ?? [] : []);
+  const exactRelationshipIds = new Set(target.kind === "relationship" ? [target.id]
+    : target.kind === "connection" && target.record.origin === "agent" ? target.record.members ?? [] : []);
+  const selectedEdges = allEdges.filter(edge => exactEdgeIds.has(edge.id));
+  const selectedRelationships = allRelationships.filter(record => exactRelationshipIds.has(record.id));
+  const edges = allEdges.filter(edge => !exactEdgeIds.has(edge.id));
+  const relationships = allRelationships.filter(record => !exactRelationshipIds.has(record.id));
   const incomplete = files.some(f => !["parsed", "unsupported"].includes(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))) ||
-    edges.some(e => e.resolution === "unresolved" || e.moduleLoad === "uncertain");
-  return listing("relations", "Investigated connections", relationships, options, relationshipText,
-    r => recordButton(idx.getAny(r.id), r.operation || r.description, `${words(r.type)} · ${r.description}`, [words(r.basis), contractEvidenceLabel(r)].filter(Boolean).join(" · "), r.stale),
+    allEdges.some(e => e.resolution === "unresolved" || e.moduleLoad === "uncertain");
+  const selected = selectedRelationships.length || selectedEdges.length
+    ? listing("selected-relations", "Selected connection", [...selectedRelationships, ...selectedEdges], options,
+      record => record.basis ? relationshipText(record) : dependencySearchText(record, idx),
+      record => record.basis ? recordButton(idx.getAny(record.id),
+        dependencyRoute(record, { source: nodeName(idx, record.sourceId), target: nodeName(idx, record.targetId) }),
+        `${dependencyTypeLabel(record)} · ${dependencyOperation(record)} · ${record.description ?? "Source-backed interpretation"}`,
+        [words(record.basis), contractEvidenceLabel(record)].filter(Boolean).join(" · "), record.stale)
+        : dependencyRecord(record, idx), "The selected connection has no inspectable members.")
+    : "";
+  return selected + listing("relations", selected ? "Related investigated connections" : "Investigated connections", relationships, options, relationshipText,
+    r => recordButton(idx.getAny(r.id), dependencyRoute(r, { source: nodeName(idx, r.sourceId), target: nodeName(idx, r.targetId) }),
+      `${dependencyTypeLabel(r)} · ${dependencyOperation(r)} · ${r.description}`, [words(r.basis), contractEvidenceLabel(r)].filter(Boolean).join(" · "), r.stale),
     "No coding-agent connection has been submitted for this selection.")
     + (target.kind === "symbol" ? '<p class="lens-caveat">Import evidence describes the containing file.</p>' : "")
     + (files.length && files.every(file => file.analysisStatus === "unsupported") ? '<p class="lens-caveat">These files are inventory only. Structural extraction is unavailable for their formats.</p>' : "")
     + (incomplete ? '<p class="lens-caveat">Dependency evidence is incomplete for this selection. Review skipped files and unresolved references.</p>' : "")
-    + listing("edges", target.kind === "symbol" ? "Containing-file dependencies" : "Extracted dependencies", edges, options,
-      e => [e.id, e.specifier, e.kind, e.resolution, idx.files.get(e.sourceId)?.path, idx.files.get(e.targetId)?.path].join(" "),
-      e => recordButton(idx.getAny(e.id), e.specifier, `${idx.files.get(e.sourceId)?.path ?? e.sourceId}:${e.line}`, moduleLoadLabel(e)),
+    + listing("edges", target.kind === "symbol" ? "Containing-file dependencies" : selected ? "Related extracted dependencies" : "Extracted dependencies", edges, options,
+      e => dependencySearchText(e, idx),
+      e => dependencyRecord(e, idx),
       "No extracted dependency touches this selection.");
 }
 

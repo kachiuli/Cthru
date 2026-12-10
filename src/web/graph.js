@@ -1,6 +1,7 @@
 import { edgeLabelPoint, edgePath } from './map.ts';
 import { action, esc, icon, words } from './items.js';
 import { contractEvidenceLabel } from '../contract.js';
+import { dependencyBundleLabel, dependencyVerb } from '../dependency-description.js';
 
 function fileIdsFor(item, snapshot) {
   if (!item) return [];
@@ -267,12 +268,24 @@ function externalNode(edge, idx) {
   if (edge.targetId && idx.get('file', edge.targetId))
     return containerNode(idx.get('file', edge.targetId), { contextOnly: true });
   const unresolved = edge.resolution === 'unresolved';
-  const id = `${unresolved ? 'unresolved' : 'external'}:${edge.specifier}`;
+  // A shared package name denotes one external context. An unresolved reference
+  // does not establish a shared target, so keep the importing file and resolver
+  // result in its identity instead of conflating unrelated `./missing.js` paths.
+  const identity = unresolved
+    ? [edge.sourceId, edge.resolutionKind ?? edge.reason ?? 'unresolved', edge.specifier].join('|')
+    : edge.specifier;
+  const id = `${unresolved ? 'unresolved' : 'external'}:${unresolved ? encodeURIComponent(identity) : identity}`;
+  const sourcePath = idx.files.get(edge.sourceId)?.path ?? edge.sourceId;
+  const record = {
+    ...edge,
+    references: [edge],
+    importerFileIds: edge.sourceId ? [edge.sourceId] : [],
+  };
   return {
     id,
     kind: unresolved ? 'unresolved' : 'external',
     title: edge.specifier,
-    subtitle: unresolved ? 'Unresolved reference' : 'External dependency',
+    subtitle: unresolved ? `Unresolved from ${sourcePath}` : 'External dependency',
     icon: unresolved ? 'circle-help' : 'package-open',
     color: unresolved ? 'amber' : 'slate',
     fileIds: [],
@@ -281,12 +294,17 @@ function externalNode(edge, idx) {
       id,
       kind: unresolved ? 'unresolved' : 'external',
       title: edge.specifier,
-      subtitle: unresolved ? 'Unresolved reference' : 'External dependency',
+      subtitle: unresolved ? `Unresolved from ${sourcePath}` : 'External dependency',
       icon: unresolved ? 'circle-help' : 'package-open',
       color: unresolved ? 'amber' : 'slate',
-      record: edge,
+      record,
     },
   };
+}
+
+function mergeExternalNode(existing, edge) {
+  // Each source reference is visited once by the projection loop.
+  existing.item.record.references.push(edge);
 }
 
 function aggregateEdges(records) {
@@ -410,6 +428,24 @@ function extractedEdgeType(edge) {
   return edge.typeOnly ? `type ${syntax}` : syntax;
 }
 
+// Only the opening map uses this filter. Scoped rule checks and neighborhood
+// views keep their full set of subjects and surrounding references.
+function mainAreaIds(base) {
+  const source = base.filter(node => {
+    if (node.kind === 'group') return true;
+    const path = node.item?.record?.path || '';
+    if (/^(?:examples?|docs?|tests?|fixtures?|scripts?|tools?|coverage|\.github|\.claude)(?:\/|$)/i.test(path))
+      return false;
+    if (node.kind !== 'file') return true;
+    return node.item?.file?.supported !== false && !/(?:^|\/)(?:__tests__|__fixtures__)\/|\.(?:test|spec)\.[^/]+$/i.test(path);
+  });
+  const areas = source.filter(node => node.kind !== 'file');
+  const chosen = areas.length && source.length > 8
+    ? source.filter(node => node.kind !== 'file' || /^(?:app|main|index|cli|server|client)\.[cm]?[jt]sx?$/i.test(node.title))
+    : source;
+  return new Set((chosen.length ? chosen : base).map(node => node.id));
+}
+
 export function projectGraph({
   snapshot,
   analysis = { groups: [], relationships: [] },
@@ -420,6 +456,7 @@ export function projectGraph({
   neighborhoodId = '',
   overlay: evaluation = null,
   scopeOnly = false,
+  overview = null,
   maxNodes = 34,
 }) {
   const navigationContext = projectionContext(snapshot, analysis);
@@ -499,6 +536,7 @@ export function projectGraph({
         }
         const external = externalNode(edge, idx);
         if (!nodes.has(external.id)) nodes.set(external.id, external);
+        else if (external.kind === 'external' || external.kind === 'unresolved') mergeExternalNode(nodes.get(external.id), edge);
         target = external.id;
       }
       records.push({
@@ -568,8 +606,34 @@ export function projectGraph({
     });
   }
 
-  let edges = aggregateEdges(records);
-  const hiddenInternal = records
+  let visibleRecords = records;
+  for (const node of nodes.values()) {
+    if (node.kind !== 'external' && node.kind !== 'unresolved') continue;
+    const record = node.item.record;
+    record.importerFileIds = [...new Set(record.references.map(edge => edge.sourceId).filter(Boolean))];
+    if (node.kind === 'external' && record.references.length > 1)
+      node.subtitle = node.item.subtitle = `External dependency · ${record.references.length} references`;
+  }
+  let otherAreaCount = 0;
+  let otherAreaIds = [];
+  if (overview && focus.kind === 'repository' && !evaluation && !neighborhoodId) {
+    const main = mainAreaIds(base);
+    otherAreaIds = base.filter(node => !main.has(node.id)).map(node => node.id);
+    otherAreaCount = otherAreaIds.length;
+    if (overview === 'main' && otherAreaCount) {
+      const keep = new Set(main);
+      visibleRecords = records.filter(({ source, target }) => {
+        if (levelIds.has(source) && !main.has(source) || levelIds.has(target) && !main.has(target)) return false;
+        if (!main.has(source) && !main.has(target)) return false;
+        keep.add(source);
+        keep.add(target);
+        return true;
+      });
+      for (const id of nodes.keys()) if (!keep.has(id)) nodes.delete(id);
+    }
+  }
+  let edges = aggregateEdges(visibleRecords);
+  const hiddenInternal = visibleRecords
     .filter((record) => record.source && record.source === record.target)
     .reduce((sum, record) => sum + (record.count ?? 1), 0);
   const overlay = makeOverlay(evaluation);
@@ -730,6 +794,9 @@ export function projectGraph({
   ])
     if (node.item) itemMap.set(node.id, node.item);
   for (const edge of [...edges, ...omittedBoundaryEdges]) {
+    const members = edge.members.map(id => idx.getAny(id)?.record).filter(Boolean);
+    edge.verb = dependencyVerb(members[0] ?? edge);
+    if (members.length) edge.bindingLabel = dependencyBundleLabel(members, edge);
     const relationship =
       edge.origin === 'agent' && edge.members.length === 1 ? idx.get('relationship', edge.members[0]) : null;
     itemMap.set(
@@ -755,6 +822,8 @@ export function projectGraph({
     hiddenInternal,
     omittedNodes,
     omittedEdges,
+    otherAreaCount,
+    otherAreaIds,
     omittedBoundaryEdges,
     omittedScopeNodes,
     omittedScopeFileIds,
@@ -977,7 +1046,7 @@ function parallelLanes(edges) {
   return lanes;
 }
 
-function edgeDisplayLabel(edge) {
+export function edgeDisplayLabel(edge) {
   const type = words(edge.type);
   const qualifiers = [edge.evidenceLabel, edge.mixedBasis ? 'mixed basis' : '', edge.mixedStale ? 'mixed freshness' : ''].filter(
     Boolean
@@ -988,7 +1057,9 @@ function edgeDisplayLabel(edge) {
     else if (edge.operation) label = `${edge.operation} · ${type}`;
     else label = edge.count > 1 ? `${edge.count} ${type} relationships` : type;
   } else {
-    label = edge.count > 1 ? `${edge.count} ${type.toLocaleLowerCase()} references` : type;
+    label = edge.bindingLabel && edge.bindingLabel.toLowerCase() !== type.toLowerCase()
+      ? `${edge.bindingLabel} · ${type}`
+      : edge.count > 1 ? `${edge.count} ${type.toLowerCase()} references` : type;
   }
   return qualifiers.length ? `${label} · ${qualifiers.join(' · ')}` : label;
 }

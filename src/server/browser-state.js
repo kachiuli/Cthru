@@ -49,9 +49,13 @@ function compactEdge(edge) {
     targetId: edge.targetId,
     kind: edge.kind,
     resolution: edge.resolution,
+    resolutionKind: edge.resolutionKind,
     typeOnly: edge.typeOnly,
     moduleLoad: edge.moduleLoad,
     specifier: edge.specifier,
+    ...(edge.bindings?.length ? { bindingNames: edge.bindings.map(binding =>
+      typeof binding === 'string' ? binding : binding.imported ?? binding.name ?? binding.local
+    ).filter(Boolean) } : {}),
     line: edge.line,
     reason: edge.reason,
     detailState: 'summary',

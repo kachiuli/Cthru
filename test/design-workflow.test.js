@@ -16,7 +16,7 @@ test('a portable Checkout design finds a selective redirect, preserves receipts 
   const repo = path.join(base, 'subject'), spec = path.join(base, 'order.cthru.json');
   await cp(new URL('subject', example), repo, { recursive:true });
   await cp(new URL('order-service.cthru.json', example), spec);
-  const cli = (command, file, ...args) => runDesignCli([command,file,'--repo',repo,...args]);
+  const cli = (command, file, ...args) => runDesignCli([command,file,'--repo',repo,'--confirm-repository',...args]);
   const original = await cli('verify', spec);
   assert.equal(original.reconciliation.compatible, true);
   const status = (report, id) => report.results.find(item => item.id === id)?.status;

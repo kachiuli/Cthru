@@ -59,6 +59,12 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 ## Explore the map
 
+The opening map shows the main applications and modules. **Show all areas** brings examples, tests, tooling and other omitted areas back into the overview. Search and rule scopes still use the inventoried repository.
+
+Read a connection from left to right in its detail row. For example, Checkout **imports from** Storage. The two rows underneath name `submitOrder` and `readReceipt`, each with its source line. A module's **Uses** and **Used by** counts cover its boundary. **Internal references** stay inside the selected module. In **Static analysis**, the selected arrow's own references appear first, followed by related dependencies.
+
+Choose **Follow a workflow** to read investigated calls, requests, events and data access one step at a time. Open the cited source, then choose a step beginning at the receiving endpoint. The trace shows where the evidence ends or needs refreshing. You can ask your existing coding agent to investigate that gap.
+
 Click or tap a package, folder, or feature to open it. A count on the node tells you what is inside. Click a file to see its declarations, then a class to see its methods. To inspect a container while keeping the surrounding map on screen, choose **Details** on the node. Selecting a leaf function or a connection opens its inspector. Keyboard users can Tab to the same controls and activate them with Enter or Space.
 
 Choose **Back** to return to the selection, pan, and zoom you left. You can also use your browser’s Back and Forward controls. Breadcrumbs take you directly to a parent. Use **Search repository** (Ctrl+K or ⌘K) to find a feature, file, function, or full directory path, **Neighbors** to focus on dependencies, and **Browse hidden nodes** to reach items outside the visible map.

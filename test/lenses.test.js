@@ -62,6 +62,35 @@ test('directory relationship shows both endpoints and its citation while rules f
   assert.doesNotMatch(html, /documentation-only-rule/);
 });
 
+test('a selected structural connection names each route before related dependencies', () => {
+  const { view, idx, client } = fixture();
+  view.snapshot.edges[0].bindings = [{ name: 'loadHandler' }];
+  view.snapshot.edges[0].moduleLoad = 'runtime';
+  const connection = {
+    id: 'connection:client-handler', kind: 'connection', title: 'Client to handler',
+    record: { origin: 'extracted', source: client, target: 'directory:src%2Fapi',
+      members: [view.snapshot.edges[0].id], count: 1, type: 'runtime import' },
+  };
+  const html = renderLens(view, 'Static analysis', connection, idx);
+  assert.match(html, /Selected connection <small>1<\/small>/);
+  assert.match(html, /src\/client\/000\.ts → src\/api\/handler\.ts/);
+  assert.match(html, /Runtime import · loadHandler · line 1/);
+  assert.match(html, /Related extracted dependencies <small>111<\/small>/);
+  assert.ok(html.indexOf('Selected connection') < html.indexOf('Related extracted dependencies'));
+});
+
+test('a selected investigated relationship keeps other endpoint relationships as context', () => {
+  const { view, idx, rel } = fixture();
+  view.agentAnalysis.relationships.push({
+    ...rel, id: 'relationship:related', operation: 'validate()', description: 'Validate the handler result.',
+  });
+  const html = renderLens(view, 'Static analysis', idx.getAny(rel.id), idx);
+  assert.match(html, /Selected connection <small>1<\/small>/);
+  assert.match(html, /route\(\)/);
+  assert.match(html, /Related investigated connections <small>1<\/small>/);
+  assert.match(html, /validate\(\)/);
+});
+
 test('agent and browser describe a computed reference even when all literal references resolve', () => {
   const { view, idx } = fixture();
   Object.assign(view.snapshot, {

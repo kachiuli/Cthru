@@ -11,7 +11,7 @@ import {
 } from '../src/design/document.js';
 
 const catalog = {
-  repository: { name: 'shop', remote: 'github.com/example/shop', anchor: 'sha256:shop' },
+  repository: { name: 'shop', remote: 'github.com/example/shop', anchor: 'sha256:shop', localId: 'local:shop' },
   snapshotRevision: 'sha256:one',
   nodes: [
     { id: 'component:checkout', kind: 'component', name: 'Checkout', path: 'src/checkout', hash: 'sha256:checkout' },
@@ -25,6 +25,7 @@ const catalog = {
 
 test('unfinished portable designs round-trip without losing open endpoints, notes, or layout', () => {
   const design = newDesign(catalog, 'Order service draft');
+  assert.equal(design.baseline.repository.localId, 'local:shop');
   design.intent.objective = 'Route order submission through an order service.';
   design.intent.preserve = 'Receipt retrieval remains direct.';
   design.modules.push({
@@ -126,7 +127,7 @@ test('reconciliation is conservative across moved, ambiguous, missing, and chang
   });
   assert.equal(result.refs['edge:submit'].status, 'missing-reference');
   assert.deepEqual(result.refs['edge:receipt'], {
-    status: 'matched', id: 'edge:submit', detail: 'Dependency provenance matched at a new identity.',
+    status: 'matched', id: 'edge:submit', detail: 'Call operation “getReceipt” matched at a new record ID using its route and identifying evidence.',
   });
   assert.equal(result.snapshotChanged, true);
 
@@ -154,7 +155,7 @@ test('reconciliation does not confuse a removed import with a distinct sibling t
     detail: 'The original dependency reference is absent; its ID was reused by a distinct captured reference.',
   });
   assert.deepEqual(result.refs['edge:receipt'], {
-    status: 'matched', id: 'edge:submit', detail: 'Dependency provenance matched at a new identity.',
+    status: 'matched', id: 'edge:submit', detail: 'Call operation “getReceipt” matched at a new record ID using its route and identifying evidence.',
   });
 });
 
@@ -166,6 +167,10 @@ test('repository mismatch is reported without discarding the editable design', (
   });
   assert.equal(result.compatible, false);
   assert.match(result.warnings[0], /remote differs/);
+  assert.equal(reconcileDesign(design, {
+    ...catalog,
+    repository: { name: 'other', remote: 'github.com/example/other', anchor: 'sha256:other' },
+  }, {confirmRepository:true}).compatible, false);
   assert.equal(design.name, 'Untitled architecture design');
 });
 
@@ -176,6 +181,86 @@ test('same-name repositories without a remote or manifest anchor require review'
   });
   assert.equal(result.compatible, false);
   assert.match(result.repository.detail, /no portable identity/);
+});
+
+test('matching package layouts do not prove that different source repositories are compatible', () => {
+  const anchor = 'sha256:' + 'a'.repeat(64);
+  const design = newDesign({
+    repository: { name: 'web-app', anchor, anchorKind: 'package-layout' },
+    snapshotRevision: 'sha256:old',
+  });
+  design.baseline.nodes['file:src%2Fapp.js'] = {
+    id: 'file:src%2Fapp.js', kind: 'file', name: 'app.js', path: 'src/app.js', hash: 'sha256:old-source',
+  };
+  const result = reconcileDesign(design, {
+    repository: { name: 'web-app', anchor, anchorKind: 'package-layout' },
+    snapshotRevision: 'sha256:new',
+    nodes: [{
+      id: 'file:src%2Fapp.js', kind: 'file', name: 'app.js', path: 'src/app.js', hash: 'sha256:unrelated-source',
+    }],
+    refs: [],
+  });
+  assert.equal(result.compatible, false);
+  assert.match(result.repository.detail, /package layout.*cannot prove repository identity.*confirm/i);
+});
+
+test('an exact local checkout identity allows a changed bare checkout', () => {
+  const anchor = 'sha256:' + 'b'.repeat(64);
+  const design = newDesign({
+    repository: { name: 'checkout', anchor, anchorKind: 'package-layout', localId:'local:checkout' },
+    snapshotRevision: 'sha256:old',
+  });
+  const result = reconcileDesign(design, {
+    repository: { name: 'checkout', anchor, anchorKind: 'package-layout', localId:'local:checkout' },
+    snapshotRevision: 'sha256:new', refs: [], nodes: [],
+  });
+  assert.equal(result.compatible, true);
+  assert.match(result.repository.detail, /exact local checkout/i);
+});
+
+test('a portable package-layout match can be explicitly confirmed for one comparison', () => {
+  const anchor = 'sha256:' + 'c'.repeat(64);
+  const design = newDesign({ repository:{name:'checkout',anchor,anchorKind:'package-layout'}, snapshotRevision:'old' });
+  const current = {repository:{name:'checkout',anchor,anchorKind:'package-layout'},snapshotRevision:'new',nodes:[],refs:[]};
+  assert.equal(reconcileDesign(design, current).compatible, false);
+  assert.equal(reconcileDesign(design, current).repository.confirmable, true);
+  const confirmed = reconcileDesign(design, current, {confirmRepository:true});
+  assert.equal(confirmed.compatible, true);
+  assert.equal(confirmed.repository.confirmed, true);
+  assert.match(confirmed.repository.detail, /explicitly confirmed/i);
+});
+
+test('semantic relationships without an operation do not match a different contract on the same route', () => {
+  const saved = {
+    id: 'relationship:submit', sourceId: 'component:checkout', targetId: 'component:storage', type: 'api',
+    description: 'Submits an order.', inputs: ['Order'], outputs: ['Confirmation'],
+    evidence: [{fileId:'file:checkout',startLine:4,endLine:7}],
+  };
+  const relationshipCatalog = {
+    ...catalog,
+    refs: [saved],
+  };
+  const design = newDesign(relationshipCatalog);
+  captureBaseline(design, relationshipCatalog, [saved.id]);
+  const result = reconcileDesign(design, {
+    ...relationshipCatalog,
+    snapshotRevision: 'sha256:two',
+    refs: [{
+      id: 'relationship:receipt', sourceId: saved.sourceId, targetId: saved.targetId, type: 'api',
+      description: 'Reads a receipt.', inputs: ['Receipt id'], outputs: ['Receipt'],
+      evidence: [{fileId:'file:checkout',startLine:9,endLine:12}],
+    }],
+  });
+  assert.equal(result.refs[saved.id].status, 'requires-review');
+  assert.match(result.refs[saved.id].detail, /same Checkout.*Storage route|same route/i);
+
+  const refreshed = reconcileDesign(design, {
+    ...relationshipCatalog,
+    snapshotRevision: 'sha256:three',
+    refs: [{ ...saved, id:'relationship:refreshed-submit' }],
+  });
+  assert.equal(refreshed.refs[saved.id].status, 'matched');
+  assert.match(refreshed.refs[saved.id].detail, /Submits an order.*identifying evidence/i);
 });
 
 test('a bare repository is compatible at its exact source fingerprint', () => {

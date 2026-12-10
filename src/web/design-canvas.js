@@ -1,4 +1,5 @@
 import { esc, icon, words } from './items.js';
+import { dependencyTypeLabel } from '../dependency-description.js';
 
 const gridPosition = index => ({ x: 35 + (index % 4) * 258, y: 58 + Math.floor(index / 4) * 148 });
 export function defaultDesignPositions(nodes) {
@@ -53,7 +54,7 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
   const lane = lanes.get(pair) || 0;
   lanes.set(pair, lane + 1);
   const path = designEdgeCurve(source, target, lane);
-  const label = item.operation || words(item.type);
+  const label = item.operation || dependencyTypeLabel(item);
   return '<g class="design-edge design-' + esc(item.state) + ' ' + (selected ? 'selected' : '') +
     '" data-design-edge="' + esc(item.id) + '"><path d="' + path.d + '"></path>' +
     '<path class="design-edge-hit" d="' + path.d + '" data-design-select-edge="' + esc(item.id) + '"></path>' +

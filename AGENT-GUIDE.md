@@ -193,6 +193,8 @@ Use the active subject as the working directory for the check. The importer stor
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.
 ## Use a portable architecture design
 
+If the comparison reports that only the package layout matches, establish which checkout the user intended before supplying `--confirm-repository` for that comparison. Inspect the reported match basis. For an ambiguous API call, compare the operation, contract and source citations before accepting a replacement.
+
 A `.cthru.json` file contains the user's architectural decisions and the underlying reference IDs they selected. You can use a saved file after the browser closes. Commands below use the installed `cthru` command. From a source checkout you can substitute `node /path/to/Cthru/src/cli.js`.
 
 ```sh

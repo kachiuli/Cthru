@@ -31,6 +31,8 @@ export function renderUserGuide() {
 
         <section>
           <h3 id="guide-explore" tabindex="-1">Explore a function and its connections</h3>
+          <p>Start with the main areas. <strong>Show all areas</strong> reveals examples, tooling and other source files. An arrow points from the area using a dependency to the area it uses. Select it to see each named import or operation and its source line. In <strong>Static analysis</strong>, related dependencies appear separately below the selected connection.</p>
+          <p>A reference is one import or investigated relationship. A connection can group several references. A contract describes what the two sides send, expect or provide. Choose <strong>Follow a workflow</strong> to follow a cited request or call. At a branch, choose the next operation. A missing endpoint or stale evidence marks the place to investigate.</p>
           <p>In <strong>Structure</strong>, click or tap a folder, then a file with declarations. The count shows how many items you can explore. Open a class to see its methods, or select a function with no children to read its signature, inputs, and explanation. Choose <strong>Details</strong> to inspect a node at the current level. <strong>Back</strong> restores your previous selection and zoom.</p>
           <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. Use <strong>Browse hidden nodes</strong> to open an omitted folder or inspect a dependency outside the repository.</p>
         </section>

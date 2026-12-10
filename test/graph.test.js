@@ -217,6 +217,56 @@ test('omitted projection-only dependencies retain an inspectable item and naviga
   assert.equal(graphNodeAction(omitted), 'inspect-graph');
 });
 
+test('keeps unresolved targets source-specific while external packages retain every importer', () => {
+  const files = ['a', 'b'].map((name) => ({
+    id: `file:${name}`,
+    path: `src/${name}/index.js`,
+    componentId: `component:${name}`,
+    supported: true,
+    language: 'javascript',
+    symbols: [],
+    exports: [],
+  }));
+  const contextSnapshot = {
+    name: 'context',
+    packages: [],
+    components: files.map((file) => ({
+      id: file.componentId,
+      name: file.componentId,
+      path: file.path.split('/').slice(0, -1).join('/'),
+      fileIds: [file.id],
+    })),
+    files,
+    edges: files.flatMap((file) => [
+      {
+        id: `edge:${file.id}:missing`, sourceId: file.id, targetId: null,
+        kind: 'import', resolution: 'unresolved', resolutionKind: 'internal-unresolved',
+        typeOnly: false, specifier: './missing.js',
+      },
+      {
+        id: `edge:${file.id}:react`, sourceId: file.id, targetId: null,
+        kind: 'import', resolution: 'external', typeOnly: false, specifier: 'react',
+      },
+    ]),
+  };
+  const idx = buildIndex(contextSnapshot, { groups: [], roles: [], relationships: [] });
+  const graph = projectGraph({
+    snapshot: contextSnapshot,
+    analysis: { groups: [], roles: [], relationships: [] },
+    idx,
+    focus: idx.root,
+    includeExternal: true,
+  });
+  const unresolved = graph.nodes.filter((node) => node.kind === 'unresolved');
+  assert.equal(unresolved.length, 2);
+  assert.notEqual(unresolved[0].id, unresolved[1].id);
+  assert.deepEqual(new Set(unresolved.map((node) => node.item.record.sourceId)), new Set(['file:a', 'file:b']));
+  const external = graph.nodes.find((node) => node.id === 'external:react');
+  assert.equal(external.item.record.references.length, 2);
+  assert.deepEqual(new Set(external.item.record.importerFileIds), new Set(['file:a', 'file:b']));
+  assert.match(external.subtitle, /2 references/);
+});
+
 test('maps component selections to physical nodes without showing unrelated connections', () => {
   const files = ['a', 'b', 'c'].map((name) => ({
     id: `file:${name}`,

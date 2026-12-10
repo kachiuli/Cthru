@@ -32,7 +32,7 @@ function design() {
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     baseline: {
-      repository: { name: 'fixture', anchor: 'fixture:anchor' },
+      repository: { name: 'fixture', anchor: 'fixture:anchor', localId: 'local:fixture' },
       snapshotRevision: 'snapshot:before',
       nodes: Object.fromEntries([checkout, storage].map(node => [node.id, node])),
       refs: { [submit.id]: submit, [receipt.id]: receipt },
@@ -76,7 +76,7 @@ function design() {
 
 function catalog(refs, includeService = false) {
   return {
-    repository: { name: 'fixture', anchor: 'fixture:anchor' },
+    repository: { name: 'fixture', anchor: 'fixture:anchor', localId: 'local:fixture' },
     snapshotRevision: 'snapshot:current',
     stateRevision: 'state:one',
     nodes: [checkout, storage, ...(includeService ? [service] : [])],
@@ -272,8 +272,14 @@ test('unknown prompt purposes are rejected and large prompts stay bounded', () =
 test('foreign repositories fail closed and incomplete scopes cannot certify removal', () => {
   const foreign = catalog([submit, receipt]);
   foreign.repository.anchor = 'other:anchor';
+  foreign.repository.localId = 'local:other';
   const incompatible = verifyDesign(design(), foreign);
   assert.ok(incompatible.results.every(item => item.status === 'requires-review'));
+  const blockedPrompt = designAction(design(), foreign, 'implementation', 'order.cthru.json');
+  assert.equal(blockedPrompt.blocked, true);
+  assert.equal(blockedPrompt.reconciliation.compatible, false);
+  assert.match(blockedPrompt.prompt, /Do not implement this design yet/);
+  assert.doesNotMatch(blockedPrompt.prompt, /Implement this architecture design/);
 
   const value = design();
   value.modules = [];
@@ -321,6 +327,70 @@ test('semantic relationships require current evidence and requested contract det
   assert.equal(substringOnly.results[0].status, 'partial');
   const wrongCase = verifyDesign(value, catalog([{ ...observed, operation: 'post /orders', outputs: ['OrderReceipt'] }]));
   assert.equal(wrongCase.results[0].status, 'outstanding');
+});
+
+test('runtime proposals cannot be certified by type-only imports with the same binding', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id:'change:runtime-submit', kind:'add', refIds:[], sourceId:checkout.id, targetId:storage.id,
+    type:'runtime-import', operation:'submitOrder',
+  }];
+  const typeOnly = { ...submit, id:'edge:type-submit', type:'type-import' };
+  assert.equal(verifyDesign(value, catalog([typeOnly])).results[0].status, 'outstanding');
+});
+
+test('preservation does not accept a different semantic operation on the same route', () => {
+  const value = design();
+  value.modules = [];
+  const submitted = {
+    id: 'relationship:submit', sourceId: checkout.id, targetId: storage.id, type: 'api',
+    description: 'Submits an order.', inputs: ['Order'], outputs: ['Confirmation'],
+    evidence: [{fileId:'file:checkout',startLine:4,endLine:7}],
+  };
+  value.baseline.refs = { [submitted.id]: submitted };
+  value.changes = [{id:'change:preserve-submit',kind:'preserve',refIds:[submitted.id]}];
+  const receiptRequest = {
+    id: 'relationship:receipt', sourceId: checkout.id, targetId: storage.id, type: 'api',
+    description: 'Reads a receipt.', inputs: ['Receipt id'], outputs: ['Receipt'],
+    evidence: [{fileId:'file:checkout',startLine:9,endLine:12}], basis:'documented', stale:false,
+  };
+  const report = verifyDesign(value, catalog([receiptRequest]));
+  assert.equal(report.results[0].status, 'requires-review');
+  assert.match(report.results[0].reason, /submits an order|identity|operation/i);
+  assert.deepEqual(report.results[0].evidence.referenceIds, ['relationship:receipt']);
+  const assessedCatalog = catalog([receiptRequest]);
+  assessedCatalog.nodes.push({id:'file:review',kind:'file',name:'review.js',path:'review.js',lineCount:4});
+  const withAssessment = verifyDesign(value, assessedCatalog, { currentAssessments: [{
+    id:'assessment:submit',kind:'assessment',requirementId:'change:preserve-submit',outcome:'supported',
+    stale:false,designRevision:value.revision,snapshotRevision:assessedCatalog.snapshotRevision,
+    stateRevision:assessedCatalog.stateRevision,evidence:[{fileId:'file:review',startLine:1,endLine:2}],
+  }] });
+  assert.equal(withAssessment.results[0].status, 'requires-review');
+  assert.equal(withAssessment.results[0].assessment, undefined);
+});
+
+test('preservation reports an explicitly requested contract that changed on the same operation', () => {
+  const value = design();
+  value.modules = [];
+  const submitted = {
+    id:'relationship:orders', sourceId:checkout.id, targetId:storage.id, type:'api', operation:'POST /orders',
+    description:'Submits an order.', inputs:['Order'], outputs:['Confirmation'],
+    evidence:[{fileId:'file:checkout',startLine:4,endLine:7}],
+  };
+  value.baseline.refs = { [submitted.id]: submitted };
+  value.changes = [{
+    id:'change:preserve-order-contract',kind:'preserve',refIds:[submitted.id],
+    inputs:'Order',outputs:'Confirmation',
+  }];
+  const changed = {
+    ...submitted, id:'relationship:current-orders', outputs:['Receipt'], basis:'documented', stale:false,
+    evidence:[{fileId:'file:checkout',startLine:5,endLine:8}],
+  };
+  const report = verifyDesign(value, catalog([changed]));
+  assert.equal(report.results[0].status, 'partial');
+  assert.match(report.results[0].reason, /requested inputs, outputs contract/);
+  assert.deepEqual(report.results[0].evidence.referenceIds, [changed.id]);
 });
 
 test('another explicit redirect does not become an implicit preservation requirement', () => {

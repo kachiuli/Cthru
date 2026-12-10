@@ -255,6 +255,38 @@ test("reports a workspace protocol declaration whose target is absent", async (t
   assert.equal(snapshot.dependencyResolutionComplete, false);
 });
 
+test("preserves every manifest role and does not hide an absent workspace target behind a development declaration", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multi-role-workspace-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await write(root, "package.json", JSON.stringify({ name: "fixture", private: true }));
+  await write(root, "pnpm-workspace.yaml", "packages:\n  - apps/*\n  - packages/*\n");
+  await write(root, "apps/web/package.json", JSON.stringify({
+    name: "@acme/web",
+    peerDependencies: { "@acme/widget": "workspace:*" },
+    devDependencies: { "@acme/widget": "^2.0.0" },
+  }));
+  await write(root, "apps/web/main.js", "import { widget } from '@acme/widget'; export { widget };\n");
+
+  const snapshot = await scanRepository(root);
+  const web = snapshot.packages.find((candidate) => candidate.name === "@acme/web");
+  assert.deepEqual(web.dependencyDeclarations.filter((item) => item.name === "@acme/widget"), [
+    { name: "@acme/widget", field: "peerDependencies", specifier: "workspace:*", workspaceProtocol: true },
+    { name: "@acme/widget", field: "devDependencies", specifier: "^2.0.0", workspaceProtocol: false },
+  ]);
+  const edge = snapshot.edges.find((candidate) => candidate.specifier === "@acme/widget");
+  assert.equal(edge.resolution, "unresolved");
+  assert.equal(edge.reason, "workspace-declaration-target-missing");
+  assert.equal(edge.workspaceDeclaration.field, "peerDependencies");
+  assert.deepEqual(edge.dependencyDeclarations.map(({ field, specifier, workspaceProtocol }) => (
+    { field, specifier, workspaceProtocol }
+  )), [
+    { field: "peerDependencies", specifier: "workspace:*", workspaceProtocol: true },
+    { field: "devDependencies", specifier: "^2.0.0", workspaceProtocol: false },
+  ]);
+  assert.equal(snapshot.coverage.missingWorkspaceDeclarations, 1);
+});
+
 test("computed-only references keep literal completeness but make dependency resolution partial", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-computed-"));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -92,3 +92,58 @@ test('corrupt recovery is non-blocking and remains recoverable until explicitly 
   assert.equal(browser.storage.has(key), false);
   session.dispose();
 });
+
+test('legacy recovery migrates only after a strong repository check and keeps the old draft', () => {
+  const browser = platform();
+  const matching = newDesign(catalog, 'Matching draft');
+  browser.storage.set('cthru.design.recovery.v1:fixture', JSON.stringify({ doc: matching, filename: '', dirty: true }));
+  const session = createDesignFiles('repository:strong', {
+    platform: browser,
+    legacyRecoveryKeys: ['fixture'],
+    acceptLegacyRecovery: design => design.baseline.snapshotRevision === catalog.snapshotRevision,
+  });
+  assert.equal(session.recover(), true);
+  assert.equal(session.doc.name, 'Matching draft');
+  assert.ok(browser.storage.has('cthru.design.recovery.v1:fixture'), 'the legacy draft remains recoverable');
+  assert.ok(browser.storage.has('cthru.design.recovery.v1:repository:strong'), 'the continuing draft uses the strong key');
+  session.dispose();
+
+  const unrelated = platform();
+  const other = newDesign({ ...catalog, snapshotRevision: 'revision:other' }, 'Other repository');
+  unrelated.storage.set('cthru.design.recovery.v1:fixture', JSON.stringify({ doc: other, filename: '', dirty: true }));
+  const rejected = createDesignFiles('repository:strong', {
+    platform: unrelated,
+    legacyRecoveryKeys: ['fixture'],
+    acceptLegacyRecovery: design => design.baseline.snapshotRevision === catalog.snapshotRevision,
+  });
+  assert.equal(rejected.recover(), false);
+  assert.equal(rejected.doc, null);
+  assert.ok(unrelated.storage.has('cthru.design.recovery.v1:fixture'));
+  rejected.dispose();
+});
+
+test('recovery write failures are visible without blocking file saves or replacing the last good draft', async () => {
+  const browser = platform();
+  const savedFile = browser.file = file('Recovery-warning.cthru.json');
+  const key = 'cthru.design.recovery.v1:recovery-warning';
+  const session = createDesignFiles('recovery-warning', { platform: browser });
+  session.replace(newDesign(catalog, 'Recovery warning'));
+  const lastGoodRecovery = browser.storage.get(key);
+
+  const setItem = browser.localStorage.setItem;
+  browser.localStorage.setItem = () => { throw new Error('quota exceeded'); };
+  session.edit(doc => { doc.intent.notes = 'This edit is not in browser recovery yet.'; });
+  assert.match(session.recoveryWarning, /recovery could not be updated/i);
+  assert.equal(browser.storage.get(key), lastGoodRecovery,
+    'a failed recovery update must preserve the last successfully stored draft');
+
+  assert.equal(await session.save(), true, 'browser recovery must not block an explicit file save');
+  assert.equal(JSON.parse(savedFile.text).intent.notes, 'This edit is not in browser recovery yet.');
+  assert.match(session.recoveryWarning, /recovery could not be updated/i);
+
+  browser.localStorage.setItem = setItem;
+  session.edit(doc => { doc.intent.notes = 'Browser recovery is available again.'; });
+  assert.equal(session.recoveryWarning, null);
+  assert.equal(JSON.parse(browser.storage.get(key)).doc.intent.notes, 'Browser recovery is available again.');
+  session.dispose();
+});

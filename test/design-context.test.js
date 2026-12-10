@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 import { buildDesignCatalog } from '../src/server/design-context.js';
+
+const run = promisify(execFile);
 
 test('observed design catalog is portable and preserves distinct dependency provenance', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-context-'));
@@ -57,6 +61,8 @@ test('observed design catalog is portable and preserves distinct dependency prov
   const catalog = await buildDesignCatalog(state);
   assert.equal(catalog.repository.remote, 'github.com/example/shop');
   assert.match(catalog.repository.anchor, /^sha256:/);
+  assert.equal(catalog.repository.anchorKind, 'package-layout');
+  assert.match(catalog.repository.localId, /^sha256:/);
   assert.doesNotMatch(JSON.stringify(catalog.repository), /secret|cthru-design-context/);
   assert.ok(catalog.nodes.some(node => node.id === 'directory:src' && node.kind === 'directory'));
   assert.equal(catalog.nodes.find(node => node.id === checkout.id).responsibility, 'Coordinates checkout.');
@@ -85,4 +91,55 @@ test('repository catalog omits untrusted git paths and still supplies a location
   });
   assert.equal(catalog.repository.remote, undefined);
   assert.equal(catalog.repository.anchor, undefined);
+});
+
+test('repository catalog reads the portable remote from a real Git worktree', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-worktree-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const primary = path.join(temporary, 'primary');
+  const checkout = path.join(temporary, 'checkout');
+  await mkdir(primary);
+  await run('git', ['init', '--initial-branch=main'], { cwd: primary });
+  await run('git', ['config', 'user.email', 'cthru@example.test'], { cwd: primary });
+  await run('git', ['config', 'user.name', 'Cthru Test'], { cwd: primary });
+  await run('git', ['remote', 'add', 'origin', 'https://user:secret@github.com/example/portable.git'], { cwd: primary });
+  await writeFile(path.join(primary, 'package.json'), '{"name":"portable","private":true}\n');
+  await run('git', ['add', 'package.json'], { cwd: primary });
+  await run('git', ['commit', '-m', 'fixture'], { cwd: primary });
+  await run('git', ['worktree', 'add', '-b', 'review', checkout], { cwd: primary });
+
+  const catalog = await buildDesignCatalog({
+    repositoryId: 'repository:worktree', stateRevision: 'state:one',
+    snapshot: {
+      root: checkout, name: 'portable', revision: 'sha256:one', files: [], components: [], edges: [], coverage: {},
+      packages: [{id:'package:.', name:'portable', path:'.', manifestPath:'package.json', fileIds:[]}],
+    },
+    agentAnalysis: {}, rules: [],
+  });
+  assert.equal(catalog.repository.remote, 'github.com/example/portable');
+  assert.equal(catalog.repository.anchorKind, 'package-layout');
+  assert.match(catalog.repository.localId, /^sha256:/);
+  assert.doesNotMatch(JSON.stringify(catalog.repository), /secret|cthru-design-worktree/);
+});
+
+test('a nested analyzed subject does not inherit the enclosing repository remote or local identity', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-nested-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await run('git', ['init', '--initial-branch=main'], { cwd: root });
+  await run('git', ['remote', 'add', 'origin', 'https://github.com/example/outer.git'], { cwd: root });
+  const subject = path.join(root, 'examples', 'subject');
+  await mkdir(subject, { recursive: true });
+  await writeFile(path.join(subject, 'package.json'), '{"name":"subject","private":true}\n');
+  const state = subjectRoot => ({
+    repositoryId: 'repository:fixture', stateRevision: 'state:one', agentAnalysis: {}, rules: [],
+    snapshot: {
+      root: subjectRoot, name:'subject', revision:'sha256:one', files:[], components:[], edges:[], coverage:{},
+      packages:[{id:'package:.',name:'subject',path:'.',manifestPath:'package.json',fileIds:[]}],
+    },
+  });
+  const outer = await buildDesignCatalog(state(root));
+  const nested = await buildDesignCatalog(state(subject));
+  assert.equal(outer.repository.remote, 'github.com/example/outer');
+  assert.equal(nested.repository.remote, undefined);
+  assert.notEqual(nested.repository.localId, outer.repository.localId);
 });

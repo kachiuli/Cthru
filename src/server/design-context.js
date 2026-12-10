@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 const hash = value => 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const directoryId = value => `directory:${encodeURIComponent(value)}`;
 const parentPath = value => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '.';
+const run = promisify(execFile);
 
 function normalizeRemote(value) {
   const remote = String(value ?? '').trim();
@@ -25,6 +28,32 @@ function normalizeRemote(value) {
 async function repositoryRemote(root) {
   try {
     const canonicalRoot = await realpath(root);
+    const gitEntry = await lstat(path.join(canonicalRoot, '.git'));
+    if (!gitEntry.isDirectory() && !gitEntry.isFile()) return null;
+    let validGitRoot = false;
+    try {
+      const gitOptions = {
+        timeout: 2_000,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+      };
+      const { stdout: top } = await run('git', ['-C', canonicalRoot, 'rev-parse', '--show-toplevel'], gitOptions);
+      validGitRoot = await realpath(top.trim()) === canonicalRoot;
+      if (validGitRoot) {
+        try {
+          const { stdout } = await run('git', ['-C', canonicalRoot, 'config', '--local', '--get', 'remote.origin.url'], gitOptions);
+          const remote = normalizeRemote(stdout);
+          if (remote) return remote;
+        } catch {
+          const { stdout } = await run('git', ['-C', canonicalRoot, 'config', '--local', '--get-regexp', '^remote\\..*\\.url$'], gitOptions);
+          const remote = normalizeRemote(stdout.split(/\r?\n/, 1)[0]?.replace(/^\S+\s+/, ''));
+          if (remote) return remote;
+        }
+      }
+    } catch {
+      // A non-Git fixture can still use a contained .git/config below.
+    }
+    if (gitEntry.isFile()) return null;
     const configPath = path.join(canonicalRoot, '.git', 'config');
     const canonicalConfig = await realpath(configPath);
     const relative = path.relative(canonicalRoot, canonicalConfig);
@@ -36,6 +65,12 @@ async function repositoryRemote(root) {
   } catch {
     return null;
   }
+}
+
+async function localCheckoutId(root) {
+  const canonicalRoot = await realpath(root);
+  const identity = await stat(canonicalRoot);
+  return hash(['local-checkout-v1', canonicalRoot, String(identity.dev), String(identity.ino), identity.birthtimeMs]);
 }
 
 function memberHash(fileIds, filesById) {
@@ -251,6 +286,7 @@ export async function buildDesignCatalog(state) {
   const snapshot = state?.snapshot;
   if (!snapshot) throw new Error('Scan a repository before using architecture designs.');
   const remote = await repositoryRemote(snapshot.root);
+  const localId = await localCheckoutId(snapshot.root);
   const declaredPackages = (snapshot.packages ?? [])
     .filter(pkg => pkg.manifestPath)
     .map(pkg => [pkg.path, pkg.name, pkg.manifestPath])
@@ -266,8 +302,10 @@ export async function buildDesignCatalog(state) {
     repository: {
       id: state.repositoryId,
       name: snapshot.name,
+      localId,
       ...(remote ? { remote } : {}),
       ...(anchor ? { anchor } : {}),
+      ...(anchor ? { anchorKind: 'package-layout' } : {}),
     },
     snapshotRevision: snapshot.revision,
     stateRevision: state.stateRevision,

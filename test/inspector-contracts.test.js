@@ -284,3 +284,74 @@ test('contract lists are bounded while exact endpoint contracts stay first', () 
   assert.equal((html.match(/class="contract-member"/g) ?? []).length, 8);
   assert.ok(html.indexOf('operation-9') < html.indexOf('operation-0'));
 });
+
+test('area dependency summaries separate internal references from boundary crossings', () => {
+  const file = (id, path) => ({ id, path, language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] });
+  const a = file('file:a', 'feature/a.js');
+  const b = file('file:b', 'feature/b.js');
+  const outside = file('file:outside', 'shared/outside.js');
+  const edge = (id, sourceId, targetId) => ({ id, sourceId, targetId, kind: 'import',
+    specifier: './module.js', line: 1, resolution: 'internal', moduleLoad: 'runtime', bindings: [] });
+  const component = { id: 'component:feature', name: 'feature', path: 'feature', fileIds: [a.id, b.id] };
+  const snapshot = { name: 'boundary', revision: 'snapshot:boundary', scannedAt: '2026-12-10T12:00:00Z',
+    files: [a, b, outside], components: [component], packages: [], edges: [
+      edge('edge:internal', a.id, b.id), edge('edge:out', a.id, outside.id), edge('edge:in', outside.id, b.id),
+    ] };
+  const view = { snapshot, agentAnalysis: { groups: [], roles: [], relationships: [], assessments: [] }, rules: [] };
+  const idx = buildIndex(snapshot, view.agentAnalysis);
+  const html = inspector(view, idx.getAny(component.id), idx);
+  assert.match(html, /Uses outside this area<\/span><strong>1 area via 1 reference/);
+  assert.match(html, /Used by outside areas<\/span><strong>1 area via 1 reference/);
+  assert.match(html, /Internal references<\/span><strong>1 reference/);
+  assert.doesNotMatch(html, /Imports from here|Imports into here/);
+});
+
+test('package details keep every manifest role separate from observed imports', () => {
+  const source = { id: 'file:package', path: 'packages/tool/index.js', language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] };
+  const pkg = { id: 'package:tool', name: 'tool', path: 'packages/tool', fileIds: [source.id],
+    dependencyDeclarations: [
+      { name: 'widget', field: 'peerDependencies', specifier: 'workspace:*', workspaceProtocol: true },
+      { name: 'widget', field: 'devDependencies', specifier: '^2.0.0', workspaceProtocol: false },
+      { name: 'unused', field: 'devDependencies', specifier: '^1.0.0', workspaceProtocol: false },
+    ] };
+  const snapshot = { name: 'manifest', revision: 'snapshot:manifest', scannedAt: '2026-12-10T12:00:00Z',
+    files: [source], components: [], packages: [pkg], edges: [{
+      id: 'edge:widget', sourceId: source.id, targetId: null, kind: 'import', specifier: 'widget/runtime',
+      line: 1, resolution: 'external', moduleLoad: 'runtime', bindings: [],
+    }] };
+  const view = { snapshot, agentAnalysis: { groups: [], roles: [], relationships: [], assessments: [] }, rules: [] };
+  const idx = buildIndex(snapshot, view.agentAnalysis);
+  const html = inspector(view, idx.getAny(pkg.id), idx);
+  assert.match(html, /2 declared packages/);
+  assert.match(html, /Peer dependency · workspace:\*/);
+  assert.match(html, /Development dependency · \^2\.0\.0/);
+  assert.match(html, /1 observed import in parsed source/);
+  assert.match(html, /No observed import in the parsed scope/);
+});
+
+test('an extracted aggregate leads with named members before contract or technical gaps', () => {
+  const file = (id, path) => ({ id, path, language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] });
+  const checkout = file('file:checkout', 'checkout/checkout.js');
+  const storage = file('file:storage', 'storage/storage.js');
+  const edge = (id, line, binding) => ({ id, sourceId: checkout.id, targetId: storage.id,
+    kind: 'import', specifier: '../storage/storage.js', line, resolution: 'internal',
+    moduleLoad: 'runtime', bindings: [{ name: binding }] });
+  const edges = [edge('edge:submit', 1, 'submitOrder'), edge('edge:receipt', 2, 'readReceipt')];
+  const snapshot = { name: 'checkout', revision: 'snapshot:checkout', scannedAt: '2026-12-10T12:00:00Z',
+    files: [checkout, storage], components: [], packages: [], edges };
+  const analysis = { groups: [], roles: [], relationships: [], assessments: [] };
+  const idx = buildIndex(snapshot, analysis);
+  const connection = { id: 'connection:checkout-storage', kind: 'connection', title: 'Checkout to Storage',
+    icon: 'git-pull-request', color: 'violet', record: { origin: 'extracted',
+      source: checkout.id, target: storage.id, members: edges.map(item => item.id), count: 2, type: 'runtime import' } };
+  const html = inspector({ snapshot, agentAnalysis: analysis, rules: [] }, connection, idx);
+  assert.match(html, /checkout\.js imports from storage\.js/);
+  assert.match(html, /2 imports · submitOrder, readReceipt/);
+  assert.match(html, /checkout\/checkout\.js → storage\/storage\.js · Runtime import · submitOrder · line 1/);
+  assert.ok(html.indexOf('submitOrder') < html.indexOf('No communication contract recorded'));
+  assert.ok(html.indexOf('submitOrder') < html.indexOf('Technical dependency details'));
+  assert.doesNotMatch(html, /aggregated at this architectural level/);
+});

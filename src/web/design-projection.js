@@ -1,9 +1,28 @@
 import { reconcileDesign } from '../design/document.js';
+import { isSemanticReference, referenceIdentityStatus } from '../design/reference-identity.js';
 import { words } from './items.js';
+import { dependencyBindingNames, dependencyBundleLabel, dependencyOperation } from '../dependency-description.js';
 
 const unique = values => [...new Set(values.filter(Boolean))];
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const catalogIndexes = new WeakMap();
+
+const contractValues = value => (Array.isArray(value) ? value : value == null ? [] : [value])
+  .map(item => String(item).trim()).filter(Boolean).sort();
+const sameContractValues = (left, right) =>
+  JSON.stringify(contractValues(left)) === JSON.stringify(contractValues(right));
+function requestedContractMatches(desired, observed) {
+  if (!isSemanticReference(desired)) return true;
+  for (const field of ['inputs', 'outputs', 'effects', 'errors']) {
+    if (contractValues(desired[field]).length && !sameContractValues(desired[field], observed[field])) return false;
+  }
+  return true;
+}
+
+function identityRecord(reference) {
+  const bindings = dependencyBindingNames(reference);
+  return bindings.length ? { ...reference, bindings } : reference;
+}
 
 export function catalogIndex(catalog) {
   let index = catalogIndexes.get(catalog);
@@ -57,7 +76,7 @@ export function projectedEdge(ref, state, change, id = ref.id) {
     sourceId: ref.sourceId ?? null,
     targetId: ref.targetId ?? null,
     type: ref.type ?? 'unknown',
-    operation: ref.operation ?? ref.specifier ?? '',
+    operation: dependencyOperation(ref),
     state,
     refIds: change?.refIds?.length ? [...change.refIds] : [ref.id],
     change,
@@ -79,16 +98,38 @@ export function designProjection(design, catalog, mode = 'proposed') {
   const current = catalogIndex(catalog).currentEdges;
   const removed = [];
   const added = [];
-  const alreadyObserved = candidate => current.some(item =>
-    item.sourceId === mappedNode(candidate.sourceId) &&
-    item.targetId === mappedNode(candidate.targetId) &&
-    item.type === candidate.type &&
-    !item.original?.stale &&
-    (!candidate.change?.operation || item.original?.operation === candidate.change.operation ||
-      (['import','runtime-import','type-import'].includes(item.type) && item.original?.bindings?.includes(candidate.change.operation))) &&
-    (!candidate.original?.operation || item.original?.operation === candidate.original.operation) &&
-    (candidate.original?.bindings ?? []).every(binding => item.original?.bindings?.includes(binding))
-  );
+  const alreadyObserved = candidate => {
+    const desired = candidate.original
+      ? {
+          ...candidate.original,
+          ...(candidate.change ?? {}),
+          type: candidate.type,
+          // Do not use the display fallback from projectedEdge here. A generic
+          // label such as "API request" is not an operation identity.
+          operation: candidate.change?.operation || candidate.original.operation || undefined,
+        }
+      : { ...(candidate.change ?? {}), type: candidate.type, operation: candidate.operation || undefined };
+    const redirectsRoute = candidate.change?.kind === 'redirect' &&
+      (hasOwn(candidate.change, 'sourceId') || hasOwn(candidate.change, 'targetId'));
+    if (redirectsRoute) {
+      // The selected old import's specifier describes the route being replaced,
+      // not the route that must exist after the redirect.
+      delete desired.specifier;
+      if (desired.operation === candidate.original?.specifier) desired.operation = undefined;
+    }
+    return current.some(item => {
+      if (item.original?.stale || item.original?.basis === 'unresolved') return false;
+      const observed = identityRecord(item.original ?? item);
+      const comparable = identityRecord(desired);
+      const selectedBinding = !isSemanticReference(comparable) && comparable.operation &&
+        dependencyBindingNames(observed).includes(comparable.operation);
+      if (selectedBinding) comparable.operation = undefined;
+      return referenceIdentityStatus(comparable, observed, {
+        sourceId: mappedNode(candidate.sourceId),
+        targetId: mappedNode(candidate.targetId),
+      }) === 'matched' && (candidate.change?.kind !== 'add' || requestedContractMatches(comparable, observed));
+    });
+  };
   for (const change of changes) {
     if (change.kind === 'add') {
       const candidate = {
@@ -136,21 +177,18 @@ export function bundleDesignEdges(edges) {
   for (const item of edges) {
     const key = [item.sourceId, item.targetId, item.type, item.state].join('|');
     const value = bundles.get(key) ?? {
-      ...item, id: 'design-edge:' + encodeURIComponent(key), refIds: [], changes: [], operations: [],
+      ...item, id: 'design-edge:' + encodeURIComponent(key), refIds: [], changes: [], operations: [], references: [],
     };
     value.refIds.push(...(item.refIds ?? []));
     if (item.change && !value.changes.some(change => change.id === item.change.id)) value.changes.push(item.change);
     if (item.operation && !value.operations.includes(item.operation)) value.operations.push(item.operation);
+    if (item.original) value.references.push(item.original);
     bundles.set(key, value);
   }
   return [...bundles.values()].map(value => ({
     ...value,
     refIds: unique(value.refIds),
-    operation: value.operations.length === 1
-      ? value.operations[0]
-      : value.operations.length > 1
-        ? value.operations.length + ' operations'
-        : words(value.type),
+    operation: dependencyBundleLabel(value.references, { count: value.refIds.length, type: value.type }),
   }));
 }
 

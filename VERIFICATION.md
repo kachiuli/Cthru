@@ -1,5 +1,23 @@
 # Cthru verification
 
+## Reading and changing Checkout dependencies
+
+Tested on Windows with Node 24.18.1, based on `bc8be793b5e9c153b309614952994571cfc30e7d`. The acceptance subject was the public Checkout example. Every implementation and drift edit took place in a disposable copy.
+
+| Check | Observed result |
+|---|---|
+| Explore in Chrome | The Checkout → Storage connection named `submitOrder` and `readReceipt`. Its Static analysis list contained the two imports at lines 1 and 2. The separate related list showed the test script importing Checkout. |
+| Follow a workflow | Chrome followed a cited call from the example check to Checkout and then to Storage. Opening the second step showed `return submitOrder(order)`. At Storage the trace reported that the available evidence ended. |
+| Design and implement | The browser selected only the order import, saved a draft, restarted the service and browser, reopened the draft, added the service-to-storage route and saved an independent alternative. After implementation, the browser rescan verified both requested routes. The behavioural check passed. |
+| Drift and follow-up | Restoring only the direct order import left receipt lookup working. After a verification checkpoint, Chrome flagged the order route as regressed and produced a follow-up prompt naming `submitOrder`. |
+| Independent CLI check | The public completed design additionally requires direct receipt lookup. It began with 1/5 requirements satisfied. Implementing the design and attaching two current source-backed assessments brought it to 5/5. Restoring the direct import produced 2/5, one regressed requirement and two assessments needing fresh evidence. |
+| Repository identity | Tests covered a real Git worktree, a nested analysis subject and unrelated projects with the same package layout. Chrome exercised both declining and confirming the match for an older portable design. A changed or ambiguous API operation stays open for review. |
+| Scanner and map | Scanner v11 retained peer and development declarations for the same package, including an absent workspace target. Regression tests covered separate unresolved relative paths, shared external importers, one internal reference counted once, and the main-areas filter yielding to rule scope. |
+
+Run `npm test`, `npm run typecheck`, `npm run build`, `npm run test:browser-design` and `npm run test:browser-navigation`. The browser test exercises the production UI, a file download and upload, a real rescan, and the example's executable receipt checks. The [Checkout walkthrough](docs/design-workflow.md) explains how to try it interactively.
+
+The final run had 316 passing tests and zero failures. One symbolic-link test was skipped on Windows because creating links can require elevated privileges. Type checking, the production build, the Chrome design walkthrough and the Chrome navigation check all passed.
+
 ## Portable architecture designs
 
 Tested the working changes based on `20697203783817378eb5fc391b684b3cc773668d` on Windows with Node 24.18.1. Two disposable copies of the Checkout example exercised the host-agent workflow. All source changes used to test drift were confined to those copies.

@@ -34,11 +34,15 @@ function upload() {
 
 export function createDesignFiles(repositoryKey, options = {}) {
   const key = 'cthru.design.recovery.v1:' + repositoryKey;
+  const legacyKeys = [...new Set(options.legacyRecoveryKeys ?? [])]
+    .filter(value => value && value !== repositoryKey)
+    .map(value => 'cthru.design.recovery.v1:' + value);
   const env = options.platform || window;
   const confirm = msg => env.confirm(msg);
   const backward = [], forward = [];
   let doc = null, filename = '', handle = null, diskText = null, dirty = false;
   let recoveryError = null;
+  let recoveryWarning = null;
   let busy = false, checker = options.checkDocument;
   function check(value) {
     const valid = validateDesign(value);
@@ -49,7 +53,14 @@ export function createDesignFiles(repositoryKey, options = {}) {
     try {
       if (doc) env.localStorage.setItem(key, JSON.stringify({ doc, filename, dirty }));
       else env.localStorage.removeItem(key);
-    } catch { /* File saving remains available when browser storage is full. */ }
+      recoveryWarning = null;
+      return true;
+    } catch {
+      // File saving remains available when browser storage is full or disabled,
+      // but the editor must not imply that crash recovery is still protected.
+      recoveryWarning = 'Automatic browser recovery could not be updated. Save or export this design after making changes.';
+      return false;
+    }
   }
   const permitSwitch = () => !dirty || confirm('Discard the unsaved edits to this design?');
   function install(value, name, fileHandle = null, original = null, edited = true) {
@@ -114,27 +125,42 @@ export function createDesignFiles(repositoryKey, options = {}) {
   return {
     get doc() { return doc; }, get filename() { return filename; }, get dirty() { return dirty; },
     get recoveryError() { return recoveryError; },
+    get recoveryWarning() { return recoveryWarning; },
     get canUndo() { return !!backward.length; }, get canRedo() { return !!forward.length; },
     setChecker(fn) { checker = fn; },
     replace(value, name, edited = true) { const next = check(value); return permitSwitch() && install(next, name, null, null, edited); },
     recover() {
-      const raw = env.localStorage.getItem(key);
-      if (!raw) return false;
-      let saved, next;
-      try {
-        saved = JSON.parse(raw);
-        next = check(saved.doc);
-      } catch (error) {
-        recoveryError = 'The locally recovered design could not be opened: ' + (error?.message ?? 'invalid data');
-        return false;
+      for (const candidateKey of [key, ...legacyKeys]) {
+        const raw = env.localStorage.getItem(candidateKey);
+        if (!raw) continue;
+        let saved, next;
+        try {
+          saved = JSON.parse(raw);
+          next = check(saved.doc);
+        } catch (error) {
+          if (candidateKey !== key) continue;
+          recoveryError = 'The locally recovered design could not be opened: ' + (error?.message ?? 'invalid data');
+          return false;
+        }
+        if (candidateKey !== key &&
+            (!options.acceptLegacyRecovery || !options.acceptLegacyRecovery(next))) continue;
+        if (!confirm('Continue the locally recovered design “' + next.name + '”?')) return false;
+        // install writes the continuing draft under the repository-specific
+        // key. The legacy draft stays available until explicitly replaced.
+        return install(next, saved.filename, null, null, Boolean(saved.dirty));
       }
-      if (!confirm('Continue the locally recovered design “' + next.name + '”?')) return false;
-      return install(next, saved.filename, null, null, Boolean(saved.dirty));
+      return false;
     },
     discardRecovery() {
-      env.localStorage.removeItem(key);
-      recoveryError = null;
-      return true;
+      try {
+        env.localStorage.removeItem(key);
+        recoveryError = null;
+        recoveryWarning = null;
+        return true;
+      } catch {
+        recoveryWarning = 'Automatic browser recovery could not be removed. Browser storage may be unavailable.';
+        return false;
+      }
     },
     edit(mutator) {
       if (!doc) throw new Error('Open or create a design first.');

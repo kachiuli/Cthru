@@ -31,7 +31,7 @@
     "stringList": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/id" } },
     "repository": {
       "type": "object", "additionalProperties": false, "required": ["name"],
-      "properties": { "name": { "$ref": "#/$defs/text" }, "remote": { "type": "string", "maxLength": 4000 }, "anchor": { "type": "string", "maxLength": 1000 } }
+      "properties": { "name": { "$ref": "#/$defs/text" }, "remote": { "type": "string", "maxLength": 4000 }, "anchor": { "type": "string", "maxLength": 1000 }, "anchorKind": { "const": "package-layout" }, "localId": { "type": "string", "maxLength": 1000 } }
     },
     "node": {
       "type": "object", "additionalProperties": false, "required": ["id", "kind", "name"],

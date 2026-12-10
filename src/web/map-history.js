@@ -9,6 +9,7 @@ export function captureMapViewState(state) {
     focus: { kind: state.focus.kind, id: state.focus.id },
     selection: { kind: state.selection.kind, id: state.selection.id },
     graphMode: state.graphMode,
+    allAreas: Boolean(state.allAreas),
     includeExternal: Boolean(state.includeExternal),
     neighborhoodId: state.neighborhoodId ?? '',
     graphNodeLimit: state.graphNodeLimit,
@@ -24,6 +25,7 @@ export function captureMapViewState(state) {
 export function restoredMapSettings(map, { defaultGraphNodes, ruleIds = [] }) {
   return {
     graphMode: map.graphMode === 'semantic' ? 'semantic' : 'structural',
+    allAreas: Boolean(map.allAreas),
     includeExternal: Boolean(map.includeExternal),
     neighborhoodId: map.neighborhoodId ?? '',
     graphNodeLimit: Math.max(

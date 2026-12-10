@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -29,9 +29,10 @@ async function until(read, description) {
   }
   throw Error('Timed out waiting for ' + description + (last ? '. ' + last.message : ''));
 }
-async function session(perform) {
+async function session(perform, {prepare, explore} = {}) {
   const workspace = createWorkspace(path.join(temp, 'workspace'));
   await workspace.initialize(subject);
+  if (prepare) await prepare(workspace);
   const server = createApp(workspace);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -45,15 +46,17 @@ async function session(perform) {
     const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
     socket = new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);
     await new Promise((resolve,reject)=>{socket.onopen=resolve; socket.onerror=reject;});
-    let counter=0, chooser, unexpectedDialog;
+    let counter=0, chooser, unexpectedDialog, expectedConfirmation;
     const pending=new Map();
     socket.onmessage = ({data})=>{
       const m=JSON.parse(data);
       if (m.method==='Runtime.exceptionThrown') console.error(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
       if (m.method==='Page.fileChooserOpened') chooser=m.params;
       if (m.method==='Page.javascriptDialogOpening') {
-        unexpectedDialog = Error('Unexpected browser dialog: ' + m.params.message);
-        socket.send(JSON.stringify({id:++counter,method:'Page.handleJavaScriptDialog',params:{accept:false}}));
+        const expected = expectedConfirmation?.message.test(m.params.message);
+        if (!expected) unexpectedDialog = Error('Unexpected browser dialog: ' + m.params.message);
+        socket.send(JSON.stringify({id:++counter,method:'Page.handleJavaScriptDialog',params:{accept:expected && expectedConfirmation.accept || false}}));
+        if (expected) expectedConfirmation = null;
       }
       if (pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
     };
@@ -84,7 +87,13 @@ async function session(perform) {
         CSSescape(selector)+'");e.scrollIntoView({block:"nearest",inline:"center"});const r=e.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};})()');
     }
     async function drag(fromSelector,toSelector) {
-      const from=await point(fromSelector), to=await point(toSelector);
+      // Scroll both ends first, then measure them together. Measuring the source
+      // before scrollIntoView moves the destination can leave a stale source
+      // coordinate on a horizontally scrollable design canvas.
+      const [from,to]=await ev('(()=>{const a='+d(fromSelector)+',b='+d(toSelector)+';'+
+        'if(!a||!b)throw Error("Missing drag endpoint");'+
+        'a.scrollIntoView({block:"nearest",inline:"nearest"});b.scrollIntoView({block:"nearest",inline:"nearest"});'+
+        'const p=e=>{const r=e.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}};return[p(a),p(b)]})()');
       await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:from.x,y:from.y});
       await send('Input.dispatchMouseEvent',{type:'mousePressed',x:from.x,y:from.y,button:'left',buttons:1,clickCount:1});
       await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:to.x,y:to.y,button:'left',buttons:1});
@@ -125,6 +134,7 @@ async function session(perform) {
       await action('import');
       await until(()=>chooser,'file chooser');
       await send('DOM.setFileInputFiles',{files:[filename],backendNodeId:chooser.backendNodeId});
+      if (expectedConfirmation) await until(() => !expectedConfirmation, 'repository identity confirmation');
     }
     await send('Page.enable'); await send('Runtime.enable');
     await send('Page.setInterceptFileChooserDialog',{enabled:true});
@@ -134,9 +144,12 @@ async function session(perform) {
     await send('Page.addScriptToEvaluateOnNewDocument',{source:'window.showSaveFilePicker=undefined;window.showOpenFilePicker=undefined;'});
     await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});
     await until(()=>ev('!!document.querySelector(".arch-node")'),'observed map');
+    if (explore) await explore({ev, click});
     await click('[data-action=page][data-id="Architecture design"]');
     await until(()=>ev('!!document.querySelector(".design-workspace")'),'design editor');
-    await perform({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,importFile,screenshot,send});
+    const expectConfirmation = (message, accept) => { expectedConfirmation = {message, accept}; };
+    await perform({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,importFile,screenshot,send,expectConfirmation});
+    assert.ok(!expectedConfirmation, 'An expected confirmation must actually appear');
   } finally {
     socket?.close();
     child.kill();
@@ -151,6 +164,48 @@ const downloaded = async count => until(async()=>{
   return names.length>=count && names;
 },'saved portable file');
 let draftFile;
+let completeFile;
+async function submitCheckoutTrace(workspace) {
+  const state = workspace.state();
+  const file = path => state.snapshot.files.find(item => item.path === path);
+  const check = file('check.mjs'), checkout = file('checkout/checkout.js'), storage = file('storage/storage.js');
+  const endpoint = (item, name) => item.symbols.find(symbol => symbol.name === name).id;
+  const citation = (item, startLine, endLine) => ({fileId:item.id, startLine, endLine});
+  const steps = [
+    {id:'relationship:place-example-order', sourceId:check.id, targetId:endpoint(checkout, 'checkout'),
+      operation:'Submit the example order', description:'The Checkout check passes an order with an ID and total to checkout.',
+      evidence:[citation(check,5,5), citation(checkout,4,6)]},
+    {id:'relationship:store-example-order', sourceId:endpoint(checkout,'checkout'), targetId:endpoint(storage,'submitOrder'),
+      operation:'Store the submitted order', description:'Checkout delegates the order to the storage function and returns its result.',
+      evidence:[citation(checkout,4,6),citation(storage,3,7)]},
+  ].map(record => ({...record, type:'call', basis:'inferred'}));
+  await workspace.submitAnalysis({schemaVersion:1,repositoryId:state.repositoryId,stateRevision:state.stateRevision,
+    snapshotRevision:state.snapshot.revision,relationships:steps});
+}
+async function exploreCheckout({ev, click}) {
+  const selector = '.connections [data-action="select-graph"]';
+  await until(() => ev('Array.from(document.querySelectorAll(' + JSON.stringify(selector) +
+    ')).some(e=>e.textContent.includes("submitOrder") && e.textContent.includes("readReceipt"))'), 'named import bundle');
+  await ev('Array.from(document.querySelectorAll(' + JSON.stringify(selector) +
+    ')).find(e=>e.textContent.includes("submitOrder") && e.textContent.includes("readReceipt")).click()');
+  await until(() => ev('document.querySelector(".inspector")?.innerText.includes("submitOrder")'), 'Checkout import inspector');
+  assert.match(await ev('document.querySelector(".inspector").innerText'), /readReceipt/);
+  await click('[data-action=page][data-id="Static analysis"]');
+  await until(() => ev('document.querySelector("main").innerText.includes("readReceipt")'), 'scoped Static analysis');
+  const selectedImports = await ev('document.querySelector("[data-lens-list=selected-relations]").innerText');
+  assert.match(selectedImports, /Runtime import · submitOrder · line 1/);
+  assert.match(selectedImports, /Runtime import · readReceipt · line 2/);
+  assert.doesNotMatch(selectedImports, /check\.mjs/);
+  assert.match(await ev('document.querySelector("[data-lens-list=edges]").innerText'), /check\.mjs → checkout\/checkout\.js/);
+  await click('[data-action=page][data-id="Architecture map"]');
+  await click('.connections [data-action=trace-workflow]');
+  await click('[data-step="relationship:place-example-order"]');
+  await click('[data-step="relationship:store-example-order"]');
+  assert.match(await ev('document.querySelector(".workflow-trace").innerText'), /Evidence ends here/);
+  await click('[data-source-step="1"][data-citation="0"]');
+  await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("return submitOrder(order)"))'), 'cited Checkout implementation');
+  await click('#dialog [data-action=close]');
+}
 try {
   await session(async({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,screenshot,send})=>{
     await ev('document.querySelector("[data-design-action=add-module]").focus()');
@@ -274,7 +329,7 @@ try {
     await until(()=>ev('(()=>{const p=JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.layout.pan;return p&&(p.x>'+String(pan.x)+'||p.y>'+String(pan.y)+')?p:null})()'),'pointer-dragged canvas pan');
     await action('fit');
     await screenshot('design-mobile.png');
-  });
+  }, {prepare:submitCheckoutTrace, explore:exploreCheckout});
   console.log('Saved a selectively redirected import. Restarting both the browser and the local service.');
   await session(async({ev,click,action,form,importFile})=>{
     await importFile(draftFile);
@@ -288,6 +343,7 @@ try {
     await action('save-as');
     const names=await downloaded(2);
     const alternative=path.join(downloads,names.find(n=>path.join(downloads,n)!==draftFile));
+    completeFile = alternative;
     const complete=JSON.parse(await readFile(alternative,'utf8'));
     assert.equal(complete.changes.length,2);
     assert.equal(complete.status,'ready');
@@ -314,6 +370,50 @@ try {
     assert.equal(continued.inputs,'Order request');
     assert.match(continued.preserve,/receipt retrieval/);
     console.log('Restored notes, layout and references. Save As preserved the first draft and the handoff included receipt retrieval.');
+  });
+  // Implement only the saved redirect in this disposable subject, then check the
+  // actual browser report before and after a passing-but-regressed implementation.
+  await session(async({ev, action, importFile}) => {
+    await importFile(completeFile);
+    const checkoutPath = path.join(subject, 'checkout/checkout.js');
+    const original = await readFile(checkoutPath, 'utf8');
+    const oldImport = "import { submitOrder } from '../storage/storage.js';";
+    assert.ok(original.includes(oldImport));
+    await mkdir(path.join(subject, 'services'));
+    await writeFile(path.join(subject, 'services/order-service.js'), "export { submitOrder } from '../storage/storage.js';\n");
+    await writeFile(checkoutPath, original.replace(oldImport, "import { submitOrder } from '../services/order-service.js';"));
+    const receiptsPass = () => assert.match(execFileSync(process.execPath, ['check.mjs'], {cwd:subject,encoding:'utf8'}), /receipt retrieval/);
+    receiptsPass();
+    await action('rescan');
+    await until(() => ev('document.querySelectorAll(".design-report .design-change-state.implemented").length >= 2'), 'implemented import routes');
+    assert.match(await ev('document.querySelector(".design-report").innerText'), /submitOrder/);
+    await action('checkpoint');
+    await writeFile(checkoutPath, original);
+    receiptsPass();
+    await action('rescan');
+    await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Architectural drift")'), 'regressed order route');
+    await ev('(()=>{const p=document.querySelector("[data-design-purpose]");p.value="follow-up";p.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    await action('prompt');
+    await until(() => ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("follow-up") && t.value.includes("submitOrder"))'), 'targeted follow-up');
+    console.log('Verified the implementation in Chrome, preserved receipt retrieval, detected the restored order import and generated its follow-up.');
+  });
+  await session(async({ev, importFile, expectConfirmation, action}) => {
+    const old = JSON.parse(await readFile(completeFile, 'utf8'));
+    delete old.baseline.repository.localId;
+    old.baseline.snapshotRevision = 'sha256:older-checkout-snapshot';
+    const legacyPath = path.join(temp, 'portable-layout-only.cthru.json');
+    await writeFile(legacyPath, JSON.stringify(old));
+    const name = () => ev('document.querySelector(".design-name")?.value');
+    const originalName = await name();
+    expectConfirmation(/same package layout/, false);
+    await importFile(legacyPath);
+    await until(() => ev('!document.querySelector(".design-node.proposed")'), 'cancelled comparison');
+    assert.equal(await name(), originalName);
+    expectConfirmation(/same package layout/, true);
+    await importFile(legacyPath);
+    await until(() => ev('!!document.querySelector(".design-node.proposed")'), 'explicitly matched older design');
+    await action('prompt');
+    await until(() => ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("submitOrder"))'), 'confirmed prompt');
   });
 } finally {
   if (process.argv.includes('--keep')) console.log('Browser artifacts:',temp);

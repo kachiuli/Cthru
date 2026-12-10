@@ -8,9 +8,9 @@ import { compareDesigns, designAction } from './server/design-review.js';
 import { verificationCheckpoint } from './design/checkpoint.js';
 const commands = {
   show: 'show FILE', validate: 'validate FILE', compare: 'compare FILE ALTERNATIVE',
-  diff: 'diff FILE --repo CHECKOUT', verify: 'verify FILE --repo CHECKOUT [--record NEW.cthru.json]',
-  prompt: 'prompt FILE --repo CHECKOUT [--purpose investigation|implementation|follow-up] [--text]',
-  attach: 'attach FILE RESULT.json --repo CHECKOUT --out NEW.cthru.json',
+  diff: 'diff FILE --repo CHECKOUT [--confirm-repository]', verify: 'verify FILE --repo CHECKOUT [--record NEW.cthru.json] [--confirm-repository]',
+  prompt: 'prompt FILE --repo CHECKOUT [--purpose investigation|implementation|follow-up] [--text] [--confirm-repository]',
+  attach: 'attach FILE RESULT.json --repo CHECKOUT --out NEW.cthru.json [--confirm-repository]',
 };
 const bad = message => Object.assign(new Error(message), { code: 'DESIGN_INVALID', exitCode: 2 });
 
@@ -46,6 +46,7 @@ export async function runDesignCli(argv) {
   const { values, positionals } = parseArgs({ args, allowPositionals:true, options:{
     repo:{type:'string'}, purpose:{type:'string'}, text:{type:'boolean'}, record:{type:'string'},
     out:{type:'string'}, 'budget-mib':{type:'string'}, scope:{type:'string',multiple:true},
+    'confirm-repository':{type:'boolean'},
   }});
   if (positionals.length !== (['compare','attach'].includes(command) ? 2 : 1)) throw bad(commands[command]);
   const doc = validateDesign(await readJson(positionals[0]));
@@ -56,7 +57,8 @@ export async function runDesignCli(argv) {
     ...(values['budget-mib'] && {budgetMiB:Number(values['budget-mib'])}), ...(values.scope && {scope:values.scope}),
   });
   const catalog = await buildDesignCatalog(context);
-  const report = designAction(doc, catalog, command === 'prompt' ? values.purpose || 'implementation' : null, basename(positionals[0]));
+  const report = designAction(doc, catalog, command === 'prompt' ? values.purpose || 'implementation' : null,
+    basename(positionals[0]), { confirmRepository: values['confirm-repository'] === true });
   if (command === 'diff') return {
     ...report,
     differences: {

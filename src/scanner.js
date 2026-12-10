@@ -246,6 +246,8 @@ export async function scan(requestedRoot, options = {}) {
         configContext: resolution.configContext,
         workspaceDeclaration: resolution.workspaceDeclaration ?? null,
         dependencyDeclaration: resolution.dependencyDeclaration ?? null,
+        dependencyDeclarations: resolution.dependencyDeclarations ??
+          (resolution.dependencyDeclaration ? [resolution.dependencyDeclaration] : []),
         bindings: reference.bindings,
         moduleLoad: reference.moduleLoad,
         moduleLoadReason: reference.moduleLoadReason,
@@ -316,7 +318,9 @@ export async function scan(requestedRoot, options = {}) {
       manifestPath: details.manifestPath ?? null,
       workspaceDeclared: details.workspaceDeclared !== false,
       publicExports: details.publicExports,
-      dependencyDeclarations: [...(details.dependencyDeclarations ?? [])].map(([name, declaration]) => ({ name, ...declaration })),
+      dependencyDeclarations: [...(details.dependencyDeclarations ?? [])].flatMap(([name, declarations]) =>
+        declarationList(declarations).map((declaration) => ({ name, ...declaration }))
+      ),
     }))
     .sort((left, right) => left.path.localeCompare(right.path));
 
@@ -347,7 +351,9 @@ export async function scan(requestedRoot, options = {}) {
     name: packageDirectories.get(".")?.name ?? path.basename(root),
     compiler: {
       scannerVersion: ts.version,
-      subjectDeclaration: packageDirectories.get(".")?.dependencyDeclarations.get("typescript")?.specifier ?? null,
+      subjectDeclaration: preferredDependencyDeclaration(
+        packageDirectories.get(".")?.dependencyDeclarations.get("typescript")
+      )?.specifier ?? null,
     },
     revision,
     coverage,
@@ -678,14 +684,26 @@ function collectDependencyDeclarations(manifest) {
   for (const field of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
     for (const [name, specifier] of Object.entries(manifest[field] ?? {})) {
       if (typeof specifier !== "string") continue;
-      declarations.set(name, {
+      const values = declarations.get(name) ?? [];
+      values.push({
         field,
         specifier,
         workspaceProtocol: specifier.startsWith("workspace:"),
       });
+      declarations.set(name, values);
     }
   }
   return declarations;
+}
+
+function declarationList(value) {
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function preferredDependencyDeclaration(value) {
+  const declarations = declarationList(value);
+  return declarations.find((declaration) => declaration.workspaceProtocol) ?? declarations[0] ?? null;
 }
 
 function normalizePackageExports(exportsValue) {
@@ -1991,6 +2009,10 @@ function resolveReference(
     }
   }
 
+  const importer = packageDetailsForFile(fromFile, packageDirectories);
+  const packageName = packageNameFromSpecifier(specifier);
+  const declarations = declarationList(importer.details?.dependencyDeclarations?.get(packageName));
+  const declaration = preferredDependencyDeclaration(declarations);
   const workspaceResolution = resolveWorkspacePackage(
     specifier,
     fromFile,
@@ -2003,15 +2025,17 @@ function resolveReference(
     configuredConditions,
     moduleLoad !== "erased",
   );
-  if (workspaceResolution) return { ...workspaceResolution, configContext };
+  if (workspaceResolution) return {
+    ...workspaceResolution,
+    configContext,
+    ...(declaration ? { dependencyDeclaration: { packageName, ...declaration } } : {}),
+    dependencyDeclarations: declarations.map((candidate) => ({ packageName, ...candidate })),
+  };
 
   if (specifier === "") {
     return { to: null, status: "unresolved", resolutionKind: "internal-unresolved", configContext, reason: "internal-target-missing" };
   }
 
-  const importer = packageDetailsForFile(fromFile, packageDirectories);
-  const packageName = packageNameFromSpecifier(specifier);
-  const declaration = importer.details?.dependencyDeclarations?.get(packageName) ?? null;
   if (declaration?.workspaceProtocol) {
     return {
       to: null,
@@ -2032,6 +2056,7 @@ function resolveReference(
         workspaceProtocol: true,
       },
       dependencyDeclaration: { packageName, ...declaration },
+      dependencyDeclarations: declarations.map((candidate) => ({ packageName, ...candidate })),
     };
   }
   if (declaration) {
@@ -2041,6 +2066,7 @@ function resolveReference(
       resolutionKind: "package-dependency",
       configContext,
       dependencyDeclaration: { packageName, ...declaration },
+      dependencyDeclarations: declarations.map((candidate) => ({ packageName, ...candidate })),
     };
   }
   if (aliases.matched) {
@@ -2261,9 +2287,12 @@ function resolveWorkspacePackage(
     const prefix = packagePath === "." ? "" : `${packagePath}/`;
     const importer = packageDetailsForFile(fromFile, packageDirectories);
     const importerCompilerContext = compilerContextForFile(fromFile, configIndex);
+    const declarations = importer.path === packagePath
+      ? [{ field: "self", specifier: details.name, workspaceProtocol: true }]
+      : declarationList(importer.details?.dependencyDeclarations?.get(details.name));
     const declaration = importer.path === packagePath
       ? { field: "self", specifier: details.name, workspaceProtocol: true }
-      : importer.details?.dependencyDeclarations?.get(details.name) ?? null;
+      : preferredDependencyDeclaration(declarations);
     const workspaceDeclaration = {
       importerPackagePath: importer.path,
       importerPackageName: importer.details?.name ?? null,

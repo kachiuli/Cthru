@@ -116,3 +116,32 @@
     transition: none;
   }
 }
+
+.overview-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.trace-path { padding-inline-start: 25px; }
+.trace-path li { padding: 0 0 14px 5px; }
+.trace-path li + li { padding-top: 10px; border-top: 1px solid var(--line); }
+.trace-path li::marker { font-weight: 650; }
+.trace-path li > div, .trace-choice span { color: var(--muted); font-size: 13px; }
+.trace-path p { margin: 5px 0; }
+.trace-source { margin-top: 8px; }
+.trace-source summary { cursor: pointer; overflow-wrap: anywhere; }
+.trace-source pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto; }
+.trace-choices { display: grid; gap: 6px; margin-top: 8px; }
+.trace-choice { border: 1px solid var(--line); border-radius: 7px; background: white; padding: 10px; text-align: left; }
+.trace-choice strong, .trace-choice span { display: block; overflow-wrap: anywhere; }
+.trace-choice:hover { border-color: var(--accent); }
+.connections .edge-rows .edge-row { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 10px; }
+.edge-row .edge-sentence, .edge-row .edge-sentence span { white-space: normal; overflow-wrap: anywhere; }
+.edge-row .edge-verb { color: var(--muted); font-weight: 400; }
+@media (max-width: 740px) {
+  .map-toolbar .map-hint { display: block; width: 100%; padding-block: 4px; }
+}

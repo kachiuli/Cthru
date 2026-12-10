@@ -23,10 +23,12 @@ function hasExactCurrentCitations(result, catalog) {
   return result.evidence.every(citation => exactCitation(catalog, citation));
 }
 
-export function designAction(input, catalog, purpose = null, filename = '') {
+export function designAction(input, catalog, purpose = null, filename = '', options = {}) {
   const design = validateDesign(input);
   const fingerprint = designFingerprint(design);
-  const reconciliation = reconcileDesign(design, catalog);
+  const reconciliation = reconcileDesign(design, catalog, {
+    confirmRepository: options.confirmRepository === true,
+  });
   const stale = result => result.designRevision !== design.revision ||
     result.designFingerprint !== fingerprint || result.snapshotRevision !== catalog.snapshotRevision ||
     Boolean(catalog.stateRevision != null && result.stateRevision !== catalog.stateRevision) ||
@@ -56,14 +58,23 @@ export function designAction(input, catalog, purpose = null, filename = '') {
     agentResults };
   if (purpose) {
     if (!['investigation','implementation','follow-up'].includes(purpose)) throw new Error('Unknown prompt purpose.');
-    const handoff = [
+    const identityBlocked = !reconciliation.compatible;
+    const handoff = identityBlocked ? [
+      'Do not modify source code. Cthru could not establish that this design belongs to the current checkout.',
+      reconciliation.repository.detail,
+      'Open the intended checkout. If this portable design intentionally targets this checkout and the package layout matches, ask the user to confirm repository identity before generating implementation instructions.',
+    ].join('\n') : [
       'Read the attached .cthru.json design and inspect the current checkout with Cthru.',
       'Run cthru design diff FILE --repo CHECKOUT. Investigate only the selected references, affected interfaces and applicable Poteto rules.',
       'Return a refined implementation prompt with exact current source citations, migration steps, proposed acceptance checks and remaining decisions. Keep observed source evidence separate from any check you actually executed; a citation is not a passing test result. Wait for a separate implementation instruction before editing source.',
       'To save the refinement, use the revision fields from the diff in a result JSON and run cthru design attach FILE RESULT.json --repo CHECKOUT --out REVIEWED.cthru.json.',
       'Requested design ' + design.id + ', revision ' + design.revision + ', source ' + catalog.snapshotRevision + '.',
     ].join('\n');
-    return { prompt: designPrompt(design, output, purpose, filename), agentRequest: handoff, designId: design.id, designRevision: design.revision,
+    const prompt = identityBlocked
+      ? `# Cthru repository identity review\n\nDo not implement this design yet.\n\n${reconciliation.repository.detail}\n\nOpen the intended repository checkout. Confirm a matching package layout only after checking that this design belongs to it, then regenerate the ${purpose} prompt.`
+      : designPrompt(design, output, purpose, filename);
+    return { prompt, agentRequest: handoff, blocked: identityBlocked, reconciliation,
+      requestedPurpose: purpose, designId: design.id, designRevision: design.revision,
       designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision };
   }
   return output;
