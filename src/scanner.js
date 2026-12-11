@@ -1454,6 +1454,10 @@ function extractReferences(sourceFile, compilerContext) {
           true,
           elements.map((element) => ({
             name: element.name.text,
+            ...(element.propertyName && {
+              imported: element.propertyName.text,
+              exported: element.name.text,
+            }),
             typeOnly: true,
             explicitTypeOnly: true,
           })),
@@ -1477,11 +1481,19 @@ function extractReferences(sourceFile, compilerContext) {
       } else {
         const typeBindings = elements.filter((element) => element.isTypeOnly).map((element) => ({
           name: element.name.text,
+          ...(element.propertyName && {
+            imported: element.propertyName.text,
+            exported: element.name.text,
+          }),
           typeOnly: true,
           explicitTypeOnly: true,
         }));
         const valueBindings = elements.filter((element) => !element.isTypeOnly).map((element) => ({
           name: element.name.text,
+          ...(element.propertyName && {
+            imported: element.propertyName.text,
+            exported: element.name.text,
+          }),
           typeOnly: false,
           explicitTypeOnly: false,
         }));

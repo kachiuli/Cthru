@@ -19,6 +19,7 @@ test('a detached viewer reports its owner, protects shutdown, stops and can reop
   const subject = path.join(tmp, 'repo');
   await mkdir(subject);
   await writeFile(path.join(subject, 'main.js'), "import { readFile as read } from 'node:fs/promises';\nexport { read };\n");
+  await writeFile(path.join(subject, 'tsconfig.json'), JSON.stringify({ extends: 'missing-package/tsconfig' }));
   const reservation = createServer();
   await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
   const port = reservation.address().port;
@@ -45,6 +46,13 @@ test('a detached viewer reports its owner, protects shutdown, stops and can reop
   assert.equal(edge.bindingCount, 1);
   assert.equal(edge.bindingsTruncated, false);
   assert.ok(Object.values(edge.bindings[0]).includes('readFile'));
+  assert.equal(edge.sourcePath, 'main.js');
+  assert.equal(edge.targetPath, null);
+  assert.equal(edge.description, 'main.js imports from node:fs/promises (readFile as read).');
+  const warnings = await cmd('query', 'warnings', '--limit', '1');
+  assert.equal(warnings.items[0].kind, 'scanner-warning');
+  assert.match(warnings.items[0].message, /missing-package/);
+  assert.equal((await cmd('query', 'errors')).total, 0);
   assert.equal((await cmd('stop')).status, 'stopped');
   assert.equal((await cmd('status')).status, 'offline');
   assert.equal((await cmd('viewer', subject)).snapshotRevision, scan.snapshotRevision);

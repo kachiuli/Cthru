@@ -1,3 +1,5 @@
+import { dependencyBindingLabel } from '../dependency-description.js';
+
 const PURPOSES = new Set(['investigation', 'implementation', 'follow-up']);
 const MAX_PROMPT_CHARS = 28_000;
 
@@ -16,13 +18,15 @@ function endpoint(id, design) {
 }
 
 function referenceSummary(id, design) {
-  const ref = design.baseline?.refs?.[id];
+  const approved = design.referenceApprovals?.[id];
+  const ref = approved ?? design.baseline?.refs?.[id];
   if (!ref) return id;
   const identity = [
+    approved ? 'explicitly approved current signature' : '',
     ref.type,
     ref.operation,
     ref.specifier ? `specifier ${ref.specifier}` : '',
-    ref.bindings?.length ? `bindings ${ref.bindings.join(', ')}` : '',
+    ref.bindings?.length ? `bindings ${ref.bindings.map(dependencyBindingLabel).join(', ')}` : '',
     ref.line ? `line ${ref.line}` : '',
     ref.sourcePath && ref.targetPath ? `${ref.sourcePath} → ${ref.targetPath}` : '',
   ]

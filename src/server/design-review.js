@@ -14,6 +14,9 @@ function canonical(value) {
 export function designFingerprint(doc) {
   const content = ['id','name','baseline','intent','modules','changes','governance','bindings']
     .map(key => doc[key]);
+  // Normalizing an older v1 design adds an empty approvals map. Keep its
+  // historical fingerprint stable until a user explicitly approves a record.
+  if (Object.keys(doc.referenceApprovals ?? {}).length) content.push(doc.referenceApprovals);
   return 'sha256:' + createHash('sha256').update(JSON.stringify(canonical(content))).digest('hex');
 }
 
@@ -27,6 +30,8 @@ function designRequirement(doc, id) {
 }
 
 const assessmentCatalogCache = new WeakMap();
+const compareDependencies = (left, right) =>
+  JSON.stringify(canonical(left)).localeCompare(JSON.stringify(canonical(right)));
 
 function assessmentCatalogContext(catalog) {
   if (catalog && typeof catalog === 'object' && assessmentCatalogCache.has(catalog))
@@ -59,8 +64,7 @@ function assessmentCatalogContext(catalog) {
     entries.push(dependency);
     outgoing.set(fileId, entries);
   }
-  for (const entries of outgoing.values()) entries.sort((left, right) =>
-    JSON.stringify(canonical(left)).localeCompare(JSON.stringify(canonical(right))));
+  for (const entries of outgoing.values()) entries.sort(compareDependencies);
   const context = {
     files,
     rules: new Map((catalog.rules ?? []).map(rule => [rule.id, rule])),
@@ -71,7 +75,7 @@ function assessmentCatalogContext(catalog) {
 }
 
 /** Fingerprint only the requirement, cited source files, their resolved dependencies and linked governance. */
-export function assessmentContextFingerprint(doc, result, catalog) {
+export function assessmentContextFingerprint(doc, result, catalog, legacyBindings = false) {
   if (result?.kind !== 'assessment' || !result.requirementId || !result.evidence?.length) return null;
   const { files, rules, outgoing } = assessmentCatalogContext(catalog);
   const citations = result.evidence.map(citation => ({
@@ -81,12 +85,28 @@ export function assessmentContextFingerprint(doc, result, catalog) {
     hash: files.get(citation.fileId)?.hash ?? null,
     outgoingDependencies: outgoing.get(citation.fileId) ?? [],
   }));
+  if (legacyBindings) {
+    // v12 stored only local names. An exact source hash and simple unaliased
+    // value bindings let us reproduce that fingerprint without guessing an API.
+    for (const citation of citations) {
+      if (!citation.hash) return null;
+      for (const ref of citation.outgoingDependencies) {
+        if (ref.bindings.some(b => typeof b !== 'string' &&
+          (b.typeOnly || !b.name || b.imported && b.imported !== b.name))) return null;
+      }
+      citation.outgoingDependencies = citation.outgoingDependencies.map(ref => ({
+        ...ref, bindings: ref.bindings.map(b => typeof b === 'string' ? b : b.name),
+      })).sort(compareDependencies);
+    }
+  }
+  const requirement = designRequirement(doc, result.requirementId);
+  const approvals = (requirement.refIds ?? []).map(id => doc.referenceApprovals?.[id]).filter(Boolean);
   const governance = (doc.governance?.ruleIds ?? []).map(id => ({
     id,
     fingerprint: rules.get(id)?.fingerprint ?? null,
   }));
   return 'sha256:' + createHash('sha256').update(JSON.stringify(canonical({
-    requirement: designRequirement(doc, result.requirementId), citations, governance,
+    requirement, citations, governance, ...(approvals.length && { approvals }),
   }))).digest('hex');
 }
 
@@ -103,7 +123,8 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     confirmRepository: options.confirmRepository === true,
   });
   const stale = result => result.kind === 'assessment' && result.assessmentFingerprint
-    ? result.assessmentFingerprint !== assessmentContextFingerprint(design, result, catalog) ||
+    ? (result.assessmentFingerprint !== assessmentContextFingerprint(design, result, catalog) &&
+       result.assessmentFingerprint !== assessmentContextFingerprint(design, result, catalog, true)) ||
       !hasExactCurrentCitations(result, catalog)
     : result.designRevision !== design.revision ||
       result.designFingerprint !== fingerprint || result.snapshotRevision !== catalog.snapshotRevision ||

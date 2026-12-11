@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { portableDependencyBindings } from '../design/document.js';
+import { packageSpecifier } from '../dependency-description.js';
 
 const hash = value => 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const directoryId = value => `directory:${encodeURIComponent(value)}`;
@@ -158,6 +160,7 @@ function catalogNodes(snapshot, analysis) {
       nodes.push({
         id: symbol.id,
         kind: 'symbol',
+        symbolKind: symbol.kind,
         name: symbol.qualifiedName ?? symbol.name,
         filePath: file.path,
         hash: hash([file.hash, symbol.qualifiedName ?? symbol.name, symbol.kind, symbol.signature ?? null]),
@@ -211,7 +214,7 @@ function catalogReferences(snapshot, analysis, nodes) {
     kind: edge.kind,
     specifier: edge.specifier,
     line: edge.line,
-    bindings: (edge.bindings ?? []).map(binding => typeof binding === 'string' ? binding : binding.name),
+    bindings: portableDependencyBindings(edge.bindings ?? []),
     basis: 'extracted',
     resolution: edge.resolution,
     moduleLoad: edge.moduleLoad,
@@ -295,7 +298,7 @@ export async function buildDesignCatalog(state) {
   const analysis = state.agentAnalysis ?? { groups: [], roles: [], relationships: [] };
   const nodes = catalogNodes(snapshot, analysis);
   const externalSpecifiers = new Set((snapshot.edges ?? []).filter(edge => edge.resolution === 'external' && edge.specifier)
-    .map(edge => edge.specifier));
+    .flatMap(edge => [edge.specifier, packageSpecifier(edge.specifier)]));
   for (const name of externalSpecifiers) nodes.push({id:'external:' + name, kind:'external', name});
   return {
     schemaVersion: 1,

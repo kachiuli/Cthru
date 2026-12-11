@@ -26,6 +26,8 @@ export interface DependencyReference {
   targetId?: string | null;
   sourcePath?: string;
   targetPath?: string;
+  sourceHash?: string;
+  targetHash?: string;
   path?: string;
   specifier?: string;
   operation?: string;
@@ -34,6 +36,7 @@ export interface DependencyReference {
   bindingNames?: string[];
   typeOnly?: boolean;
   moduleLoad?: string;
+  moduleLoadReason?: string;
   resolution?: string;
   line?: number;
   inputs?: string | string[];

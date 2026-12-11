@@ -1,15 +1,22 @@
 import { createDesignFiles } from './design-files.js';
-import { newDesign, validateDesign, captureBaseline, reconcileDesign } from '../design/document.js';
+import {
+  approveReferenceBinding,
+  newDesign,
+  validateDesign,
+  captureBaseline,
+  reconcileDesign,
+} from '../design/document.js';
 import { verificationCheckpoint } from '../design/checkpoint.js';
 import { designGovernance, applyDesignGovernance } from './design-governance.js';
 import { ancestry, esc, icon, words } from './items.js';
 import { catalogIndex, designEditorModel, findInternalReferenceEdge, nodeTitle, originalRef } from './design-projection.js';
 import { defaultDesignPositions, nextDesignPosition, renderDesignEdge, renderDesignNode, renderEndpointHandles } from './design-canvas.js';
 import {
+  dependencyBindingLabel,
   dependencyBundleLabel,
-  dependencyDetail,
-  dependencyOperation,
+  dependencyReferenceLabel,
   dependencyRoute,
+  dependencyTypeLabel,
 } from '../dependency-description.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
@@ -24,12 +31,36 @@ const unique = values => [...new Set(values.filter(Boolean))];
 const uid = prefix => prefix + ':' + (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2));
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
-function nodeOptions(nodes, selected = '', keep = false) {
+function shortestDistinctPath(node, peers) {
+  const path = node.path ?? node.filePath ?? '';
+  if (!path) return '';
+  const segments = path.split('/');
+  const peerPaths = peers
+    .filter(peer => peer.id !== node.id)
+    .map(peer => peer.path ?? peer.filePath)
+    .filter(Boolean);
+  for (let length = 1; length <= segments.length; length++) {
+    const suffix = segments.slice(-length).join('/');
+    if (!peerPaths.some(peerPath => peerPath === suffix || peerPath.endsWith('/' + suffix))) return suffix;
+  }
+  return path;
+}
+
+export function designEndpointLabel(node, nodes = []) {
+  const name = node.name ?? node.path ?? node.filePath ?? node.id;
+  const kind = words(node.kind === 'proposed-module' ? 'proposed module' :
+    node.kind === 'symbol' ? node.symbolKind ?? node.declarationKind ?? 'declaration' : node.kind);
+  const peers = nodes.filter(peer => (peer.name ?? peer.path ?? peer.filePath ?? peer.id) === name);
+  const path = peers.length > 1 ? shortestDistinctPath(node, peers) : '';
+  return [name, kind, path].filter(Boolean).join(' · ');
+}
+
+export function designEndpointOptions(nodes, selected = '', keep = false) {
   return (keep ? '<option value="__keep__"' + (selected === '__keep__' || !selected ? ' selected' : '') +
     '>Keep each selected endpoint</option>' : '') +
     '<option value=""' + (!selected ? ' selected' : '') + '>Undecided</option>' + nodes
     .map(node => '<option value="' + esc(node.id) + '"' + (node.id === selected ? ' selected' : '') + '>' +
-      esc(node.name ?? node.path ?? node.id) + '</option>').join('');
+      esc(designEndpointLabel(node, nodes)) + '</option>').join('');
 }
 
 function field(label, name, value, rows = 2) {
@@ -52,47 +83,74 @@ function changesList(design, catalog) {
       '"><span class="design-change-state ' + esc(change.kind) + '">' + esc(words(change.kind)) +
       '</span><strong>' + esc(nodeTitle(catalog, source, design)) + ' → ' + esc(nodeTitle(catalog, target, design)) +
       '</strong><small>' + (refs.length ? dependencyBundleLabel(refs) + ' · ' + refs.length + ' selected ' + (refs.length === 1 ? 'reference' : 'references') :
-        esc(change.operation || 'Design intention')) + '</small></button>' +
+        esc(change.operation || change.description || dependencyTypeLabel(change))) + '</small></button>' +
       '<button type="button" class="icon-button" data-design-revert="' + esc(change.id) +
       '" aria-label="Revert change">' + icon('rotate-ccw', 14) + '</button></li>';
   });
   return '<ol class="design-change-list">' + [...modules, ...changes].join('') + '</ol>';
 }
 
-function contractDetails(ref) {
+function sourceFileId(catalog, endpointId) {
+  const node = catalogIndex(catalog).nodeById.get(endpointId);
+  if (node?.kind === 'file') return node.id;
+  return node?.fileId ?? (String(endpointId ?? '').startsWith('file:') ? endpointId : null);
+}
+
+function citationPath(catalog, citation) {
+  const node = catalogIndex(catalog).nodeById.get(citation.fileId);
+  if (node?.path || node?.filePath) return node.path ?? node.filePath;
+  const encoded = String(citation.fileId ?? '').replace(/^file:/, '');
+  try { return decodeURIComponent(encoded); }
+  catch { return encoded.replaceAll(/%2f/gi, '/'); }
+}
+
+function sourceButton(catalog, citation, label = '') {
+  const start = Number(citation.startLine) || 1;
+  const end = Number(citation.endLine) || start;
+  const title = label || citationPath(catalog, citation) + ':' + start + (end !== start ? '–' + end : '');
+  return '<button type="button" class="source-link design-source-link" data-design-source="' +
+    esc(citation.fileId) + '" data-line="' + start + '" data-end="' + end + '">' +
+    icon('code-xml', 14) + '<span><strong>View evidence</strong><small>' + esc(title) + '</small></span>' +
+    icon('arrow-up-right', 12) + '</button>';
+}
+
+export function designContractDetails(ref, catalog) {
   const rows = [['Purpose', ref.description], ['Inputs', ref.inputs], ['Outputs', ref.outputs],
     ['Effects', ref.effects], ['Errors', ref.errors], ['Constraints', ref.constraints], ['Preserve', ref.preserve]]
     .filter(([, value]) => value?.length)
     .map(([label, value]) => '<dt>' + label + '</dt><dd>' + esc(Array.isArray(value) ? value.join(', ') : value) + '</dd>');
-  const citations = (ref.evidence ?? []).map(citation =>
-    '<li>' + esc(citation.fileId) + ' · lines ' + esc(citation.startLine) + '–' + esc(citation.endLine) + '</li>');
+  const citations = (ref.evidence ?? []).map(citation => '<li>' + sourceButton(catalog, citation) + '</li>');
   if (!rows.length && !citations.length && !ref.stale) return '';
   return '<details class="design-contract-detail"><summary>Contract details' +
     (ref.basis ? ' · ' + esc(words(ref.basis)) : '') + (ref.stale ? ' · Stale evidence' : '') +
     '</summary><dl>' + rows.join('') + '</dl>' + (citations.length ? '<ul>' + citations.join('') + '</ul>' : '') + '</details>';
 }
 
-function refInspector(item, catalog, design) {
-  const refs = item.refIds.map(id => item.state === 'unchanged'
-    ? catalogIndex(catalog).refById.get(id) ?? originalRef(catalog, design, id)
-    : originalRef(catalog, design, id)).filter(Boolean);
+export function designReferenceInspector(item, catalog, design) {
+  const refs = (item.refIds ?? []).map(selectionId => ({
+    selectionId,
+    ref: item.state === 'unchanged'
+      ? catalogIndex(catalog).refById.get(selectionId) ?? originalRef(catalog, design, selectionId)
+      : originalRef(catalog, design, selectionId),
+  })).filter(item => item.ref);
   return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(nodeTitle(catalog, item.sourceId, design)) + ' → ' +
     esc(nodeTitle(catalog, item.targetId, design)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
     esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
     (refs.length ? '<fieldset class="design-reference-list"><legend>Underlying references</legend>' +
-      refs.map(ref => {
-        const title = dependencyOperation(ref);
+      refs.map(({ ref, selectionId }) => {
+        const title = dependencyReferenceLabel(ref);
         const route = dependencyRoute(ref, {
           source: nodeTitle(catalog, ref.sourceId, design),
           target: nodeTitle(catalog, ref.targetId, design) || ref.specifier,
         });
-        const detail = `${route} · ${dependencyDetail(ref, { includeSpecifier: true })}`;
-        return '<label><input type="checkbox" name="design-ref" value="' + esc(ref.id) +
+        const detail = route;
+        const value = item.state === 'unchanged' ? ref.id : selectionId;
+        return '<label><input type="checkbox" name="design-ref" value="' + esc(value) +
         '" checked><span><strong>' + esc(title) +
         '</strong><small>' + esc(detail) +
-        '</small></span></label>' + contractDetails(ref);
+        '</small></span></label>' + designContractDetails(ref, catalog);
       }).join('') + '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
-    (item.changes ?? []).map(contractDetails).join('') +
+    (item.changes ?? []).map(change => designContractDetails(change, catalog)).join('') +
     '<div class="design-actions">' + (refs.length
       ? '<button type="button" class="button" data-design-action="redirect">Redirect selected</button>' +
         '<button type="button" class="button danger" data-design-action="remove-references">Remove selected</button>'
@@ -140,27 +198,68 @@ function requirementLabel(item, design, catalog) {
   const target = change.targetId ?? refs[0]?.targetId;
   if (change.kind === 'responsibility') return `Responsibility of ${nodeTitle(catalog, source ?? target, design)}`;
   const route = `${nodeTitle(catalog, source, design)} → ${nodeTitle(catalog, target, design)}`;
-  const operation = change.operation || dependencyBundleLabel(refs, change);
+  const operation = change.operation || (refs.length === 1
+    ? dependencyReferenceLabel(refs[0]) : dependencyBundleLabel(refs, change));
   return `${words(change.kind)} ${operation} · ${route}`;
 }
 
-function reportHtml(report, design, catalog) {
+function evidenceReference(ref, catalog, design) {
+  const route = dependencyRoute(ref, {
+    source: ref.sourcePath ?? nodeTitle(catalog, ref.sourceId, design),
+    target: (ref.targetPath ?? nodeTitle(catalog, ref.targetId, design)) || ref.specifier,
+  });
+  const fileId = sourceFileId(catalog, ref.sourceId);
+  const label = `${dependencyReferenceLabel(ref)} · ${route}`;
+  return fileId
+    ? sourceButton(catalog, {
+      fileId,
+      startLine: ref.line ?? ref.source?.startLine ?? 1,
+      endLine: ref.endLine ?? ref.source?.endLine ?? ref.line ?? ref.source?.startLine ?? 1,
+    }, label)
+    : '<span class="design-evidence-label">' + esc(label) + '</span>';
+}
+
+function evidenceCitations(citations, catalog) {
+  return (citations ?? []).filter(item => item?.fileId).map(item => sourceButton(catalog, item));
+}
+
+function resultEvidence(item, design, catalog) {
+  const refs = (item.evidence?.referenceIds ?? []).map(id => {
+    const ref = catalogIndex(catalog).refById.get(id);
+    return ref ? evidenceReference(ref, catalog, design) :
+      '<span class="design-evidence-label">Current dependency evidence is not loaded. Refresh verification to inspect its source.</span>';
+  });
+  const citations = evidenceCitations([
+    ...(item.evidence?.citations ?? []),
+    ...(item.assessment?.evidence ?? []),
+  ], catalog);
+  const rows = [...refs, ...citations];
+  if (!rows.length) return '';
+  return '<div class="design-result-evidence"><strong>Supporting evidence</strong>' + rows.join('') + '</div>';
+}
+
+export function designReportHtml(report, design, catalog) {
   if (!report) return '';
   const summary = report.summary ?? {};
   const assessments = (report.agentResults ?? []).length
     ? '<details><summary>Agent assessments · ' + report.agentResults.length + '</summary>' +
       report.agentResults.map(item => '<div class="design-agent-result"><p><strong>' +
         esc(item.summary || words(item.kind)) + '</strong>' + (item.stale ? ' · Needs refresh' : '') +
-        '<br>' + esc(item.text) + '</p><button type="button" class="subtle-button" data-design-remove-result="' +
+        '<br>' + esc(item.text) + '</p>' +
+        (evidenceCitations(item.evidence, catalog).length
+          ? '<div class="design-result-evidence"><strong>Assessment evidence</strong>' +
+            evidenceCitations(item.evidence, catalog).join('') + '</div>'
+          : '') +
+        '<button type="button" class="subtle-button" data-design-remove-result="' +
         esc(item.id) + '">Remove this result</button></div>').join('') + '</details>'
     : '';
   const results = (report.results ?? []).length
     ? '<ol class="design-result-list">' + report.results.map(item =>
-      '<li><button type="button" data-design-result="' + esc(item.id) + '"><span class="design-change-state ' +
+      '<li><button type="button" class="design-result-main" data-design-result="' + esc(item.id) + '"><span class="design-change-state ' +
       esc(item.status) + '">' + esc(words(item.status)) + '</span><strong>' + esc(requirementLabel(item, design, catalog)) +
       '</strong><small>' + esc(item.reason) + ' · ' + esc(item.method ? words(item.method) + ' verification' : words(item.kind)) +
       (item.regressed ? ' · Architectural drift' : item.needsReassessment ? ' · Renew the evidence' : '') +
-      '</small></button></li>').join('') + '</ol>'
+      '</small></button>' + resultEvidence(item, design, catalog) + '</li>').join('') + '</ol>'
     : '';
   return '<section class="design-report"><div class="design-progress"><span style="--progress:' +
     (Number(summary.percent) || 0) + '%"></span></div><strong>' + (Number(summary.percent) || 0) +
@@ -204,7 +303,7 @@ export function designReconciliationHtml(report, catalog, visible) {
   }));
   const refChoices = unique(visible.edges.flatMap(item => item.refIds))
     .map(id => catalogIndex(catalog).refById.get(id)).filter(Boolean)
-    .map(ref => ({ id: ref.id, label: `${dependencyOperation(ref)} · ${dependencyRoute(ref)}` }));
+    .map(ref => ({ id: ref.id, label: `${dependencyReferenceLabel(ref)} · ${dependencyRoute(ref)}` }));
   return '<section class="design-reconciliation"><h3>References to review</h3>' +
     '<p>Choose a conservative current match, then verify again.</p>' +
     unresolved.map(({ id, kind, item }) => '<label><span>' + esc(id) + '<small>' +
@@ -273,8 +372,10 @@ export function designConnectionMatches(item, catalog, design, query) {
     item.operation, item.type, item.id,
     ...references.flatMap(ref => [
       ref.id, ref.operation, ref.specifier, ref.description, ref.type, ref.kind,
-      ...(ref.bindings ?? []).map(binding => typeof binding === 'string' ? binding :
-        binding.imported ?? binding.name ?? binding.local ?? JSON.stringify(binding)),
+      ...(ref.bindings ?? []).flatMap(binding => typeof binding === 'string' ? [binding] : [
+        dependencyBindingLabel(binding), binding.imported, binding.name, binding.local, binding.exported,
+        binding.typeOnly ? 'type only' : '', binding.explicitTypeOnly ? 'explicit type' : '',
+      ]),
     ]),
   ];
   return values.some(value => String(value ?? '').toLowerCase().includes(needle));
@@ -363,7 +464,10 @@ export async function mountDesignEditor(host, options) {
   const model = () => {
     const base = baseModel();
     const doc = session.doc;
-    const key = JSON.stringify([mode, filter, selectedEdgeId, doc.modules, doc.changes, doc.baseline, doc.bindings]);
+    const key = JSON.stringify([
+      mode, filter, selectedEdgeId, doc.modules, doc.changes, doc.baseline,
+      doc.bindings, doc.referenceApprovals,
+    ]);
     if (lastModel?.catalog !== catalog || lastModel.base !== base || lastModel.key !== key)
       lastModel = { catalog, base, key, value: designEditorModel(catalog, doc, mode, base, filter, selectedEdgeId) };
     return lastModel.value;
@@ -405,11 +509,23 @@ export async function mountDesignEditor(host, options) {
     const requested = session.doc;
     const requestedSnapshot = catalog.snapshotRevision;
     const next = await options.request('design-report', { design: requested, confirmRepository: confirmedComparisons.has(comparisonKey(requested)) });
-    const stillCurrent = session.doc?.id === requested.id &&
+    const stillCurrent = () => session.doc?.id === requested.id &&
       session.doc?.revision === requested.revision &&
       session.doc?.updatedAt === requested.updatedAt &&
       catalog.snapshotRevision === requestedSnapshot;
-    if (!dead && stillCurrent) {
+    if (!dead && stillCurrent()) {
+      const missingEvidence = unique((next.results ?? []).flatMap(item => item.evidence?.referenceIds ?? []))
+        .filter(id => !catalogIndex(catalog).refById.has(id));
+      if (missingEvidence.length) {
+        try {
+          const evidenceCatalog = await options.request('design-catalog', {
+            scope: { nodeIds: [], refIds: missingEvidence, exactNodes: true },
+          });
+          if (!dead && stillCurrent()) catalog = mergeCatalog(catalog, evidenceCatalog);
+        } catch (error) { options.onNotice?.('Verified dependency evidence could not be loaded: ' + error.message); }
+      }
+    }
+    if (!dead && stillCurrent()) {
       report = next;
       render();
     }
@@ -476,7 +592,7 @@ export async function mountDesignEditor(host, options) {
       field('Working notes', 'notes', design.intent.notes, 3) +
       '<button class="button">Update design brief</button></form>';
     const inspectorHtml = selectedNode ? nodeInspector(selectedNode, design) : selectedEdge
-      ? refInspector(selectedEdge, catalog, design)
+      ? designReferenceInspector(selectedEdge, catalog, design)
       : '<section class="design-inspector-block"><h3>Proposed changes</h3>' + changesList(design, catalog) + '</section>';
     const sidebarLead = selectedNode || selectedEdge ? inspectorHtml + intentHtml : intentHtml + inspectorHtml;
     host.innerHTML = '<section class="design-workspace"><header class="design-header"><div>' +
@@ -531,7 +647,7 @@ export async function mountDesignEditor(host, options) {
       (current.hiddenNodes ? ' · ' + current.hiddenNodes + ' modules outside this view' : '') +
       '</span><span>Moving a module changes its layout only.</span></div>' + connectionBrowser +
       '</section><aside class="design-sidebar">' + sidebarLead +
-      designGovernance(design, catalog, governedSelection, report) + reportHtml(report, design, catalog) + designReconciliationHtml(report, catalog, current) +
+      designGovernance(design, catalog, governedSelection, report) + designReportHtml(report, design, catalog) + designReconciliationHtml(report, catalog, current) +
       promptHtml(prompt, agentRequest, purpose) + '</aside></div></section>';
     const viewport = host.querySelector('.design-canvas-scroll');
     if (viewport && design.layout.pan) {
@@ -600,17 +716,17 @@ export async function mountDesignEditor(host, options) {
       '<small data-design-endpoint-status="' + name + '">' +
       (options.searchCatalog ? 'Search includes areas, files, and declarations not yet opened.' : 'Search is limited to the loaded architecture.') + '</small>' +
       '<select name="' + name + '" data-design-endpoint-select="' + name + '">' +
-      nodeOptions(endpointCandidates('', selected), selected, keep) + '</select></label>';
+      designEndpointOptions(endpointCandidates('', selected), selected, keep) + '</select></label>';
     const referenceChoices = (initial.refIds ?? []).length
       ? '<fieldset class="design-reference-list"><legend>Underlying references to change</legend>' +
         initial.refIds.map(id => {
           const ref = originalRef(catalog, session.doc, id);
           return '<label><input type="checkbox" name="refId" value="' + esc(id) + '" checked><span><strong>' +
-            esc(ref ? dependencyOperation(ref) : id) + '</strong><small>' +
+            esc(ref ? dependencyReferenceLabel(ref) : id) + '</strong><small>' +
             esc(ref ? `${dependencyRoute(ref, {
               source: nodeTitle(catalog, ref.sourceId, session.doc),
               target: nodeTitle(catalog, ref.targetId, session.doc) || ref.specifier,
-            })} · ${dependencyDetail(ref, { includeSpecifier: true })}` : '') +
+            })}` : '') +
             '</small></span></label>';
         }).join('') + '</fieldset>'
       : '';
@@ -618,7 +734,7 @@ export async function mountDesignEditor(host, options) {
     if (kind === 'module') {
       content = '<label>Name<input name="name" required autofocus></label>' +
         '<label>Expected repository path<input name="path" placeholder="packages/order-service"></label>' +
-        '<label>Parent area<select name="parentId">' + nodeOptions(model().nodes) + '</select></label>' +
+        '<label>Parent area<select name="parentId">' + designEndpointOptions(model().nodes) + '</select></label>' +
         '<label>Responsibility<textarea name="responsibility" rows="3"></textarea></label>' +
         '<label>Notes<textarea name="notes" rows="2"></textarea></label>';
     } else if (kind === 'responsibility' || kind === 'edit-responsibility') {
@@ -640,8 +756,8 @@ export async function mountDesignEditor(host, options) {
       content = (editing ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') + referenceChoices +
         endpoint('Source', 'sourceId', sourceValue, redirect) +
         endpoint('Target', 'targetId', targetValue, redirect) +
-        '<label>Type<select name="type">' + TYPES.map(type => '<option' +
-        (type === (initial.type ?? 'unknown') ? ' selected' : '') + '>' + type + '</option>').join('') +
+        '<label>Type<select name="type">' + TYPES.map(type => '<option value="' + esc(type) + '"' +
+        (type === (initial.type ?? 'unknown') ? ' selected' : '') + '>' + esc(dependencyTypeLabel({ type })) + '</option>').join('') +
         '</select></label><label>Operation<input name="operation" value="' + esc(initial.operation ?? '') +
         '"></label><label>Purpose<textarea name="description" rows="3">' + esc(initial.description ?? '') +
         '</textarea></label><label>Inputs<textarea name="inputs" rows="2" placeholder="Describe the expected input">' + esc(initial.inputs ?? '') + '</textarea></label>' +
@@ -690,7 +806,7 @@ export async function mountDesignEditor(host, options) {
       const selectedNode = index.nodeById.get(selected) ?? proposed.find(node => node.id === selected);
       if (selectedNode && !candidates.some(node => node.id === selected)) candidates.unshift(selectedNode);
       const keep = [...select.options].some(option => option.value === '__keep__');
-      select.innerHTML = nodeOptions(candidates, selected, keep);
+      select.innerHTML = designEndpointOptions(candidates, selected, keep);
     };
     renderCandidates(localCandidates());
     if (!query || !options.searchCatalog) {
@@ -889,6 +1005,17 @@ export async function mountDesignEditor(host, options) {
   }
 
   const onClick = async event => {
+    const source = event.target.closest('[data-design-source]');
+    if (source) {
+      try {
+        await options.onSource?.(
+          source.dataset.designSource,
+          Number(source.dataset.line) || 1,
+          Number(source.dataset.end) || Number(source.dataset.line) || 1,
+        );
+      } catch (error) { options.onNotice?.(error.message); }
+      return;
+    }
     if (event.target.closest('button') && !event.target.closest('.design-popover'))
       commitPendingEditorFields();
     const trigger = event.target.closest('[data-design-action]');
@@ -1178,7 +1305,11 @@ export async function mountDesignEditor(host, options) {
     else if (event.target.matches('[data-design-binding]') && event.target.value) {
       const from = event.target.dataset.designBinding;
       const to = event.target.value;
-      mutate(design => { design.bindings[from] = to; });
+      mutate(design => {
+        const reference = catalogIndex(catalog).refById.get(to);
+        if (reference && design.baseline.refs[from]) approveReferenceBinding(design, from, reference);
+        else design.bindings[from] = to;
+      });
       verifyActiveDesign().catch(error => options.onNotice?.(error.message));
     }
   };

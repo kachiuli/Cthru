@@ -1,5 +1,25 @@
 # Cthru verification
 
+## Reading and verifying the exact dependency
+
+Tested the working changes based on `30792df7c96268e03347de480afb005caafd810f` with Node 24.18.1 on Windows. The Checkout walkthrough used a disposable copy and a local coding-agent submission. It required no model key.
+
+| Reproduction | What the user can now see |
+|---|---|
+| Keep the local name `readReceipt` but replace the imported export `savedReceipt` with `emptyReceipt`. | The preservation requirement changes from **Implemented** to **Requires review**. The saved design and the implementation prompt retain both the exported and local names. |
+| Select Checkout’s `receipt` function and follow its workflow. | Chrome showed **receipt calls readReceipt in storage.js**. The initial trace offered only **Retrieve the saved receipt**. **Browse all workflows** exposed the other starting points. The same connection remained readable at a 390-pixel viewport. |
+| Pick a destination named `scanner.js` in Cthru’s own map. | The editor offered separate **analysis/scanner.js** and **src/scanner.js** choices. In Checkout, source links on both structural and assessed requirements opened the cited lines and retained the selected module. |
+| Import `node:path` from two files within Checkout, alongside its two Storage imports. | Checkout showed two outside destinations across four references. Both `node:path` importers remained inspectable. Identical unresolved relative paths in different files still had separate entries. |
+| Govern two files but check only one, then inspect an execution from a prior snapshot. | The rule shows governed and checked file counts separately. The four-lens summary identifies the older execution. Each dependency row names its source, target, interface and source line. |
+
+In Chrome, a rule covering 209 dependency references paged from references 1–40 to 41–80 in both the saved rule and the draft. The draft retained its YAML, graph preview and keyboard focus. The full Checkout walkthrough saved and reopened the design, checked the receipt after an unrelated rule edit, implemented the order redirect in a disposable copy and detected its deliberate reintroduction. The receipt design previously saved with scanner v12 also returned **2 of 2** after reopening with v13.
+
+A synthetic module containing 100 files and 8,000 internal imports took about 2.16 seconds to project before the fix and 14 ms afterward (medians of three runs on the same machine). All 8,000 reference IDs were retained. This measurement covers graph projection.
+
+Scanner v13 also scanned the clean, read-only local Shello checkout at `bf1f67d462702e6178d5928a4e19798ceb494672` with a 96 MiB budget and scope `**`. The scan took 50.0 seconds, inventoried 4,157 files and parsed 2,292. There were 1,865 unsupported files, zero exclusions and zero skipped files. Of 17,647 references, 13,044 resolved internally, 4,480 were external, 28 were unresolved internally, 11 had incomplete configuration and 84 were computed. The root graph projected 14 visible nodes, 54 connections and 6,999 internal references in 51 ms. Shello was used for read-only scanning and projection only.
+
+`npm test` passed 356 tests with zero failures and one Windows symbolic-link skip. `npm run typecheck`, `npm run build`, `node scripts/check-design-browser.mjs --keep`, `node scripts/check-map-history-browser.mjs` and the example’s `node examples/checkout/subject/check.mjs` passed.
+
 ## Keeping receipt retrieval direct
 
 Tested the working changes on top of `be063bd169d3ffb96548a35363c20d622f1264f3` with Node 24.18.1 on Windows. Cthru itself supplied the structural evidence. The host coding agent supplied the receipt-behaviour assessment without a model key.

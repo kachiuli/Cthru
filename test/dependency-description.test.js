@@ -2,12 +2,35 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  dependencyBindingLabel,
   dependencyBindingNames,
   dependencyBundleLabel,
   dependencyDetail,
+  dependencyReferenceLabel,
   dependencyRoute,
   dependencyTypeLabel,
 } from '../src/dependency-description.js';
+
+test('describes import and re-export aliases using both source and visible names', () => {
+  assert.equal(dependencyBindingLabel({
+    name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt', typeOnly: false,
+  }), 'savedReceipt as readReceipt');
+  assert.equal(dependencyBindingLabel({
+    name: 'PublicReceipt', imported: 'Receipt', exported: 'PublicReceipt', typeOnly: true,
+  }), 'Receipt as PublicReceipt (type only)');
+});
+
+test('individual labels distinguish parallel imports by their local aliases', () => {
+  const base = {
+    type: 'runtime-import', kind: 'import', specifier: '../storage/storage.js', line: 4,
+  };
+  assert.equal(dependencyReferenceLabel({
+    ...base, bindings: [{ imported: 'readReceipt', local: 'readPrimary' }],
+  }), 'readReceipt as readPrimary · Runtime import · line 4 · ../storage/storage.js');
+  assert.equal(dependencyReferenceLabel({
+    ...base, bindings: [{ imported: 'readReceipt', local: 'readFallback' }],
+  }), 'readReceipt as readFallback · Runtime import · line 4 · ../storage/storage.js');
+});
 
 test('describes imports with their route, bindings, line and runtime certainty', () => {
   const runtime = {

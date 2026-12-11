@@ -92,9 +92,18 @@
 .design-change-state.redirect,.design-change-state.redirected,.design-change-state.partial { color:#92651e; background:#fbf0dc; }
 .design-change-list { display:grid; gap:6px; margin:0; padding:0; list-style:none; }
 .design-result-list { display:grid; gap:6px; margin:2px 0; padding:0; list-style:none; }
-.design-result-list button { display:grid; width:100%; gap:4px; padding:8px; border:1px solid var(--line); border-radius:7px; text-align:left; }
-.design-result-list strong { color:#4d5060; font-size:11px; font-weight:560; }
-.design-result-list small { color:var(--muted); font-size:9px; }
+.design-result-list>li { display:grid; gap:6px; padding:8px; border:1px solid var(--line); border-radius:7px; }
+.design-result-list .design-result-main { display:grid; width:100%; gap:4px; text-align:left; }
+.design-result-main>strong { color:#4d5060; font-size:11px; font-weight:560; }
+.design-result-main>small { color:var(--muted); font-size:9px; }
+.design-result-evidence { display:grid; gap:5px; padding-top:6px; border-top:1px solid var(--line); }
+.design-result-evidence>strong { color:#6a6e7e; font-size:9px; font-weight:700; letter-spacing:.035em; text-transform:uppercase; }
+.design-source-link { display:flex; width:100%; min-width:0; align-items:flex-start; justify-content:flex-start; gap:5px; padding:4px 0; color:#53439a; text-align:left; overflow-wrap:anywhere; }
+.design-source-link svg { flex:0 0 auto; margin-top:1px; }
+.design-source-link span { display:grid; min-width:0; flex:1 1 auto; gap:1px; }
+.design-source-link strong { color:#53439a; font-size:10px; font-weight:650; }
+.design-source-link small { color:var(--muted); font-size:9px; line-height:1.4; overflow-wrap:anywhere; }
+.design-evidence-label { color:var(--muted); font-size:10px; line-height:1.45; overflow-wrap:anywhere; }
 .design-change-list li { display:grid; grid-template-columns:minmax(0,1fr) 30px; gap:4px; border:1px solid var(--line); border-radius:7px; }
 .design-change-list li>button:first-child { display:grid; gap:4px; padding:8px; text-align:left; }
 .design-change-list strong { font-size:11px; }

@@ -277,7 +277,11 @@ test('keeps unresolved targets source-specific while external packages retain ev
       },
       {
         id: `edge:${file.id}:react`, sourceId: file.id, targetId: null,
-        kind: 'import', resolution: 'external', typeOnly: false, specifier: 'react',
+        kind: 'import', resolution: 'external', typeOnly: false, specifier: file.id === 'file:a' ? 'react' : 'react/jsx-runtime',
+      },
+      {
+        id: `edge:${file.id}:scoped`, sourceId: file.id, targetId: null,
+        kind: 'import', resolution: 'external', typeOnly: false, specifier: file.id === 'file:a' ? '@scope/pkg/browser' : '@scope/pkg/server',
       },
     ]),
   };
@@ -297,6 +301,10 @@ test('keeps unresolved targets source-specific while external packages retain ev
   assert.equal(external.item.record.references.length, 2);
   assert.deepEqual(new Set(external.item.record.importerFileIds), new Set(['file:a', 'file:b']));
   assert.match(external.subtitle, /2 references/);
+  assert.deepEqual(external.item.record.references.map(edge => edge.specifier).sort(), ['react', 'react/jsx-runtime']);
+  const scoped = graph.nodes.find(node => node.id === 'external:@scope/pkg');
+  assert.deepEqual(scoped.item.record.references.map(edge => edge.specifier).sort(), ['@scope/pkg/browser', '@scope/pkg/server']);
+  assert.equal(graph.nodes.filter(node => node.kind === 'external').length, 2);
 });
 
 test('maps component selections to physical nodes without showing unrelated connections', () => {

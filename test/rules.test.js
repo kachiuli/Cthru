@@ -83,9 +83,79 @@ test('component cards count confirmed and unresolved findings individually, incl
     assert.match(html, /Rule directory<\/span><code>\/analysis\/review\/rules<\/code>/);
     assert.match(html, new RegExp(confirmed + ' confirmed violation'));
     assert.match(html, new RegExp(unresolved + ' unresolved finding'));
-    assert.match(html, new RegExp(`<span>Confirmed violations</span><strong>${confirmed}</strong>`));
-    assert.match(html, new RegExp(`<span>Unresolved evidence</span><strong>${unresolved}</strong>`));
+    assert.match(html, new RegExp(`<span>Confirmed violation findings</span><strong>${confirmed}</strong>`));
+    assert.match(html, new RegExp(`<span>Unresolved findings</span><strong>${unresolved}</strong>`));
   }
+});
+
+test('rule coverage separates governed scope, checked files, findings, and readable dependency routes', () => {
+  const rule = parseRule(ruleText);
+  const evaluation = {
+    ...evaluateRule(snapshot, rule),
+    included: ['file:server', 'file:test'],
+    excluded: [],
+    scope: [
+      { fileId: 'file:server', status: 'applies', reason: 'Included.' },
+      { fileId: 'file:test', status: 'applies', reason: 'Included.' },
+    ],
+    evaluations: [{ fileId: 'file:server', path: 'src/server/app.js', status: 'no-violation-found',
+      statusLabel: 'No violation found within the evaluated scope', reason: 'Checked.' }],
+    findings: [],
+  };
+  const view = { snapshot, workspace: '/analysis/review', rules: [{ name: 'boundary.yaml', rule, evaluation }] };
+  const server = ruleCoverage(view, evaluation).find(item => item.id === 'component:server');
+  assert.equal(server.included, 2);
+  assert.equal(server.checked, 1);
+  assert.equal(server.unevaluated, 1);
+  assert.equal(server.clearFiles, 1);
+  const html = renderRules(view, rule.id);
+  assert.match(html, /Scope · 2 of 3 files governed/);
+  assert.match(html, /Check · 1 of 2 governed files checked · 1 not checked/);
+  assert.match(html, /Checked files<\/span><strong>1/);
+  assert.match(html, /Not evaluated<\/span><strong>1/);
+  assert.match(html, /1 clear file · 0 violating files · 0 unresolved files/);
+  assert.match(html, /src\/server\/app\.js → src\/analysis\/scanner\.js/);
+  assert.match(html, /Line 3/);
+  assert.match(html, /ScannerOptions \(type only\), scanRepository/);
+});
+
+test('saved and draft rule dependency tables page to later source-backed references', () => {
+  const rule = parseRule(ruleText);
+  const dependencies = Array.from({ length: 45 }, (_, index) => ({
+    edgeId: `edge:page-${index + 1}`,
+    sourceFileId: 'file:server',
+    sourcePath: 'src/server/app.js',
+    targetFileId: 'file:analysis',
+    targetPath: 'src/analysis/scanner.js',
+    specifier: '../analysis/scanner.js',
+    kind: 'import',
+    line: index + 1,
+    resolution: 'internal',
+    moduleLoad: 'runtime',
+    bindings: [{ name: `operation${index + 1}`, typeOnly: false }],
+  }));
+  const evaluation = { ...evaluateRule(snapshot, rule), dependencyContext: dependencies };
+  const view = { snapshot, workspace: '/analysis/review', rules: [{ name: 'boundary.yaml', rule, evaluation }] };
+
+  const first = renderRules(view, rule.id);
+  assert.match(first, /Showing 1–40 of 45 dependency references/);
+  assert.match(first, /operation40/);
+  assert.doesNotMatch(first, /operation41/);
+  assert.match(first, /data-action="rule-dependency-page" data-id="1"/);
+
+  const savedLater = renderRules(view, rule.id, undefined, { dependencyPages: { [rule.id]: 1 } });
+  assert.match(savedLater, /Showing 41–45 of 45 dependency references/);
+  assert.match(savedLater, /operation45/);
+  assert.doesNotMatch(savedLater, /operation40/);
+  assert.match(savedLater, /Keep the scanner behind a boundary/);
+
+  const draftLater = renderRulePreview({
+    ...evaluation, comparedWithSaved: false, components: [], added: [], removed: [],
+  }, view, { dependencyPage: 1 });
+  assert.match(draftLater, /Showing 41–45 of 45 dependency references/);
+  assert.match(draftLater, /operation45/);
+  assert.match(draftLater, /data-rule-preview-dependency-page="0"/);
+  assert.match(draftLater, /Graph preview/);
 });
 
 test('project maintenance separates reviewed debt, new findings, uncertainty, and profile delivery', () => {

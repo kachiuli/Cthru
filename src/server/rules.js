@@ -830,10 +830,12 @@ function executableImportState(edge) {
 }
 
 function summarizeDependency(edge, index) {
+  const source = index.filesById.get(edge.sourceId);
   const target = index.filesById.get(edge.targetId);
   return {
     edgeId: edge.id,
     sourceFileId: edge.sourceId,
+    sourcePath: source?.path ?? null,
     targetFileId: target?.id ?? null,
     targetPath: target?.path ?? null,
     specifier: edge.specifier ?? null,
@@ -843,6 +845,7 @@ function summarizeDependency(edge, index) {
     moduleLoadReason: edge.moduleLoadReason ?? null,
     resolution: edge.resolution ?? (target ? 'internal' : 'unresolved'),
     line: edge.line ?? null,
+    bindings: edge.bindings ?? [],
   };
 }
 

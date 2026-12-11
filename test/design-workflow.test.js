@@ -6,9 +6,77 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { runDesignCli } from '../src/design-cli.js';
+import { scanRepository } from '../src/analysis/scanner.js';
+import { buildDesignCatalog } from '../src/server/design-context.js';
+import { captureBaseline, newDesign } from '../src/design/document.js';
 
 const run = promisify(execFile);
 const example = new URL('../examples/checkout/', import.meta.url);
+
+test('a changed imported function cannot pass preservation by keeping the same local alias', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'cthru-binding-identity-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = path.join(base, 'subject');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'alias-fixture', type: 'module' }));
+  await writeFile(path.join(repo, 'storage.js'),
+    'export const savedReceipt = id => id; export const emptyReceipt = () => null; export const readReceipt = savedReceipt;\n');
+  const writeCheckout = (imported, alias = true) => writeFile(path.join(repo, 'checkout.js'),
+    `import { ${imported}${alias ? ' as readReceipt' : ''} } from './storage.js';\nexport const receipt = id => readReceipt(id);\n`);
+  await writeCheckout('savedReceipt');
+
+  const snapshot = await scanRepository(repo);
+  const catalog = await buildDesignCatalog({ repositoryId: 'repository:fixture', snapshot, rules: [] });
+  const reference = catalog.refs.find(item => item.sourcePath === 'checkout.js');
+  const design = captureBaseline(newDesign(catalog, 'Keep saved receipts'), catalog, [reference.id]);
+  design.changes.push({
+    id: 'change:keep-saved-receipt', kind: 'preserve', refIds: [reference.id],
+    description: 'Keep importing savedReceipt from storage.',
+  });
+  const spec = path.join(base, 'receipt.cthru.json');
+  await writeFile(spec, JSON.stringify(design));
+  assert.equal((await runDesignCli(['verify', spec, '--repo', repo])).results[0].status, 'implemented');
+
+  const legacy = structuredClone(design);
+  legacy.baseline.refs[reference.id].bindings = ['readReceipt'];
+  const legacySpec = path.join(base, 'legacy-receipt.cthru.json');
+  await writeFile(legacySpec, JSON.stringify(legacy));
+  // The older string-only format cannot prove which exported name fed this
+  // alias, even before the source changes.
+  assert.equal((await runDesignCli(['verify', legacySpec, '--repo', repo])).results[0].status, 'requires-review');
+
+  await writeCheckout('readReceipt', false);
+  assert.equal(
+    (await runDesignCli(['verify', legacySpec, '--repo', repo])).results[0].status,
+    'requires-review',
+  );
+
+  const unaliasedSnapshot = await scanRepository(repo);
+  const unaliasedCatalog = await buildDesignCatalog({
+    repositoryId: 'repository:fixture', snapshot: unaliasedSnapshot, rules: [],
+  });
+  const unaliasedReference = unaliasedCatalog.refs.find(item => item.sourcePath === 'checkout.js');
+  const unaliasedLegacy = captureBaseline(
+    newDesign(unaliasedCatalog, 'Keep direct receipt reads'),
+    unaliasedCatalog,
+    [unaliasedReference.id],
+  );
+  unaliasedLegacy.baseline.refs[unaliasedReference.id].bindings = ['readReceipt'];
+  unaliasedLegacy.changes.push({
+    id: 'change:keep-direct-receipt', kind: 'preserve', refIds: [unaliasedReference.id],
+  });
+  const unaliasedSpec = path.join(base, 'unaliased-legacy.cthru.json');
+  await writeFile(unaliasedSpec, JSON.stringify(unaliasedLegacy));
+  assert.equal(
+    (await runDesignCli(['verify', unaliasedSpec, '--repo', repo])).results[0].status,
+    'implemented',
+  );
+
+  await writeCheckout('emptyReceipt');
+  const changed = await runDesignCli(['verify', spec, '--repo', repo]);
+  assert.equal(changed.results[0].status, 'requires-review');
+  assert.match(changed.results[0].reason, /could not be identified reliably/i);
+});
 
 test('a portable Checkout design finds a selective redirect, preserves receipts and detects its return', async t => {
   const base = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-flow-'));

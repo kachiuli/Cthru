@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { resolutionSummary } from '../resolution-status.js';
+import { dependencySentence } from '../dependency-description.js';
 import {
   createFilesForNode,
   evidenceLinkRelevant,
@@ -32,6 +33,7 @@ const COLLECTIONS = new Set([
   'rules',
   'findings',
   'investigations',
+  'warnings',
   'errors',
 ]);
 const INVESTIGATION_CATEGORIES = new Set([
@@ -145,28 +147,36 @@ function previewBindings(values = []) {
   return { bindings, bindingCount: values.length, bindingsTruncated: truncated };
 }
 
-const edgeItem = (edge) => ({
-  kind: 'edge',
-  id: edge.id,
-  name: edge.specifier,
-  sourceId: edge.sourceId,
-  targetId: edge.targetId,
-  relationshipType: edge.kind,
-  resolution: edge.resolution,
-  typeOnly: Boolean(edge.typeOnly),
-  moduleLoad: edge.moduleLoad ?? null,
-  moduleLoadReason: edge.moduleLoadReason ?? null,
-  line: edge.line,
-  resolutionKind: edge.resolutionKind,
-  reason: edge.reason,
-  association: edge.association,
-  conditionContext: edge.conditionContext,
-  configContext: edge.configContext,
-  workspaceDeclaration: edge.workspaceDeclaration,
-  dependencyDeclaration: edge.dependencyDeclaration,
-  dependencyDeclarations: edge.dependencyDeclarations ?? (edge.dependencyDeclaration ? [edge.dependencyDeclaration] : []),
-  ...previewBindings(edge.bindings),
-});
+function edgeItem(edge) {
+  const preview = previewBindings(edge.bindings);
+  return {
+    kind: 'edge',
+    id: edge.id,
+    name: edge.specifier,
+    sourceId: edge.sourceId,
+    targetId: edge.targetId,
+    sourcePath: edge.from ?? null,
+    targetPath: edge.to ?? null,
+    description: clipped(dependencySentence({ ...edge, bindings: preview.bindings }, {
+      source: edge.from, target: edge.to ?? edge.specifier,
+    })),
+    relationshipType: edge.kind,
+    resolution: edge.resolution,
+    typeOnly: Boolean(edge.typeOnly),
+    moduleLoad: edge.moduleLoad ?? null,
+    moduleLoadReason: edge.moduleLoadReason ?? null,
+    line: edge.line,
+    resolutionKind: edge.resolutionKind,
+    reason: edge.reason,
+    association: edge.association,
+    conditionContext: edge.conditionContext,
+    configContext: edge.configContext,
+    workspaceDeclaration: edge.workspaceDeclaration,
+    dependencyDeclaration: edge.dependencyDeclaration,
+    dependencyDeclarations: edge.dependencyDeclarations ?? (edge.dependencyDeclaration ? [edge.dependencyDeclaration] : []),
+    ...preview,
+  };
+}
 
 const groupItem = (group) => ({
   kind: 'group',
@@ -536,6 +546,18 @@ function recordsFor(state, request, scope) {
       filesForNode: createFilesForNode(snapshot, state.agentAnalysis),
     });
   }
+  if (request.collection === 'warnings') {
+    const filesByPath = new Map(snapshot.files.map(file => [file.path, file.id]));
+    return (snapshot.warnings ?? []).map((warning, index) => ({
+      kind: 'scanner-warning',
+      id: `warning:${index}`,
+      code: warning.code,
+      message: clipped(warning.message, 4_000),
+      path: warning.path ?? null,
+      fileId: filesByPath.get(warning.path) ?? null,
+      line: warning.line ?? null,
+    })).filter(warning => !scope || scope.resolved.kind === 'repository' || fileIds.has(warning.fileId));
+  }
   return (state.validationErrors ?? []).map((error, index) => ({
     kind: 'validation-error',
     id: `${index}:${error.at}`,
@@ -582,7 +604,7 @@ export function workspaceMetadata(state) {
 
 export function queryWorkspace(state, request) {
   if (!COLLECTIONS.has(request?.collection))
-    throw new AgentAnalysisError('Choose a supported query collection.');
+    throw new AgentAnalysisError('Choose a supported query collection: ' + [...COLLECTIONS].join(', ') + '.');
   if (request.category !== undefined) {
     if (request.collection !== 'investigations')
       throw new AgentAnalysisError('category is only supported for investigation queries.');

@@ -41,8 +41,28 @@ test('Poteto summary uses governed members, exact behavior evidence, and indepen
   assert.match(rows('symbol:a')[0].cells.Verification.label,/1 skipped/);
   run.snapshotRevision='older';
   assert.doesNotMatch(rows('symbol:a')[0].cells.Verification.label,/skipped|passed/);
+  run.scope.ruleIds=['read-rule'];
+  const olderRun = rows('symbol:a')[0].cells.Verification;
+  assert.equal(olderRun.label, '1 older rule-linked run');
+  assert.equal(olderRun.tone, 'warning');
+  assert.match(olderRun.detail, /No current named case result/);
+  assert.doesNotMatch(olderRun.detail, /older rule-linked run/);
   view.rules[0].rule.categories=['Static analysis'];
   assert.equal(potetoRows(view,idx.getAny('group:read'),idx,subjects)[0].cells.Verification.label,'Not requested');
+});
+
+test('Poteto summary labels older rule-linked runs alongside a current named result', () => {
+  const {view, idx, assertion, run} = fixture();
+  run.testCases = [{id:'case:read', fileId:assertion.assertionRef.fileId,
+    title:assertion.testCase, status:'passed'}];
+  view.verificationRuns.push({
+    id:'verification:older', snapshotRevision:'older', status:'passed', command:'node --test',
+    scope:{kind:'repository', fileIds:[], ruleIds:['read-rule']},
+  });
+  const cell = potetoRows(view, idx.getAny('symbol:a'), idx, idx.filesForNode('symbol:a'))[0].cells.Verification;
+  assert.match(cell.label, /1 passed \(named cases\)/);
+  assert.match(cell.detail, /1 older rule-linked run/);
+  assert.equal(cell.tone, 'warning');
 });
 
 test('click-through lenses filter findings and citations by the exact rule and selected subject', () => {

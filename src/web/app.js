@@ -67,6 +67,7 @@ const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
 let lensPages = {};
+let ruleDependencyPages = {};
 let lensRuleId = '';
 let page = mapPage,
   offset = 0,
@@ -336,6 +337,7 @@ async function accept(next, reset = false, fragment = '') {
     offset = 0;
     filter = '';
     lensPages = {};
+    ruleDependencyPages = {};
     lensRuleId = '';
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
     allAreas = false;
@@ -954,7 +956,7 @@ async function act(el) {
   if (a === 'trace-workflow') {
     const revision = view.snapshot.revision;
     return openWorkflowTrace({
-      records: view.agentAnalysis?.relationships ?? [], idx, initialId: id, initialMembers: item?.record?.members, showDialog,
+      records: view.agentAnalysis?.relationships ?? [], idx, selection: item ?? selected, showDialog,
       readSource: (fileId, startLine, endLine) => request('source', { fileId, startLine, endLine, revision, page: true }),
     });
   }
@@ -1186,6 +1188,14 @@ async function act(el) {
       render();
       document.querySelector(`[data-lens-list="${kind}"]`)?.scrollIntoView({ block: 'start' });
       break;
+    case 'rule-dependency-page': {
+      ruleDependencyPages[kind] = Number(id);
+      render();
+      const context = document.querySelector('[data-rule-dependency-context]');
+      context?.focus({ preventScroll: true });
+      context?.scrollIntoView({ block: 'start' });
+      break;
+    }
     case 'source':
       await displaySource(id, Number(el.dataset.line) || 1, Number(el.dataset.end) || 80);
       break;
@@ -1533,7 +1543,7 @@ function render() {
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${workspaceNotices(s)}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
+    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === designPage && s) {
     showDesignEditor(document.querySelector('#design-host'), {
@@ -1542,6 +1552,7 @@ function render() {
       request: (key, data = {}) => request(key, { stateRevision: view.stateRevision, ...data }),
       rescan: async () => accept(await request('refresh', {})),
       onExplore: id => locate(idx.getAny(id?.id ?? id) || focus, false),
+      onSource: (fileId, startLine, endLine) => displaySource(fileId, startLine, endLine),
       onNotice: notice,
     });
     designEntryFocusId = '';
@@ -1678,9 +1689,7 @@ function connections() {
     shown.length
       ? `<div class="edge-rows">${shown
           .map((edge) => {
-            const source = currentGraph.items.get(edge.source);
-            const target = currentGraph.items.get(edge.target);
-            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span class="edge-sentence">${esc(source?.title ?? edge.source)} <span class="edge-verb">${esc(edge.verb)}</span> ${esc(target?.title ?? edge.target)}</span><small>${esc(edgeDisplayLabel(edge))}</small></button>`;
+            return `<button class="edge-row ${selected.id === edge.id || edge.members?.includes(selected.id) ? 'chosen' : ''}" ${action('select-graph', edge.id, 'connection')}><span class="edge-sentence">${esc(edge.sourceLabel ?? edge.source)} <span class="edge-verb">${esc(edge.verb)}</span> ${esc(edge.targetLabel ?? edge.target)}</span><small>${esc(edgeDisplayLabel(edge))}</small></button>`;
           })
           .join('')}</div>`
       : '<p class="empty">No directed relationships at this level.</p>'

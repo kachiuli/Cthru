@@ -60,16 +60,24 @@ function verificationCell(links, runs, candidates, revision, ruleId, allLinks) {
     if (result.stale) older++;
     else statuses.set(result.status, (statuses.get(result.status) ?? 0) + 1);
   }
-  const detail = [
+  const scoped = runs.filter(r => r.scope.ruleIds?.includes(ruleId));
+  const currentScoped = scoped.filter(run => !verificationRecordIsStale(run, revision));
+  const olderScoped = scoped.length - currentScoped.length;
+  const evidenceDetail = [
     links.length && counted(links.length, 'assertion link'),
     candidates.length && counted(candidates.length, 'test-file candidate'),
     older && counted(older, 'older or stale case result'),
   ].filter(Boolean).join(' · ');
+  const detail = [evidenceDetail, olderScoped && counted(olderScoped, 'older rule-linked run')]
+    .filter(Boolean).join(' · ');
   if (statuses.size) return cell(
     [...statuses].map(([status, n]) => `${n} ${status}`).join(' · ') + ' (named cases)',
-    detail, statuses.has('failed') || statuses.has('errored') ? 'danger' : '');
-  const scoped = runs.filter(r => r.scope.ruleIds?.includes(ruleId));
-  if (scoped.length) return cell(counted(scoped.length, 'rule-linked run'), [detail, 'No current named case result'].filter(Boolean).join(' · '));
+    detail, statuses.has('failed') || statuses.has('errored') ? 'danger' : older || olderScoped ? 'warning' : '');
+  const scopedDetail = [currentScoped.length ? detail : evidenceDetail,
+    'No current named case result'].filter(Boolean).join(' · ');
+  if (currentScoped.length) return cell(counted(currentScoped.length, 'current rule-linked run'), scopedDetail,
+    olderScoped ? 'warning' : '');
+  if (olderScoped) return cell(counted(olderScoped, 'older rule-linked run'), scopedDetail, 'warning');
   if (links.length) return cell(links.every(link => link.stale) ? 'Assertions need refresh' : 'Assertion linked', [detail, 'No current named case result'].filter(Boolean).join(' · '), 'warning');
   if (candidates.length) return cell('Test files discovered', detail);
   if (runs.some(r => r.scope.kind === 'repository')) return cell('Repository run only', 'Individual behavior coverage unknown');

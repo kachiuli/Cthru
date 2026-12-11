@@ -1,5 +1,6 @@
 import { action, badge, button, cats, esc, icon, moduleLoadLabel, words } from "./items.js";
 import { maintenancePresentation } from "./poteto-maintenance.ts";
+import { dependencyBindingLabel, dependencyTypeLabel } from "../dependency-description.js";
 
 const DEFAULT_RULE = `id: new-rule
 title: Describe this requirement
@@ -145,6 +146,7 @@ export function ruleCoverage(view, evaluation) {
   }
   const evaluated = new Set((evaluation.evaluations ?? [])
     .filter(result => result.status !== "not-evaluated").map(result => result.fileId));
+  const evaluationByFile = new Map((evaluation.evaluations ?? []).map(result => [result.fileId, result]));
   const containers = [
     ...(view.snapshot?.components ?? []).map((component) => ({
       id: component.id,
@@ -183,6 +185,11 @@ export function ruleCoverage(view, evaluation) {
         excluded: exceptions.length,
         total: container.fileIds.length,
         evaluated: governed.some(id => evaluated.has(id)),
+        checked: governed.filter(id => evaluated.has(id)).length,
+        unevaluated: governed.filter(id => !evaluated.has(id)).length,
+        clearFiles: governed.filter(id => evaluationByFile.get(id)?.status === "no-violation-found").length,
+        violatingFiles: governed.filter(id => evaluationByFile.get(id)?.status === "violation-found").length,
+        unresolvedFiles: governed.filter(id => evaluationByFile.get(id)?.status === "unresolved").length,
         violations: governed.reduce((sum, id) => sum + (findingsByFile.get(id)?.violations ?? 0), 0),
         unresolved: governed.reduce((sum, id) => sum + (findingsByFile.get(id)?.unresolved ?? 0), 0),
       },
@@ -195,13 +202,18 @@ function renderCoverage(view, evaluation) {
   if (!coverage.length)
     return '<p class="quiet">No component or semantic group is covered by this scope.</p>';
   return `<div class="coverage-grid">${coverage.map(item => {
-    const findings = item.evaluated
-      ? `<span class="${item.violations ? "coverage-violation" : ""}">${item.violations} confirmed violation${item.violations === 1 ? "" : "s"}</span>
-         <span class="${item.unresolved ? "coverage-unresolved" : ""}">${item.unresolved} unresolved finding${item.unresolved === 1 ? "" : "s"}</span>`
-      : "";
+    const scopeLabel = item.state === "full" ? "All files governed" : item.state === "partial" ? "Some files governed" : "Excluded";
+    const scopeTone = item.state === "excluded" ? "slate" : "blue";
+    const checkLabel = item.checked === item.included && item.included ? "All governed files checked" :
+      item.checked ? "Check incomplete" : "Not checked";
+    const checkTone = item.checked === item.included && item.included ? "green" : item.checked ? "amber" : "slate";
     return `<button type="button" class="coverage-card ${item.state}" ${action("locate", item.id, item.kind)}>
-      <strong>${esc(item.label)}</strong><span>${badge(item.kind === "group" ? "Semantic group" : "Component", item.kind === "group" ? "violet" : "blue")}${badge(words(item.state), item.state === "full" ? "green" : item.state === "partial" ? "amber" : "slate")}${item.stale ? badge("Group needs refresh", "amber") : ""}</span>
-      <span>${item.included} of ${item.total} files included${item.excluded ? ` · ${item.excluded} excluded` : ""}</span>${findings}</button>`;
+      <strong>${esc(item.label)}</strong><span>${badge(item.kind === "group" ? "Semantic group" : "Component", item.kind === "group" ? "violet" : "blue")}${badge(scopeLabel, scopeTone)}${badge(checkLabel, checkTone)}${item.stale ? badge("Group needs refresh", "amber") : ""}</span>
+      <span>Scope · ${item.included} of ${item.total} files governed${item.excluded ? ` · ${item.excluded} excluded` : ""}</span>
+      <span>Check · ${item.checked} of ${item.included} governed files checked${item.unevaluated ? ` · ${item.unevaluated} not checked` : ""}</span>
+      <span>${item.clearFiles} clear ${item.clearFiles === 1 ? "file" : "files"} · ${item.violatingFiles} violating ${item.violatingFiles === 1 ? "file" : "files"} · ${item.unresolvedFiles} unresolved ${item.unresolvedFiles === 1 ? "file" : "files"}</span>
+      <span class="${item.violations ? "coverage-violation" : ""}">${item.violations} confirmed violation finding${item.violations === 1 ? "" : "s"}</span>
+      <span class="${item.unresolved ? "coverage-unresolved" : ""}">${item.unresolved} unresolved finding${item.unresolved === 1 ? "" : "s"}</span></button>`;
   }).join("")}</div>`;
 }
 
@@ -253,10 +265,56 @@ function renderEvaluations(view, evaluations = []) {
   return `<div class="table-scroll"><table><thead><tr><th>Result</th><th>File</th><th>Meaning</th></tr></thead><tbody>${evaluations.map((item) => `<tr><td>${badge(item.statusLabel ?? statusText(item.status), statusTone(item.status))}</td><td>${locate(item.path ?? item.fileId, item.fileId, "file")}</td><td>${esc(item.reason)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
-function renderDependencyContext(view, dependencies = []) {
+const DEPENDENCY_PAGE_SIZE = 40;
+
+function renderDependencyContext(view, dependencies = [], options = {}) {
   if (!dependencies.length)
     return '<p class="quiet">No dependency context for the included files.</p>';
-  return `<div class="table-scroll"><table><thead><tr><th>Connection</th><th>Target</th><th>Resolution</th></tr></thead><tbody>${dependencies.map((dependency) => `<tr><td>${locate(`${dependency.kind ?? "dependency"} · ${dependency.specifier ?? ""}`, dependency.edgeId, "edge")}</td><td>${dependency.targetFileId ? locate(dependency.targetPath ?? dependency.targetFileId, dependency.targetFileId, "file") : esc(dependency.targetPath ?? dependency.specifier ?? "Unknown")}</td><td>${badge(`${moduleLoadLabel(dependency)} · ${words(dependency.resolution)}`, dependency.resolution === "unresolved" || dependency.moduleLoad === "uncertain" ? "amber" : "slate")}</td></tr>`).join("")}</tbody></table></div>`;
+  const sorted = [...dependencies].sort((left, right) =>
+    String(left.sourcePath ?? left.sourceFileId).localeCompare(String(right.sourcePath ?? right.sourceFileId)) ||
+    Number(left.line ?? 0) - Number(right.line ?? 0) ||
+    String(left.targetPath ?? left.specifier).localeCompare(String(right.targetPath ?? right.specifier)));
+  const lastPage = Math.max(0, Math.ceil(sorted.length / DEPENDENCY_PAGE_SIZE) - 1);
+  const page = Math.min(Math.max(0, Number(options.page) || 0), lastPage);
+  const start = page * DEPENDENCY_PAGE_SIZE;
+  const visible = sorted.slice(start, start + DEPENDENCY_PAGE_SIZE);
+  const sourceTotals = new Map();
+  for (const dependency of sorted) {
+    const key = dependency.sourceFileId ?? dependency.sourcePath ?? "Unknown source";
+    sourceTotals.set(key, (sourceTotals.get(key) ?? 0) + 1);
+  }
+  const groups = new Map();
+  for (const dependency of visible) {
+    const key = dependency.sourceFileId ?? dependency.sourcePath ?? "Unknown source";
+    const entries = groups.get(key) ?? [];
+    entries.push(dependency);
+    groups.set(key, entries);
+  }
+  const rendered = [...groups].sort(([, left], [, right]) =>
+    String(left[0]?.sourcePath ?? left[0]?.sourceFileId).localeCompare(String(right[0]?.sourcePath ?? right[0]?.sourceFileId)))
+    .map(([sourceKey, entries], groupIndex) => {
+      const source = entries[0].sourcePath ?? fileMap(view).get(entries[0].sourceFileId)?.path ?? entries[0].sourceFileId ?? "Unknown source";
+      const rows = entries.map(dependency => {
+        const bindings = (dependency.bindings ?? []).map(dependencyBindingLabel);
+        const target = dependency.targetPath ?? dependency.specifier ?? "Unknown target";
+        const operation = bindings.length ? bindings.join(", ") : dependency.specifier ?? dependencyTypeLabel(dependency);
+        const route = `${source} → ${target}`;
+        return `<tr><td>${locate(route, dependency.edgeId, "edge", dependency.line ? `Line ${dependency.line}` : "")}</td><td>${esc(dependencyTypeLabel(dependency))}${operation ? `<br><small>${esc(operation)}</small>` : ""}</td><td>${dependency.targetFileId ? locate(target, dependency.targetFileId, "file") : esc(target)}</td><td>${badge(`${moduleLoadLabel(dependency)} · ${words(dependency.resolution)}`, dependency.resolution === "unresolved" || dependency.moduleLoad === "uncertain" ? "amber" : "slate")}</td></tr>`;
+      }).join("");
+      const total = sourceTotals.get(sourceKey) ?? entries.length;
+      const count = total === entries.length
+        ? `${total} ${total === 1 ? "reference" : "references"}`
+        : `${entries.length} shown here · ${total} total references`;
+      return `<details class="dependency-context-group" ${groupIndex === 0 ? "open" : ""}><summary>${esc(source)} · ${count}</summary><div class="table-scroll"><table><thead><tr><th>Source → target</th><th>Imported interface</th><th>Target</th><th>Resolution</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+    }).join("");
+  const end = start + visible.length;
+  const buttonFor = (label, targetPage, disabled) => options.preview
+    ? `<button type="button" class="button" data-rule-preview-dependency-page="${targetPage}" ${disabled ? "disabled" : ""}>${label}</button>`
+    : `<button type="button" class="button" ${action("rule-dependency-page", String(targetPage), options.pageKey ?? "")} ${disabled ? "disabled" : ""}>${label}</button>`;
+  const controls = lastPage
+    ? `<div class="rule-dependency-pagination">${buttonFor("Previous references", page - 1, page === 0)}<span>Page ${page + 1} of ${lastPage + 1}</span>${buttonFor("Next references", page + 1, page === lastPage)}</div>`
+    : "";
+  return `<div class="rule-dependency-context" data-rule-dependency-context="${esc(options.pageKey ?? "")}" tabindex="-1"><p class="quiet">Showing ${start + 1}–${end} of ${sorted.length} dependency references.</p>${rendered}${controls}</div>`;
 }
 
 function renderConflict(conflict) {
@@ -310,7 +368,15 @@ function renderAgentAssessments(view, ruleId) {
     .join("");
 }
 
-function renderRuleDetail(view, entry) {
+function governedCheckCounts(evaluation, applied) {
+  const governed = new Set(applied.map(item => item.fileId));
+  const checked = new Set((evaluation.evaluations ?? [])
+    .filter(item => governed.has(item.fileId) && item.status !== "not-evaluated")
+    .map(item => item.fileId)).size;
+  return { checked, unevaluated: Math.max(0, governed.size - checked) };
+}
+
+function renderRuleDetail(view, entry, options = {}) {
   if (!entry)
     return '<section class="panel"><p class="quiet">Create a rule to preview its scope against this snapshot.</p></section>';
   const { rule, evaluation } = entry;
@@ -322,17 +388,18 @@ function renderRuleDetail(view, entry) {
   const path = projectRule ? entry.projectPath : workspaceRulePath(view.workspace, entry.name);
   const confirmed = (evaluation.findings ?? []).filter((finding) => finding.status === "violation-found").length;
   const unresolved = (evaluation.findings ?? []).filter((finding) => finding.status === "unresolved").length;
+  const checks = governedCheckCounts(evaluation, applied);
   return `<section class="panel rule-detail">
     <header class="panel-head"><div><span class="eyebrow">${esc(rule.id)}</span><h2>${esc(rule.title)}</h2></div><div class="panel-actions">${button("Show scope on map", "scope-map", "map", "button", rule.id, "rule")}${button("Edit rule", "edit-rule", "pencil", "button primary", rule.id, "rule")}</div></header>
     <div class="rule-copy"><p>${esc(rule.requirement)}</p><div class="category-list">${categoryBadges(rule.categories)}${entry.stale ? badge("Last valid version", "amber") : ""}</div></div>
     <section class="delivery-links"><strong>${projectRule ? 'Project requirement' : 'Local workspace rule'}</strong>${button("Who receives this rule?", "rule-delivery", "users", "button", rule.id, "rule")}</section>
-    <div class="rule-overview" aria-label="Rule evaluation summary"><div><span>Governed files</span><strong>${applied.length}</strong></div><div><span>Excluded</span><strong>${excluded.length}</strong></div><div class="${confirmed ? "danger" : ""}"><span>Confirmed violations</span><strong>${confirmed}</strong></div><div class="${unresolved ? "warning" : ""}"><span>Unresolved evidence</span><strong>${unresolved}</strong></div></div>
+    <div class="rule-overview" aria-label="Rule evaluation summary"><div><span>Governed files</span><strong>${applied.length}</strong></div><div><span>Checked files</span><strong>${checks.checked}</strong></div><div class="${checks.unevaluated ? "warning" : ""}"><span>Not evaluated</span><strong>${checks.unevaluated}</strong></div><div><span>Excluded</span><strong>${excluded.length}</strong></div><div class="${confirmed ? "danger" : ""}"><span>Confirmed violation findings</span><strong>${confirmed}</strong></div><div class="${unresolved ? "warning" : ""}"><span>Unresolved findings</span><strong>${unresolved}</strong></div></div>
     <dl class="kv"><div><dt>Rationale</dt><dd>${esc(rule.rationale)}</dd></div><div><dt>Rule file</dt><dd><code>${esc(path)}</code></dd></div><div><dt>Scope includes</dt><dd>${list(rule.include)}</dd></div><div><dt>Scope excludes</dt><dd>${list(rule.exclude)}</dd></div><div><dt>Structural check</dt><dd>${rule.check ? `${badge(words(rule.check.kind), "blue")}${list(rule.check.targets)}` : '<span class="quiet">No supported check. Scope still applies and evaluation is labelled Not evaluated.</span>'}</dd></div></dl>
     <section><h3>Scope result ${badge(evaluation.statusLabel ?? statusText(evaluation.status), statusTone(evaluation.status))}</h3><p class="quiet">Scope determines the files governed by the rule. Dependency targets remain context and do not enter scope automatically.</p>${renderScopeEntries(view, [...applied, ...excluded])}</section>
     <section><h3>Coverage by component</h3><p class="quiet">Partial coverage means only some members of the component are governed.</p>${renderCoverage(view, evaluation)}</section>
     <section><h3>Evaluation by file</h3>${renderEvaluations(view, evaluation.evaluations)}</section>
     <section><h3>Findings</h3>${renderFindings(view, evaluation.findings)}</section>
-    <section><h3>Dependency context</h3><p class="quiet">These connections help explain the governed files. They are separate from scope and compliance findings.</p>${renderDependencyContext(view, evaluation.dependencyContext)}</section>
+    <section><h3>Dependency context</h3><p class="quiet">These connections help explain the governed files. They are separate from scope and compliance findings.</p>${renderDependencyContext(view, evaluation.dependencyContext, { page: options.dependencyPages?.[rule.id], pageKey: rule.id })}</section>
     <section><h3>Coding-agent assessments</h3><p class="quiet">Assessments are source-backed interpretations. They are separate from deterministic checks and test execution.</p>${renderAgentAssessments(view, rule.id)}</section>
     <section><h3>Overlaps and conflicts</h3>${renderRelationships(view, rule.id)}</section>
   </section>`;
@@ -408,7 +475,7 @@ export function renderProjectMaintenance(view, maintenance = { status: "idle" })
     <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
 }
 
-export function renderRules(view, selectedRuleId, maintenance = { status: "idle" }) {
+export function renderRules(view, selectedRuleId, maintenance = { status: "idle" }, options = {}) {
   const entries = view.rules ?? [];
   const selected =
     entries.find((entry) => entry.rule.id === selectedRuleId) ?? entries[0];
@@ -430,23 +497,24 @@ export function renderRules(view, selectedRuleId, maintenance = { status: "idle"
       }</div>
       ${view.workspace ? `<footer><span class="quiet">${view.potetoProject?.profile ? 'Project rule directory' : 'Rule directory'}</span><code>${esc(view.potetoProject?.profile ? '.poteto/rules/' : workspaceRulePath(view.workspace, ""))}</code></footer>` : ""}
     </section>
-    ${renderRuleDetail(view, selected)}
+    ${renderRuleDetail(view, selected, options)}
   </div>`;
 }
 
 const fileCount = (count) => count + (count === 1 ? " file" : " files");
 
-export function renderRulePreview(preview, view) {
+export function renderRulePreview(preview, view, options = {}) {
   if (!preview)
     return '<p class="quiet">Preview resolves this draft against the current snapshot without saving it.</p>';
   const applied =
     preview.scope?.filter((item) => item.status === "applies") ?? [];
   const excluded =
     preview.scope?.filter((item) => item.status === "excluded") ?? [];
+  const checks = governedCheckCounts(preview, applied);
   return `<div class="preview-content">
     <h3>Draft scope ${badge(preview.statusLabel ?? statusText(preview.status), statusTone(preview.status))}</h3>
     <p class="quiet">Applies means the file is a subject of this requirement. Excluded means an explicit exclusion won. Missing information is never shown as a pass.</p>
-    <dl class="kv"><div><dt>Applies</dt><dd>${fileCount(applied.length)}</dd></div><div><dt>Excluded</dt><dd>${fileCount(excluded.length)}</dd></div>${preview.comparedWithSaved ? `<div><dt>Newly included</dt><dd>${fileCount(preview.added.length)}</dd></div><div><dt>Removed from saved scope</dt><dd>${fileCount(preview.removed.length)}</dd></div>` : ""}</dl>
+    <dl class="kv"><div><dt>Governed</dt><dd>${fileCount(applied.length)}</dd></div><div><dt>Checked</dt><dd>${fileCount(checks.checked)}</dd></div><div><dt>Not evaluated</dt><dd>${fileCount(checks.unevaluated)}</dd></div><div><dt>Excluded</dt><dd>${fileCount(excluded.length)}</dd></div>${preview.comparedWithSaved ? `<div><dt>Newly included</dt><dd>${fileCount(preview.added.length)}</dd></div><div><dt>Removed from saved scope</dt><dd>${fileCount(preview.removed.length)}</dd></div>` : ""}</dl>
     <h4>Graph preview</h4><p class="quiet">Subjects, exceptions, changes, findings, unresolved results, and context targets use distinct graph states.</p><div class="rule-preview-graph" data-preview-revision="${esc(preview.evaluatedRevision ?? "")}"></div>
     <h4>Coverage by component</h4>${renderCoverage(view, preview)}
     <h4>Resolved subjects</h4>${renderScopeEntries(view, [...applied, ...excluded])}
@@ -455,7 +523,7 @@ export function renderRulePreview(preview, view) {
     <h4>Evaluation meaning</h4>${renderEvaluations(view, preview.evaluations)}
     <h4>Finding changes from saved rule</h4>${renderFindingChanges(view, preview.findingChanges)}
     <h4>Findings</h4>${renderFindings(view, preview.findings)}
-    <h4>Dependency context</h4><p class="quiet">Shown for investigation only. These targets are not additional rule subjects.</p>${renderDependencyContext(view, preview.dependencyContext)}
+    <h4>Dependency context</h4><p class="quiet">Shown for investigation only. These targets are not additional rule subjects.</p>${renderDependencyContext(view, preview.dependencyContext, { page: options.dependencyPage, pageKey: "draft", preview: true })}
   </div>`;
 }
 
@@ -507,6 +575,33 @@ export async function openRuleEditor({
   const saveButton = form.querySelector('button[type="submit"]');
   const requestData = (value) => ({ raw: value, name: entry?.name });
   let previewGeneration = 0;
+  let previewResult = null;
+  let previewDependencyPage = 0;
+
+  function showPreview(result) {
+    previewResult = result;
+    previewRegion.innerHTML = renderRulePreview(result, view, { dependencyPage: previewDependencyPage });
+    const graphContainer = previewRegion.querySelector(".rule-preview-graph");
+    if (typeof renderGraphOverlay === "function")
+      renderGraphOverlay(result, graphContainer);
+    document.dispatchEvent(
+      new CustomEvent("cthru:rule-preview", {
+        detail: { evaluation: result, container: graphContainer },
+      }),
+    );
+  }
+
+  previewRegion.addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-rule-preview-dependency-page]");
+    if (!trigger || !previewResult) return;
+    event.preventDefault();
+    event.stopPropagation();
+    previewDependencyPage = Number(trigger.dataset.rulePreviewDependencyPage) || 0;
+    showPreview(previewResult);
+    const context = previewRegion.querySelector("[data-rule-dependency-context]");
+    context?.focus({ preventScroll: true });
+    context?.scrollIntoView({ block: "nearest" });
+  }, { signal: controller.signal });
 
   previewRegion.addEventListener("click", async (event) => {
     const trigger = event.target.closest("[data-rule-preview-source]");
@@ -539,6 +634,8 @@ export async function openRuleEditor({
 
   function markPreviewStale() {
     previewGeneration += 1;
+    previewResult = null;
+    previewDependencyPage = 0;
     previewButton.disabled = false;
     previewRegion.innerHTML = `<div class="notice draft-stale">${badge("Draft changed", "amber")}<p>Preview again to resolve the current YAML against the snapshot.</p></div>`;
     document.dispatchEvent(
@@ -555,15 +652,8 @@ export async function openRuleEditor({
       const result = await request("preview", requestData(rawAtRequest));
       if (generation !== previewGeneration || textarea.value !== rawAtRequest)
         return;
-      previewRegion.innerHTML = renderRulePreview(result, view);
-      const graphContainer = previewRegion.querySelector(".rule-preview-graph");
-      if (typeof renderGraphOverlay === "function")
-        renderGraphOverlay(result, graphContainer);
-      document.dispatchEvent(
-        new CustomEvent("cthru:rule-preview", {
-          detail: { evaluation: result, container: graphContainer },
-        }),
-      );
+      previewDependencyPage = 0;
+      showPreview(result);
     } catch (error) {
       if (generation !== previewGeneration || textarea.value !== rawAtRequest)
         return;

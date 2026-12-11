@@ -1,17 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { newDesign, captureBaseline, validateDesign } from '../src/design/document.js';
+import { approveReferenceBinding, newDesign, captureBaseline, validateDesign } from '../src/design/document.js';
 import {
   bundleDesignEdges,
   designConnectionMatches,
+  designContractDetails,
   designEditorModel,
+  designEndpointOptions,
   designProjection,
   designReconciliationHtml,
+  designReferenceInspector,
+  designReportHtml,
   findInternalReferenceEdge,
 } from '../src/web/design-editor.js';
 
 const checkout = { id: 'module:checkout', name: 'Checkout', kind: 'component', fileIds: ['file:checkout'] };
+test('Design groups external entry points on the map and retains the exact import targets', () => {
+  const root = { id: 'external:@scope/pkg', name: '@scope/pkg', kind: 'external' };
+  const entries = ['browser', 'server'].map(name => ({
+    id: root.id + '/' + name, name: root.name + '/' + name, kind: 'external',
+  }));
+  const refs = entries.map(node => ({ id: 'edge:' + node.name, sourceId: checkout.id, targetId: node.id,
+    type: 'runtime-import', kind: 'import', specifier: node.name, basis: 'extracted' }));
+  const subject = { ...catalog, nodes: [checkout, root, ...entries], refs };
+  const map = designEditorModel(subject, newDesign(subject), 'current', {nodes:[checkout, root]});
+  const connection = map.edges.find(edge => edge.sourceId === checkout.id && edge.targetId === root.id);
+  assert.deepEqual(connection.refIds, refs.map(ref => ref.id));
+  assert.deepEqual(connection.references.map(ref => ref.targetId), entries.map(node => node.id));
+});
 const storage = { id: 'module:storage', name: 'Storage', kind: 'component', fileIds: ['file:storage'] };
 const submit = {
   id: 'edge:submit-order', sourceId: checkout.id, targetId: storage.id,
@@ -30,6 +47,68 @@ const catalog = {
   rules: [],
 };
 
+test('endpoint choices distinguish duplicate names with the shortest useful path', () => {
+  const nodes = [
+    { id: 'file:root-scanner', kind: 'file', name: 'scanner.js', path: 'src/scanner.js' },
+    { id: 'file:analysis-scanner', kind: 'file', name: 'scanner.js', path: 'src/analysis/scanner.js' },
+    { id: checkout.id, kind: 'component', name: 'Checkout', path: 'apps/checkout' },
+    { id: 'symbol:run', kind: 'symbol', symbolKind: 'function', name: 'run', filePath: 'src/scanner.js' },
+  ];
+  const html = designEndpointOptions(nodes);
+  assert.match(html, /scanner\.js · File · src\/scanner\.js/);
+  assert.match(html, /scanner\.js · File · analysis\/scanner\.js/);
+  assert.match(html, /Checkout · Component/);
+  assert.match(html, /run · Function/);
+});
+
+test('contract and verification citations expose readable source links', () => {
+  const source = {
+    id: 'file:checkout', kind: 'file', name: 'checkout.ts', path: 'src/checkout.ts', fileId: 'file:checkout',
+  };
+  const target = {
+    id: 'file:storage', kind: 'file', name: 'storage.ts', path: 'src/storage.ts', fileId: 'file:storage',
+  };
+  const citedCatalog = {
+    ...catalog,
+    nodes: [source, target],
+    refs: [{ ...submit, sourceId: source.id, targetId: target.id, description: 'Submits the order.',
+      evidence: [{ fileId: source.id, startLine: 12, endLine: 14 }] }],
+  };
+  const design = newDesign(citedCatalog, 'Evidence links');
+  const contract = designContractDetails(citedCatalog.refs[0], citedCatalog);
+  assert.match(contract, /data-design-source="file:checkout"/);
+  assert.match(contract, /src\/checkout\.ts:12–14/);
+  const portablePaths = designContractDetails({ evidence: [
+    { fileId: 'file:src%2Fspace%20%E2%9C%93.ts', startLine: 2, endLine: 2 },
+    { fileId: 'file:src%2Fbad%E0%A4%A.ts', startLine: 3, endLine: 3 },
+  ] }, citedCatalog);
+  assert.match(portablePaths, /src\/space ✓\.ts:2/);
+  assert.match(portablePaths, /src\/bad%E0%A4%A\.ts:3/);
+
+  const report = designReportHtml({
+    summary: { total: 1, implemented: 1, percent: 100 },
+    results: [{ id: 'change:submit', kind: 'change', status: 'implemented', method: 'deterministic',
+      reason: 'The requested dependency exists.', evidence: { referenceIds: [submit.id] } }],
+    agentResults: [{ id: 'assessment:submit', kind: 'assessment', summary: 'Contract checked',
+      text: 'The response remains compatible.', evidence: [{ fileId: source.id, startLine: 20, endLine: 22 }] }],
+    warnings: [], executions: [], reconciliation: { compatible: true },
+  }, design, citedCatalog);
+  assert.match(report, /POST \/orders · API request · line 12 · checkout\.ts → storage\.ts/);
+  assert.match(report, /src\/checkout\.ts:20–22/);
+  assert.equal((report.match(/data-design-source="file:checkout"/g) ?? []).length, 2);
+
+  design.baseline.refs[submit.id] = citedCatalog.refs[0];
+  const missingCurrent = designReportHtml({
+    summary: { total: 1, implemented: 1, percent: 100 },
+    results: [{ id: 'change:submit', kind: 'change', status: 'implemented',
+      reason: 'The dependency matched.', evidence: { referenceIds: [submit.id] } }],
+    agentResults: [], warnings: [], executions: [], reconciliation: { compatible: true },
+  }, design, { ...citedCatalog, refs: [] });
+  assert.doesNotMatch(missingCurrent, /data-design-source="file:checkout"/,
+    'a saved baseline line is not presented as current verification evidence');
+  assert.match(missingCurrent, /Current dependency evidence is not loaded/);
+});
+
 test('connection search reaches operations and bindings inside a multi-reference bundle', () => {
   const archive = {
     id: 'edge:archive-order', sourceId: checkout.id, targetId: storage.id,
@@ -44,6 +123,89 @@ test('connection search reaches operations and bindings inside a multi-reference
   assert.equal(designConnectionMatches(bundle, expanded, design, 'archiveOrder'), true);
   assert.equal(designConnectionMatches(bundle, expanded, design, 'GET /receipts'), true);
   assert.equal(designConnectionMatches(bundle, expanded, design, 'unrelated operation'), false);
+});
+
+test('connection search finds both sides and type status of a structured alias', () => {
+  const aliased = {
+    id: 'edge:alias', sourceId: checkout.id, targetId: storage.id, type: 'type-import',
+    bindings: [{ imported: 'OriginalOrder', local: 'FriendlyOrder', typeOnly: true, explicitTypeOnly: true }],
+  };
+  const expanded = { ...catalog, refs: [aliased] };
+  const design = newDesign(expanded, 'Structured aliases');
+  const bundle = { ...aliased, refIds: [aliased.id], operation: 'OriginalOrder as FriendlyOrder' };
+  assert.equal(designConnectionMatches(bundle, expanded, design, 'OriginalOrder'), true);
+  assert.equal(designConnectionMatches(bundle, expanded, design, 'FriendlyOrder'), true);
+  assert.equal(designConnectionMatches(bundle, expanded, design, 'explicit type'), true);
+});
+
+test('approval and reconciliation distinguish same-route imports by local alias', () => {
+  const base = {
+    sourceId: checkout.id, targetId: storage.id, type: 'runtime-import', kind: 'import',
+    specifier: '../storage/storage.js', line: 4,
+  };
+  const primary = { ...base, id: 'edge:receipt-primary',
+    bindings: [{ imported: 'readReceipt', local: 'readPrimary' }] };
+  const fallback = { ...base, id: 'edge:receipt-fallback',
+    bindings: [{ imported: 'readReceipt', local: 'readFallback' }] };
+  const aliases = { ...catalog, refs: [primary, fallback] };
+  const choices = designReconciliationHtml({
+    reconciliation: {
+      nodes: {},
+      refs: { [primary.id]: { status: 'ambiguous', detail: 'Choose the current import.' } },
+    },
+    results: [],
+  }, aliases, { edges: [{ refIds: [primary.id, fallback.id] }] });
+  assert.match(choices, /readReceipt as readPrimary · Runtime import/);
+  assert.match(choices, /readReceipt as readFallback · Runtime import/);
+
+  const design = newDesign(aliases, 'Approved alias');
+  captureBaseline(design, aliases, [primary.id]);
+  const change = { id: 'change:approved-alias', kind: 'remove', refIds: [primary.id] };
+  design.changes.push(change);
+  approveReferenceBinding(design, primary.id, fallback);
+  const inspector = designReferenceInspector({
+    state: 'removed', sourceId: checkout.id, targetId: storage.id,
+    operation: 'readReceipt', type: 'runtime-import', refIds: [primary.id], changes: [],
+  }, aliases, design);
+  assert.match(inspector, /readReceipt as readFallback · Runtime import/);
+  assert.match(inspector, /name="design-ref" value="edge:receipt-primary"/,
+    'editing an approved proposal retains its original design reference key');
+  assert.doesNotMatch(inspector, /name="design-ref" value="edge:receipt-fallback"/);
+  const report = designReportHtml({
+    summary: { total: 1, implemented: 0, percent: 0 },
+    results: [{ id: change.id, kind: 'change', status: 'outstanding', reason: 'Still present.' }],
+    agentResults: [], warnings: [], executions: [], reconciliation: { compatible: true },
+  }, design, aliases);
+  assert.match(report, /readReceipt as readFallback · Runtime import/,
+    'an approved current reference is displayed instead of the historical baseline alias');
+  assert.equal(design.baseline.refs[primary.id].bindings[0].local, 'readPrimary',
+    'approval keeps the original baseline for history');
+});
+
+test('a proposed import alias change is not hidden by the same imported export', () => {
+  const service = { id: 'module:service', name: 'Receipt Service', kind: 'component', fileIds: ['file:service'] };
+  const primary = {
+    id: 'edge:receipt-primary', sourceId: checkout.id, targetId: storage.id,
+    type: 'runtime-import', kind: 'import', specifier: '../storage/storage.js',
+    bindings: [{ imported: 'readReceipt', local: 'readPrimary' }],
+  };
+  const before = { ...catalog, refs: [primary] };
+  const design = newDesign(before, 'Keep primary receipt alias');
+  design.modules.push({ id: 'proposed:receipt-service', name: 'Receipt Service', path: 'services/receipt' });
+  design.bindings['proposed:receipt-service'] = service.id;
+  design.changes.push({
+    id: 'change:redirect-primary', kind: 'redirect', refIds: [primary.id], targetId: 'proposed:receipt-service',
+  });
+  captureBaseline(design, before, [primary.id]);
+  const current = {
+    ...catalog,
+    nodes: [...catalog.nodes, service],
+    refs: [{ ...primary, id: 'edge:receipt-fallback', targetId: service.id,
+      bindings: [{ imported: 'readReceipt', local: 'readFallback' }] }],
+  };
+  const proposed = designProjection(design, current, 'proposed');
+  assert.ok(proposed.edges.some(edge => edge.state === 'redirected' && edge.id.includes('change:redirect-primary')),
+    'the differently aliased observed import does not satisfy the requested primary alias');
 });
 
 function orderServiceDesign() {

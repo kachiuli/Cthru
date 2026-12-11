@@ -56,11 +56,12 @@ cthru query files --selection 'package:apps%2Fapi' --offset 25 --limit 25
 cthru query symbols --selection '<file-id>' --limit 10
 cthru query edges --selection '<file-id>' --limit 10
 cthru query findings --rule '<rule-id>' --limit 10
+cthru query warnings --limit 10
 cthru query roles --selection '<directory-id>'
 cthru query relationships --selection '<directory-id>'
 ```
 
-Edge results include a bounded list of imported bindings, the total binding count, truncation status, and matching package declarations. A context excerpt has a 16 KiB budget. When it returns a `continuation` array, pass those arguments to `cthru` to resume at the exact source byte in the same snapshot. Append the returned `text` and follow `nextCursor` until the window is complete.
+Edge results include a readable `description`, repository-relative `sourcePath`, and `targetPath` when the target is internal. The `bindings` list identifies imported names and local aliases. Its count and truncation flag show how much detail was returned. Use the source line to inspect the full declaration. A context excerpt has a 16 KiB budget. When it returns a `continuation` array, pass those arguments to `cthru` to resume at the exact source byte in the same snapshot. Append the returned `text` and follow `nextCursor` until the window is complete.
 
 Context embeds the first declarations in the same order as the scoped symbol query. It promotes an explicitly selected declaration to the front. Continue with `query symbols --selection <id> --offset <pages.symbols.nextOffset>`; the offset counts declarations actually delivered. The files page counts selected subject files. Citations outside that scope and neighboring dependency files provide additional context. Use the per-rule finding offset with both `--selection` and `--rule`.
 

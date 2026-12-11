@@ -1,7 +1,7 @@
 import { edgeLabelPoint, edgePath } from './map.ts';
 import { action, esc, icon, words } from './items.js';
 import { contractEvidenceLabel } from '../contract.js';
-import { dependencyBundleLabel, dependencyVerb } from '../dependency-description.js';
+import { dependencyBundleLabel, dependencyVerb, packageSpecifier } from '../dependency-description.js';
 
 function fileIdsFor(item, snapshot) {
   if (!item) return [];
@@ -275,8 +275,9 @@ function externalNode(edge, idx) {
   // result in its identity instead of conflating unrelated `./missing.js` paths.
   const identity = unresolved
     ? [edge.sourceId, edge.resolutionKind ?? edge.reason ?? 'unresolved', edge.specifier].join('|')
-    : edge.specifier;
+    : packageSpecifier(edge.specifier);
   const id = `${unresolved ? 'unresolved' : 'external'}:${unresolved ? encodeURIComponent(identity) : identity}`;
+  const title = unresolved ? edge.specifier : identity;
   const sourcePath = idx.files.get(edge.sourceId)?.path ?? edge.sourceId;
   const record = {
     ...edge,
@@ -286,7 +287,7 @@ function externalNode(edge, idx) {
   return {
     id,
     kind: unresolved ? 'unresolved' : 'external',
-    title: edge.specifier,
+    title,
     subtitle: unresolved ? `Unresolved from ${sourcePath}` : 'External dependency',
     icon: unresolved ? 'circle-help' : 'package-open',
     color: unresolved ? 'amber' : 'slate',
@@ -295,7 +296,7 @@ function externalNode(edge, idx) {
     item: {
       id,
       kind: unresolved ? 'unresolved' : 'external',
-      title: edge.specifier,
+      title,
       subtitle: unresolved ? `Unresolved from ${sourcePath}` : 'External dependency',
       icon: unresolved ? 'circle-help' : 'package-open',
       color: unresolved ? 'amber' : 'slate',
@@ -415,6 +416,14 @@ export function graphConnectionsForSelection(model, selection, idx, focus) {
       edge.id === selection.id ||
       edge.members?.includes(selection.id)
   );
+}
+
+function endpointLabel(visible, endpoint) {
+  if (endpoint?.kind !== 'symbol') return visible?.title;
+  const symbol = endpoint.record.qualifiedName || endpoint.title;
+  if (endpoint.id === visible?.id) return symbol;
+  const location = visible?.kind === 'file' ? visible.title : endpoint.file?.path;
+  return location ? `${symbol} in ${location}` : symbol;
 }
 
 function extractedEdgeType(edge) {
@@ -635,16 +644,15 @@ export function projectGraph({
     }
   }
   let edges = aggregateEdges(visibleRecords);
-  const internalRecords = visibleRecords.filter((record) => record.source && record.source === record.target);
-  const hiddenInternal = internalRecords.reduce((sum, record) => sum + (record.count ?? 1), 0);
-  for (const record of internalRecords) {
+  let hiddenInternal = 0;
+  for (const record of visibleRecords) {
+    if (!record.source || record.source !== record.target) continue;
+    hiddenInternal += record.count;
     const node = nodes.get(record.source);
     if (!node) continue;
-    node.internalReferenceCount = (node.internalReferenceCount ?? 0) + (record.count ?? 1);
-    node.internalReferenceIds = [...new Set([
-      ...(node.internalReferenceIds ?? []),
-      ...(record.members ?? []),
-    ])];
+    node.internalReferenceCount = (node.internalReferenceCount ?? 0) + record.count;
+    // Each structural edge or agent relationship contributes one unique member here.
+    (node.internalReferenceIds ??= []).push(...record.members);
   }
   const overlay = makeOverlay(evaluation);
   for (const node of nodes.values()) applyOverlay(node, overlay);
@@ -809,6 +817,12 @@ export function projectGraph({
     if (members.length) edge.bindingLabel = dependencyBundleLabel(members, edge);
     const relationship =
       edge.origin === 'agent' && edge.members.length === 1 ? idx.get('relationship', edge.members[0]) : null;
+    const exactSource = relationship && idx.getAny(relationship.record.sourceId);
+    const exactTarget = relationship && idx.getAny(relationship.record.targetId);
+    edge.sourceLabel = endpointLabel(itemMap.get(edge.source), exactSource);
+    edge.targetLabel = endpointLabel(itemMap.get(edge.target), exactTarget);
+    if (relationship?.record.type === 'call' && exactTarget?.kind === 'symbol')
+      edge.callName = exactTarget.record.qualifiedName || exactTarget.title;
     itemMap.set(
       edge.id,
       relationship ?? {
@@ -1075,8 +1089,8 @@ export function edgeDisplayLabel(edge) {
 }
 
 function edgeAccessibleLabel(edge, model, displayLabel) {
-  const source = model.items.get(edge.source)?.title ?? edge.source;
-  const target = model.items.get(edge.target)?.title ?? edge.target;
+  const source = edge.sourceLabel ?? model.items.get(edge.source)?.title ?? edge.source;
+  const target = edge.targetLabel ?? model.items.get(edge.target)?.title ?? edge.target;
   const origin = edge.origin === 'agent' ? 'Agent relationship' : 'Extracted dependency';
   const details = [
     `${origin}: ${source} to ${target}`,
@@ -1094,6 +1108,7 @@ function edgeAccessibleLabel(edge, model, displayLabel) {
 /** Keep the canvas scannable. The connection list and inspector retain the full operation names. */
 export function edgeCanvasLabel(edge) {
   const type = String(edge.type ?? '').toLowerCase();
+  if (edge.callName && edge.callName.length <= 24) return 'calls ' + edge.callName;
   let verb;
   if (type === 'api' || type === 'api request') verb = 'requests';
   else if (type === 'call' || type === 'function call') verb = 'calls';
@@ -1255,8 +1270,8 @@ export function graphTextSummary(model) {
     })),
     connections: model.edges.map((edge) => ({
       id: edge.id,
-      source: model.items.get(edge.source)?.title ?? edge.source,
-      target: model.items.get(edge.target)?.title ?? edge.target,
+      source: edge.sourceLabel ?? model.items.get(edge.source)?.title ?? edge.source,
+      target: edge.targetLabel ?? model.items.get(edge.target)?.title ?? edge.target,
       label: edgeDisplayLabel(edge),
       origin: edge.origin,
     })),

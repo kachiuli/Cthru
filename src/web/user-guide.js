@@ -32,7 +32,7 @@ export function renderUserGuide() {
         <section>
           <h3 id="guide-explore" tabindex="-1">Explore a function and its connections</h3>
           <p>Start with the main areas. <strong>Show all areas</strong> reveals examples, tooling and other source files. An arrow points from the area using a dependency to the area it uses. Select it to see each named import or operation and its source line. In <strong>Static analysis</strong>, related dependencies appear separately below the selected connection.</p>
-          <p>A reference is one import or investigated relationship. A connection can group several references. A contract describes what the two sides send, expect or provide. Choose <strong>Follow a workflow</strong> to follow a cited request or call. At a branch, choose the next operation. A missing endpoint or stale evidence marks the place to investigate.</p>
+          <p>A reference is one import or investigated relationship. A connection can group several references. A contract describes what the two sides send, expect or provide. Select a function and choose <strong>Follow a workflow</strong> to see its investigated calls and requests. Open a source citation to check a step. <strong>Browse all workflows</strong> shows the other starting points in the repository.</p>
           <p>In <strong>Structure</strong>, click or tap a folder, then a file with declarations. The count shows how many items you can explore. Open a class to see its methods, or select a function with no children to read its signature, inputs, and explanation. Choose <strong>Details</strong> to inspect a node at the current level. <strong>Back</strong> restores your previous selection and zoom.</p>
           <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. Use <strong>Browse hidden nodes</strong> to open an omitted folder or inspect a dependency outside the repository.</p>
         </section>
@@ -62,7 +62,7 @@ export function renderUserGuide() {
 
         <section>
           <h3 id="guide-rules" tabindex="-1">Preview and share rules</h3>
-          <p>Open <strong>Rules</strong>, create or edit a requirement, then choose <strong>Preview scope</strong>. Check included and excluded subjects, scope changes, confirmed findings, and unresolved evidence before saving.</p>
+          <p>Open <strong>Rules</strong>, create or edit a requirement, then choose <strong>Preview scope</strong>. Compare how many files the rule governs with how many the check evaluated. Each dependency row shows where the import starts and what it reaches. Check changes, findings, and unresolved evidence before saving.</p>
           <p>A <strong>Potential conflict</strong> shows a future file for which two rules would give opposite instructions. Check the example path and both rules before adding that file.</p>
           <p>Choose <strong>Save rule</strong> to keep a local rule in your Cthru workspace. For a project-owned rule, <strong>Prepare project patch</strong> gives your team an edit to review and apply. A rule can give your agent instructions for coding or review. Add a check when Cthru can verify the requirement, such as a ban on direct imports between two folders.</p>
         </section>
@@ -74,7 +74,7 @@ export function renderUserGuide() {
             <li>Add a module. Select a connection and choose the individual imports or operations you want to redirect. Dragging a module only changes its position.</li>
             <li>Record the objective and behaviour to preserve. You can switch views to check a source line and return to your draft. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file. Open it again later, or use Save As to try another design.</li>
             <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>
-            <li>After implementation, rescan and verify. Inspect outstanding requirements and their evidence. Save a verification checkpoint to detect later drift, or generate a follow-up prompt.</li>
+            <li>After implementation, rescan and verify. Open the source beside a result to see the import or citation that supports it. Save a verification checkpoint to detect later drift, or generate a follow-up prompt.</li>
           </ol>
         </section>
         <section>

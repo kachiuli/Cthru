@@ -21,7 +21,8 @@
     "governance": { "$ref": "#/$defs/governance" },
     "verification": { "$ref": "#/$defs/verification" },
     "agentResults": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/agentResult" } },
-    "bindings": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/id" } }
+    "bindings": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/id" } },
+    "referenceApprovals": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/reference" } }
   },
   "$defs": {
     "id": { "type": "string", "minLength": 1, "maxLength": 1000, "not": { "enum": ["__proto__", "prototype", "constructor"] } },
@@ -29,6 +30,24 @@
     "optionalText": { "type": "string", "maxLength": 20000 },
     "path": { "type": "string", "maxLength": 4000, "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+$" },
     "stringList": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/id" } },
+    "dependencyBinding": {
+      "oneOf": [
+        { "$ref": "#/$defs/id" },
+        {
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "properties": {
+            "name": { "$ref": "#/$defs/id" }, "imported": { "$ref": "#/$defs/id" },
+            "local": { "$ref": "#/$defs/id" }, "exported": { "$ref": "#/$defs/id" },
+            "typeOnly": { "type": "boolean" }, "explicitTypeOnly": { "type": "boolean" }
+          },
+          "anyOf": [
+            { "required": ["name"] }, { "required": ["imported"] },
+            { "required": ["local"] }, { "required": ["exported"] }
+          ]
+        }
+      ]
+    },
+    "dependencyBindings": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/dependencyBinding" } },
     "repository": {
       "type": "object", "additionalProperties": false, "required": ["name"],
       "properties": { "name": { "$ref": "#/$defs/text" }, "remote": { "type": "string", "maxLength": 4000 }, "anchor": { "type": "string", "maxLength": 1000 }, "anchorKind": { "const": "package-layout" }, "localId": { "type": "string", "maxLength": 1000 } }
@@ -59,7 +78,7 @@
         "id": { "$ref": "#/$defs/id" }, "sourceId": { "$ref": "#/$defs/id" }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "type": { "enum": ["runtime-import", "type-import", "import", "call", "api", "event", "data-access", "unknown"] },
         "kind": { "type": "string", "maxLength": 4000 }, "operation": { "type": "string", "maxLength": 4000 }, "specifier": { "type": "string", "maxLength": 4000 },
-        "line": { "type": "integer", "minimum": 1 }, "bindings": { "$ref": "#/$defs/stringList" }, "basis": { "type": "string", "maxLength": 4000 },
+        "line": { "type": "integer", "minimum": 1 }, "bindings": { "$ref": "#/$defs/dependencyBindings" }, "basis": { "type": "string", "maxLength": 4000 },
         "stale": { "type": "boolean" }, "sourcePath": { "$ref": "#/$defs/path" }, "targetPath": { "$ref": "#/$defs/path" },
         "sourceHash": { "type": "string", "maxLength": 4000 }, "targetHash": { "type": "string", "maxLength": 4000 },
         "resolution": { "type": "string", "maxLength": 4000 }, "moduleLoad": { "type": "string", "maxLength": 4000 }, "description": { "type": "string", "maxLength": 4000 },

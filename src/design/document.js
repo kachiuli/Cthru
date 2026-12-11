@@ -1,4 +1,8 @@
-import { referenceIdentityLabel, referenceIdentityStatus } from './reference-identity.js';
+import {
+  referenceBindingIdentityStatus,
+  referenceIdentityLabel,
+  referenceIdentityStatus,
+} from './reference-identity.js';
 
 export const MAX_DESIGN_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
@@ -99,6 +103,24 @@ function strings(value, path, maximum = MAX_ITEMS) {
   return array(value, path, (entry, entryPath) => identifier(entry, entryPath), maximum);
 }
 
+function dependencyBindings(value, path) {
+  return array(value, path, (entry, entryPath) => {
+    if (typeof entry === 'string') {
+      identifier(entry, entryPath);
+      return;
+    }
+    exactObject(entry, entryPath,
+      ['name', 'imported', 'local', 'exported', 'typeOnly', 'explicitTypeOnly']);
+    const names = ['name', 'imported', 'local', 'exported'].filter(key => entry[key] !== undefined);
+    if (!names.length) fail(`${entryPath} must identify a dependency binding.`);
+    for (const key of names) identifier(entry[key], `${entryPath}.${key}`);
+    for (const key of ['typeOnly', 'explicitTypeOnly']) {
+      if (entry[key] !== undefined && typeof entry[key] !== 'boolean')
+        fail(`${entryPath}.${key} must be a boolean.`);
+    }
+  }, 1_000);
+}
+
 function evidence(value, path) {
   array(value, path, (entry, entryPath) => {
     exactObject(entry, entryPath, ['fileId', 'startLine', 'endLine'], ['fileId', 'startLine', 'endLine']);
@@ -159,7 +181,7 @@ function dependencyReference(value, path) {
     text(value[key], `${path}.${key}`, { maximum: 4_000 });
   for (const key of ['sourcePath', 'targetPath']) relativePath(value[key], `${path}.${key}`, { maximum: 4_000 });
   if (value.line !== undefined) integer(value.line, `${path}.line`, { minimum: 1 });
-  if (value.bindings !== undefined) strings(value.bindings, `${path}.bindings`, 1_000);
+  if (value.bindings !== undefined) dependencyBindings(value.bindings, `${path}.bindings`);
   for (const key of ['inputs', 'outputs', 'effects', 'errors']) {
     if (value[key] !== undefined) strings(value[key], `${path}.${key}`, 1_000);
   }
@@ -174,6 +196,15 @@ function keyedRecords(value, path, validate) {
     identifier(key, `${path} key`);
     validate(entry, `${path}.${key}`);
     if (entry.id !== key) fail(`${path}.${key}.id must match its map key.`);
+  }
+}
+
+function referenceApprovalMap(value, path) {
+  if (!isRecord(value) || Object.keys(value).length > MAX_ITEMS)
+    fail(`${path} must be an object with at most ${MAX_ITEMS} entries.`);
+  for (const [key, entry] of Object.entries(value)) {
+    identifier(key, `${path} key`);
+    dependencyReference(entry, `${path}.${key}`);
   }
 }
 
@@ -316,6 +347,7 @@ export function validateDesign(value) {
   exactObject(design, 'design', [
     'schemaVersion', 'id', 'name', 'revision', 'status', 'createdAt', 'updatedAt', 'baseline',
     'intent', 'modules', 'changes', 'layout', 'governance', 'verification', 'agentResults', 'bindings',
+    'referenceApprovals',
   ], [
     'schemaVersion', 'id', 'name', 'revision', 'status', 'createdAt', 'updatedAt', 'baseline',
     'intent', 'modules', 'changes', 'layout', 'governance', 'verification', 'agentResults', 'bindings',
@@ -340,6 +372,8 @@ export function validateDesign(value) {
   identifier(design.baseline.snapshotRevision, 'design.baseline.snapshotRevision');
   keyedRecords(design.baseline.nodes, 'design.baseline.nodes', nodeReference);
   keyedRecords(design.baseline.refs, 'design.baseline.refs', dependencyReference);
+  design.referenceApprovals ??= {};
+  referenceApprovalMap(design.referenceApprovals, 'design.referenceApprovals');
 
   const intentFields = ['objective', 'reasoning', 'constraints', 'preserve', 'questions', 'scope', 'notes'];
   exactObject(design.intent, 'design.intent', intentFields, intentFields);
@@ -351,6 +385,12 @@ export function validateDesign(value) {
   verificationRecord(design.verification, 'design.verification');
   array(design.agentResults, 'design.agentResults', agentResult, 1_000);
   stringMap(design.bindings, 'design.bindings');
+  for (const [baselineId, approval] of Object.entries(design.referenceApprovals)) {
+    if (!design.baseline.refs[baselineId])
+      fail(`design.referenceApprovals.${baselineId} must refer to a captured baseline dependency.`);
+    if (design.bindings[baselineId] !== approval.id)
+      fail(`design.referenceApprovals.${baselineId}.id must match design.bindings.${baselineId}.`);
+  }
 
   const unique = (values, label) => {
     const ids = values.map(item => item.id);
@@ -413,6 +453,7 @@ export function newDesign(catalog, name = 'Untitled architecture design') {
     verification: { implementedIds: [], results: [] },
     agentResults: [],
     bindings: {},
+    referenceApprovals: {},
   });
 }
 
@@ -435,6 +476,20 @@ function compactNode(node) {
   }).filter(([, value]) => value !== undefined && value !== null && value !== ''));
 }
 
+/** Preserve dependency-binding identity in portable documents. */
+export function portableDependencyBindings(bindings = []) {
+  return bindings.map(binding => typeof binding === 'string'
+    ? binding
+    : Object.fromEntries(Object.entries({
+      name: binding.name,
+      imported: binding.imported,
+      local: binding.local,
+      exported: binding.exported,
+      typeOnly: binding.typeOnly,
+      explicitTypeOnly: binding.explicitTypeOnly,
+    }).filter(([, value]) => value !== undefined)));
+}
+
 function compactRef(ref) {
   return Object.fromEntries(Object.entries({
     id: ref.id,
@@ -445,7 +500,7 @@ function compactRef(ref) {
     operation: ref.operation,
     specifier: ref.specifier,
     line: ref.line,
-    bindings: ref.bindings?.map(binding => typeof binding === 'string' ? binding : binding.name),
+    bindings: ref.bindings ? portableDependencyBindings(ref.bindings) : undefined,
     basis: ref.basis,
     stale: ref.stale,
     sourcePath: ref.sourcePath,
@@ -464,24 +519,58 @@ function compactRef(ref) {
   }).filter(([, value]) => value !== undefined));
 }
 
+/**
+ * Approve one explicitly selected current dependency without replacing its
+ * original captured baseline. Future scans compare against this signature.
+ */
+export function approveReferenceBinding(design, baselineId, currentReference) {
+  if (!design?.baseline?.refs?.[baselineId])
+    fail(`Cannot approve ${baselineId}; it is not a captured baseline dependency.`);
+  if (!currentReference?.id)
+    fail('A current dependency reference is required for approval.');
+  design.bindings[baselineId] = currentReference.id;
+  design.referenceApprovals ??= {};
+  design.referenceApprovals[baselineId] = compactRef(currentReference);
+  return design;
+}
+
 /** Capture only selected observed records and their endpoint identities. */
 export function captureBaseline(design, catalog, ids, { parallel = false } = {}) {
   const nodes = new Map((catalog.nodes ?? []).map(node => [node.id, node]));
   const refs = new Map((catalog.refs ?? []).map(ref => [ref.id, ref]));
   const selected = new Set(ids ?? []);
+  const referenceForSelection = selectedId => {
+    const approval = design.referenceApprovals?.[selectedId];
+    if (!approval) return refs.get(selectedId);
+    const bound = refs.get(design.bindings?.[selectedId] ?? approval.id);
+    if (bound && refSignatureMatches(approval, bound, {})) return bound;
+    const matching = [...refs.values()].filter(reference => refSignatureMatches(approval, reference, {}));
+    return matching.length === 1 ? matching[0] : bound;
+  };
   if (parallel) {
     const route = ref => JSON.stringify([ref.sourceId, ref.targetId, ref.type, ref.specifier]);
-    const routes = new Set([...selected].map(id => refs.get(id)).filter(Boolean).map(route));
+    const selectedReferences = [...selected].map(referenceForSelection).filter(Boolean);
+    const selectedCurrentIds = new Set(selectedReferences.map(reference => reference.id));
+    const alreadyCapturedIds = new Set([
+      ...Object.keys(design.baseline.refs ?? {}),
+      ...Object.entries(design.referenceApprovals ?? {}).map(([id, approval]) =>
+        design.bindings?.[id] ?? approval.id),
+    ]);
+    const routes = new Set(selectedReferences.map(route));
     // Parallel imports can exchange occurrence IDs after a redirect. Keep the sibling
     // evidence without adding it to the user's selected change.
-    for (const ref of refs.values()) if (routes.has(route(ref))) selected.add(ref.id);
+    for (const ref of refs.values()) {
+      if (routes.has(route(ref)) && !selectedCurrentIds.has(ref.id) && !alreadyCapturedIds.has(ref.id))
+        selected.add(ref.id);
+    }
   }
   for (const selectedId of selected) {
     if (!selectedId || selectedId.startsWith('proposed:')) continue;
-    const reference = refs.get(selectedId);
+    const reference = referenceForSelection(selectedId);
     if (reference) {
       const captured = design.baseline.refs[selectedId];
-      if (captured && !refSignatureMatches(captured, reference, {}))
+      const expected = design.referenceApprovals?.[selectedId] ?? captured;
+      if (expected && !refSignatureMatches(expected, reference, {}))
         fail(`Captured reference ${selectedId} now identifies different dependency details. Resolve the reference explicitly instead of replacing the saved baseline.`);
       design.baseline.refs[selectedId] ??= compactRef(reference);
       for (const endpointId of [reference.sourceId, reference.targetId]) {
@@ -533,10 +622,7 @@ function repositoryCompatibility(saved, current, sameSnapshot, confirmRepository
 
 function refSignatureStatus(saved, current, nodeResults) {
   const mapped = oldId => nodeResults[oldId]?.id ?? oldId;
-  return referenceIdentityStatus(saved, {
-    ...current,
-    bindings: current.bindings?.map(binding => typeof binding === 'string' ? binding : binding.name),
-  }, {
+  return referenceIdentityStatus(saved, current, {
     sourceId: mapped(saved.sourceId),
     targetId: saved.targetId == null ? null : mapped(saved.targetId),
   });
@@ -547,8 +633,18 @@ function refSignatureMatches(saved, current, nodeResults) {
 }
 
 function referencesProvablyDistinct(left, right) {
-  const leftBindings = new Set(left.bindings ?? []);
-  const rightBindings = new Set(right.bindings ?? []);
+  const key = binding => {
+    if (typeof binding === 'string') return `visible:${binding}`;
+    const visible = binding.local ?? binding.exported ?? binding.name ?? binding.imported;
+    const aliased = binding.imported && visible && binding.imported !== visible;
+    // A legacy string is sufficient identity for an unaliased binding. Aliases
+    // retain the exported/imported name so sibling references cannot be merged.
+    return aliased
+      ? `alias:${JSON.stringify({ imported: binding.imported, visible, typeOnly: binding.typeOnly })}`
+      : `visible:${visible ?? ''}`;
+  };
+  const leftBindings = new Set((left.bindings ?? []).map(key));
+  const rightBindings = new Set((right.bindings ?? []).map(key));
   const disjointBindings = leftBindings.size > 0 && rightBindings.size > 0 &&
     [...leftBindings].every(binding => !rightBindings.has(binding));
   const distinctOperations = Boolean(left.operation && right.operation &&
@@ -606,26 +702,56 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
   const refResults = {};
   const claimedCurrentRefs = new Set();
   for (const [savedId, saved] of Object.entries(design.baseline.refs)) {
+    const approval = design.referenceApprovals?.[savedId];
+    const expected = approval ?? saved;
     const manualId = design.bindings[savedId];
     if (manualId && refsById.has(manualId) && !claimedCurrentRefs.has(manualId)) {
-      refResults[savedId] = { status: 'matched', id: manualId, detail: 'Matched by saved manual binding.' };
-      claimedCurrentRefs.add(manualId);
+      const candidate = refsById.get(manualId);
+      const importReference = ['import', 'runtime-import', 'type-import'].includes(saved.type) ||
+        ['import', 'reexport', 're-export'].includes(saved.kind);
+      const bindingIdentity = approval
+        ? refSignatureStatus(approval, candidate, nodeResults)
+        : importReference
+          ? referenceBindingIdentityStatus(saved, candidate)
+          : 'matched';
+      if (approval && bindingIdentity !== 'matched') {
+        const alternatives = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id) &&
+          refSignatureMatches(approval, ref, nodeResults));
+        if (alternatives.length === 1) {
+          const id = alternatives[0].id;
+          refResults[savedId] = { status: 'matched', id, detail: 'The approved dependency signature now has a different record ID.' };
+          claimedCurrentRefs.add(id);
+          continue;
+        }
+      }
+      refResults[savedId] = bindingIdentity === 'matched'
+        ? { status: 'matched', id: manualId, detail: approval
+            ? 'Matched the explicitly approved dependency signature.'
+            : 'Matched by saved manual binding.' }
+        : bindingIdentity === 'uncertain'
+          ? { status: 'requires-review', id: manualId, detail: approval
+              ? 'The explicitly approved dependency signature is no longer established. Review its current operation and binding names.'
+              : 'The manually selected dependency now has ambiguous import binding identity. Review its imported and local names.' }
+          : { status: 'conflicting', id: manualId, detail: approval
+              ? 'The explicitly approved dependency now has different identifying details.'
+              : 'The manually selected dependency now has different import binding details.' };
+      if (bindingIdentity === 'matched') claimedCurrentRefs.add(manualId);
       continue;
     }
-    const exact = refsById.get(savedId);
-    if (exact && !claimedCurrentRefs.has(exact.id) && refSignatureMatches(saved, exact, nodeResults)) {
+    const exact = refsById.get(manualId ?? approval?.id ?? savedId);
+    if (exact && !claimedCurrentRefs.has(exact.id) && refSignatureMatches(expected, exact, nodeResults)) {
       refResults[savedId] = { status: 'matched', id: exact.id, detail: 'Stable reference ID and dependency details matched.' };
       claimedCurrentRefs.add(exact.id);
       continue;
     }
     const available = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id));
-    const candidates = available.filter(ref => refSignatureMatches(saved, ref, nodeResults));
-    const uncertain = available.filter(ref => refSignatureStatus(saved, ref, nodeResults) === 'uncertain');
+    const candidates = available.filter(ref => refSignatureMatches(expected, ref, nodeResults));
+    const uncertain = available.filter(ref => refSignatureStatus(expected, ref, nodeResults) === 'uncertain');
     const exactReusedBySibling = exact && Object.entries(design.baseline.refs).some(([otherId, other]) =>
       otherId !== savedId && referencesProvablyDistinct(saved, other) &&
       refSignatureMatches(other, exact, nodeResults)
     );
-    const label = referenceIdentityLabel(saved);
+    const label = referenceIdentityLabel(expected);
     refResults[savedId] = uniqueCandidate(candidates, `${label} matched at a new record ID using its route and identifying evidence.`) ??
       (uncertain.length
         ? { status: 'requires-review', detail: `${uncertain.length} relationship${uncertain.length === 1 ? '' : 's'} follow the same route as ${label}, but their operation identity is not established. Review their descriptions, contracts, and source evidence.`,

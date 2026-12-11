@@ -2,6 +2,14 @@
 /** @typedef {import('./dependency.types.js').Binding} Binding */
 const IMPORT_TYPES = new Set(['import', 'runtime-import', 'type-import']);
 
+/** Name the package shared by its public entry points. Keep URL dependencies distinct.
+ * @param {string | undefined} specifier */
+export function packageSpecifier(specifier = '') {
+  if (/^[a-z][a-z\d+.-]*:/i.test(specifier) && !specifier.startsWith('node:')) return specifier;
+  const parts = specifier.split('/');
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+}
+
 /** @param {unknown} value */
 const capital = value => {
   const text = String(value ?? '').trim();
@@ -19,9 +27,10 @@ export function dependencyBindingNames(reference = {}) {
 /** @param {string | Binding} binding */
 export function dependencyBindingLabel(binding) {
   if (typeof binding === 'string') return binding;
-  const name = binding?.imported && binding.local && binding.local !== binding.imported
-    ? `${binding.imported} as ${binding.local}`
-    : binding?.imported || binding?.name || binding?.local || binding?.exported || 'binding';
+  const visible = binding?.local ?? binding?.exported ?? binding?.name;
+  const name = binding?.imported && visible && visible !== binding.imported
+    ? `${binding.imported} as ${visible}`
+    : visible || binding?.imported || 'binding';
   if (binding?.typeOnly) return `${name} (${binding.explicitTypeOnly ? 'explicit type' : 'type only'})`;
   return name;
 }
@@ -55,6 +64,9 @@ export function dependencyVerb(reference = {}) {
   if (reference.moduleLoad === 'erased') return 'references without a runtime load from';
   if (reference.moduleLoad === 'uncertain') return 'may load';
   if (reference.kind === 'reexport' || reference.kind === 're-export') return 're-exports from';
+  if (reference.kind === 'dynamic-import') return 'dynamically imports';
+  if (reference.kind === 'require') return 'requires';
+  if (reference.moduleLoadReason === 'side-effect-import') return 'loads';
   return 'imports from';
 }
 
@@ -66,6 +78,24 @@ export function dependencyOperation(reference = {}) {
   if (bindings.length) return bindings.join(', ');
   if (reference.specifier) return String(reference.specifier);
   return dependencyTypeLabel(reference);
+}
+
+/** A human-readable identity for one dependency record. This deliberately
+ * preserves local aliases so parallel imports on the same route remain
+ * distinguishable in selection and evidence controls.
+ * @param {DependencyReference} reference */
+export function dependencyReferenceLabel(reference = {}) {
+  const importLike = IMPORT_TYPES.has(reference.type ?? '') ||
+    ['import', 'require', 'reexport', 're-export', 'dynamic-import'].includes(reference.kind ?? '');
+  const bindings = (reference.bindings?.length ? reference.bindings : reference.bindingNames ?? [])
+    .map(dependencyBindingLabel);
+  const operation = importLike && bindings.length ? bindings.join(', ') : dependencyOperation(reference);
+  const parts = [operation, dependencyTypeLabel(reference)];
+  if (reference.line) parts.push(`line ${reference.line}`);
+  if (reference.specifier && reference.specifier !== operation) parts.push(reference.specifier);
+  if (reference.resolution === 'unresolved') parts.push('unresolved target');
+  if (reference.moduleLoad === 'uncertain') parts.push('runtime status uncertain');
+  return [...new Set(parts.filter(Boolean))].join(' · ');
 }
 
 /** @param {DependencyReference} reference @param {{source?: string, target?: string}} names */
@@ -119,6 +149,9 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
 export function dependencySentence(reference = {}, names = {}) {
   const source = names.source ?? reference.sourcePath ?? reference.sourceId ?? 'The source';
   const target = names.target ?? reference.targetPath ?? reference.specifier ?? reference.targetId ?? 'an unresolved target';
-  const operation = dependencyOperation(reference);
-  return `${source} ${dependencyVerb(reference)} ${target}${operation ? ` for ${operation}` : ''}.`;
+  const bindings = (reference.bindings ?? reference.bindingNames ?? []).map(dependencyBindingLabel);
+  const detail = reference.operation && reference.operation !== reference.specifier
+    ? reference.operation : bindings.join(', ');
+  const limitation = reference.resolution === 'unresolved' ? ' · target unresolved' : '';
+  return `${source} ${dependencyVerb(reference)} ${target}${detail ? ' (' + detail + ')' : ''}${limitation}.`;
 }

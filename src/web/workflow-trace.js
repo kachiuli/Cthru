@@ -1,14 +1,32 @@
-import { contractEvidenceLabel } from '../contract.js';
+import { communicationTypes, contractEvidenceLabel, operationsOnImportRoute } from '../contract.js';
 import { dependencyTypeLabel } from '../dependency-description.js';
 import { badge, button, esc, words } from './items.js';
 
-const stepTypes = new Set(['api', 'call', 'event', 'data-access']);
 const pageSize = 8;
+
+export function workflowStarts(records, selection, idx) {
+  const steps = records.filter(record => communicationTypes.has(record.type));
+  if (!selection || selection.kind === 'repository') return steps;
+  if (selection.kind === 'relationship') return steps.filter(step => step.id === selection.id);
+  if (selection.kind === 'edge' || selection.kind === 'connection' && selection.record.origin === 'extracted')
+    return operationsOnImportRoute(selection, steps, idx);
+  if (selection.kind === 'connection') {
+    const members = new Set(selection.record.members);
+    return steps.filter(step => members.has(step.id));
+  }
+  if (selection.kind === 'symbol') return steps.filter(step => step.sourceId === selection.id);
+  const files = new Set(idx.filesForNode(selection.id));
+  return steps.filter(step => {
+    if (step.sourceId === selection.id) return true;
+    const sourceFiles = idx.filesForNode(step.sourceId);
+    return sourceFiles.length > 0 && sourceFiles.every(id => files.has(id));
+  });
+}
 
 // The reader chooses each step. Sharing an endpoint is a way to find related
 // evidence, not proof that the two operations run in sequence.
 export function workflowChoices(records, path) {
-  const steps = records.filter(record => stepTypes.has(record.type));
+  const steps = records.filter(record => communicationTypes.has(record.type));
   const last = path.at(-1);
   if (!last) return { choices: steps, reason: steps.length ? '' : 'No communication steps have been investigated.' };
   if (last.stale) return { choices: [], reason: 'The evidence for this step needs a refresh.' };
@@ -21,9 +39,11 @@ export function workflowChoices(records, path) {
   return { choices, reason: choices.length ? '' : 'No further investigated step starts at this endpoint.' };
 }
 
-export function openWorkflowTrace({ records, idx, initialId, initialMembers, showDialog, readSource }) {
-  const byId = new Map(records.filter(record => stepTypes.has(record.type)).map(record => [record.id, record]));
-  const path = byId.has(initialId) ? [byId.get(initialId)] : [];
+export function openWorkflowTrace({ records, idx, selection, showDialog, readSource }) {
+  const byId = new Map(records.filter(record => communicationTypes.has(record.type)).map(record => [record.id, record]));
+  const path = byId.has(selection?.id) ? [byId.get(selection.id)] : [];
+  const starts = workflowStarts(records, selection, idx);
+  let scoped = Boolean(selection && selection.kind !== 'repository');
   const name = id => idx.getAny(id)?.title || id || 'Unknown endpoint';
   const sourcePath = id => idx.files.get(id)?.path || id;
   let offset = 0, query = '';
@@ -32,7 +52,7 @@ export function openWorkflowTrace({ records, idx, initialId, initialMembers, sho
   const host = document.querySelector('.workflow-trace');
   function render() {
     const last = path.at(-1);
-    const source = !path.length && initialMembers ? records.filter(record => initialMembers.includes(record.id)) : records;
+    const source = scoped && !path.length ? starts : records;
     const { choices, reason } = workflowChoices(source, path);
     const matches = choices.filter(record =>
       [record.operation, record.description, name(record.sourceId), name(record.targetId)].join(' ').toLowerCase().includes(query.toLowerCase()));
@@ -49,15 +69,19 @@ export function openWorkflowTrace({ records, idx, initialId, initialMembers, sho
         '</summary><pre></pre></details>').join('') + '</li>').join('');
     host.innerHTML = (timeline ? '<ol class="trace-path">' + timeline + '</ol>' : '') +
       (last ? '<button type="button" class="subtle-button" data-trace-back>Back one step</button>' : '') +
-      '<h3>' + (last && choices.length ? 'Continue from ' + esc(name(last.targetId)) : last ? 'Evidence ends here' : 'Choose a starting operation') + '</h3>' +
-      (reason ? '<p>' + esc(reason) + '</p>' + button('Prepare investigation request', 'contract-request', 'copy', 'button', last?.id || 'repository', last ? 'relationship' : 'repository') :
+      '<h3>' + (last && choices.length ? 'Continue from ' + esc(name(last.targetId)) : last ? 'Evidence ends here' :
+        scoped ? 'Investigated steps for ' + esc(selection.title) : 'Choose a starting operation') + '</h3>' +
+      (reason ? '<p>' + esc(scoped && !last ? 'No investigated starting step for this selection.' : reason) + '</p>' +
+        button('Prepare investigation request', 'contract-request', 'copy', 'button',
+          last?.id || (scoped ? selection.id : 'repository'), last ? 'relationship' : scoped ? selection.kind : 'repository') :
         '<p>' + (last ? 'Choose a related operation to inspect. A shared endpoint alone does not establish execution order.' :
           'Follow the calls, requests, events and data access investigated by your coding agent.') + '</p>' +
         (choices.length > pageSize || query ? '<label>Find an operation<input type="search" data-trace-search value="' + esc(query) + '"></label>' : '') +
         '<div class="trace-choices">' + (next || '<p>No matching operation.</p>') + '</div>' +
         (matches.length > pageSize ? '<div class="dialog-actions"><button type="button" data-prev ' + (offset ? '' : 'disabled') +
           '>Previous</button><span>' + (offset + 1) + '–' + (offset + page.length) + ' of ' + matches.length +
-          '</span><button type="button" data-next ' + (offset + page.length < matches.length ? '' : 'disabled') + '>Next</button></div>' : ''));
+          '</span><button type="button" data-next ' + (offset + page.length < matches.length ? '' : 'disabled') + '>Next</button></div>' : '')) +
+      (scoped ? '<button type="button" class="subtle-button" data-trace-all>Browse all workflows</button>' : '');
   }
   host.addEventListener('input', event => {
     if (!event.target.matches('[data-trace-search]')) return;
@@ -82,6 +106,7 @@ export function openWorkflowTrace({ records, idx, initialId, initialMembers, sho
     }
     if (control.dataset.step && byId.has(control.dataset.step)) path.push(byId.get(control.dataset.step));
     else if (control.hasAttribute('data-trace-back')) path.pop();
+    else if (control.hasAttribute('data-trace-all')) { scoped = false; path.length = 0; }
     else if (control.hasAttribute('data-prev')) { offset -= pageSize; render(); return; }
     else if (control.hasAttribute('data-next')) { offset += pageSize; render(); return; }
     else return;

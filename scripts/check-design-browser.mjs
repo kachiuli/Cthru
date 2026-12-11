@@ -207,26 +207,42 @@ async function exploreCheckout({ev, click}) {
   assert.match(await ev('document.querySelector("[data-lens-list=edges]").innerText'), /check\.mjs → checkout\/checkout\.js/);
   await click('[data-action=page][data-id="Architecture map"]');
   await click('.connections [data-action=trace-workflow]');
+  assert.equal(await ev('!!document.querySelector(\'[data-step="relationship:place-example-order"]\')'), false);
+  await click('[data-trace-all]');
   await click('[data-step="relationship:place-example-order"]');
   await click('[data-step="relationship:store-example-order"]');
   assert.match(await ev('document.querySelector(".workflow-trace").innerText'), /Evidence ends here/);
   await click('[data-source-step="1"][data-citation="0"]');
   await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("return submitOrder(order)"))'), 'cited Checkout implementation');
   await click('#dialog [data-action=close]');
+  await click('[data-action=search]');
+  await ev('(()=>{const input=document.querySelector("#search-query");input.value="receipt";input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+  const receiptChoice = 'Array.from(document.querySelectorAll("#search-results [data-kind=symbol]")).find(b=>b.querySelector("strong")?.textContent==="receipt")';
+  await until(() => ev('!!(' + receiptChoice + ')'), 'receipt function');
+  await ev(receiptChoice + '.click()');
+  await until(() => ev('document.querySelector(".connections")?.innerText.includes("receipt calls readReceipt in storage.js")'), 'exact function call on the map');
   await click('.connections [data-action=trace-workflow]');
+  assert.deepEqual(await ev('Array.from(document.querySelectorAll("[data-step]"), button=>button.dataset.step)'),
+    ['relationship:retrieve-example-receipt']);
   await click('[data-step="relationship:retrieve-example-receipt"]');
   await click('[data-source-step="0"][data-citation="0"]');
   await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("readReceipt"))'), 'cited receipt implementation');
   await click('#dialog [data-action=close]');
+  await click('.crumbs [data-id="repository"]');
+  await until(() => ev('document.querySelector(".crumbs [aria-current]").dataset.id === "repository"'), 'return to the application overview');
 }
 try {
   await session(async({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,screenshot,send})=>{
     await action('add-dependency');
+    assert.equal(await ev('document.querySelector("select[name=type] option[value=runtime-import]")?.textContent'), 'Runtime import',
+      'Design forms describe dependency types in human-readable language');
     assert.equal(await ev('Array.from(document.querySelectorAll("select[name=targetId] option"),o=>o.textContent).some(x=>x.includes("neverOpenedTarget"))'), false,
       'A declaration outside the visible area is not shipped in the opening design catalog');
     await ev('(()=>{const x=document.querySelector("[data-design-endpoint-search=targetId]");x.value="neverOpenedTarget";x.dispatchEvent(new Event("input",{bubbles:true}))})()');
     await until(()=>ev('Array.from(document.querySelectorAll("select[name=targetId] option"),o=>o.textContent).some(x=>x.includes("neverOpenedTarget"))'),
       'whole-repository endpoint search');
+    assert.match(await ev('Array.from(document.querySelectorAll("select[name=targetId] option"),o=>o.textContent).find(x=>x.includes("neverOpenedTarget"))'),
+      /neverOpenedTarget · Function/);
     assert.match(await ev('document.querySelector("[data-design-endpoint-status=targetId]").textContent'), /repository match/);
     await action('cancel-form');
     await ev('document.querySelector("[data-design-action=add-module]").focus()');
@@ -430,6 +446,26 @@ try {
     await until(() => ev('document.querySelectorAll(".design-report .design-change-state.implemented").length >= 2'), 'implemented import routes');
     assert.match(await ev('document.querySelector(".design-report").innerText'), /submitOrder/);
     assert.doesNotMatch(await ev('document.querySelector(".design-agent-result").textContent'), /Needs refresh/);
+    const proposedSelector = await until(() => ev('Array.from(document.querySelectorAll("[data-design-select-node]"),node=>node).find(node=>node.textContent.includes("Order Service"))?.dataset.designSelectNode'), 'verified Order Service node');
+    await click('[data-design-select-node="' + CSSescape(proposedSelector) + '"]');
+    const selectedBeforeEvidence = await ev('document.querySelector(".design-selection-inspector h3")?.textContent');
+    const verifiedEvidenceExpression = 'Array.from(document.querySelectorAll(".design-result-list>li")).find(item=>item.textContent.includes("One current dependency"))?.querySelector("[data-design-source]")';
+    const verifiedEvidence = await until(() => ev(verifiedEvidenceExpression + '?.outerHTML'), 'verified dependency evidence link');
+    assert.match(verifiedEvidence, /submitOrder|checkout\.js/);
+    await ev(verifiedEvidenceExpression + '.click()');
+    await until(() => ev('document.querySelector("#dialog[open] .source-code")?.innerText.includes("submitOrder")'), 'verified dependency source');
+    assert.equal(await ev('document.querySelector("#dialog .source-code>div:first-child>span")?.textContent'), '1');
+    await click('#dialog [data-action=close]');
+    assert.equal(await ev('document.querySelector(".design-selection-inspector h3")?.textContent'), selectedBeforeEvidence,
+      'Opening verified source evidence preserves the design selection');
+    await ev('document.querySelector(".design-agent-result")?.closest("details")?.setAttribute("open","")');
+    const assessmentEvidence = await until(() => ev('document.querySelector(".design-agent-result [data-design-source]")?.textContent'), 'agent assessment evidence link');
+    assert.match(assessmentEvidence, /services\/order-service\.js:1/);
+    await click('.design-agent-result [data-design-source]');
+    await until(() => ev('document.querySelector("#dialog[open] .source-code")?.innerText.includes("export { submitOrder }")'), 'agent-cited source');
+    await click('#dialog [data-action=close]');
+    assert.equal(await ev('document.querySelector(".design-selection-inspector h3")?.textContent'), selectedBeforeEvidence,
+      'Opening agent evidence preserves the active design and selection');
     const state = workspace.state();
     await workspace.saveRule([
       'id: unrelated-docs-rule',
@@ -444,8 +480,8 @@ try {
     await click('[data-action=refresh]');
     await until(() => ev('document.querySelector("#notice")?.innerText.includes("Loaded saved analysis and workspace rules")'),
       'workspace refresh after unrelated rule edit');
-    const assessmentAfterRule = await ev('document.querySelector(".design-agent-result")?.textContent || null');
-    assert.ok(assessmentAfterRule, 'The imported assessment remains visible after refreshing browser state.');
+    const assessmentAfterRule = await until(() => ev('document.querySelector(".design-agent-result")?.textContent'),
+      'the imported assessment in the refreshed verification report');
     assert.doesNotMatch(assessmentAfterRule, /Needs refresh/,
       'An unrelated rule edit does not invalidate cited design evidence');
     await action('checkpoint');

@@ -318,10 +318,34 @@ test('area dependency summaries separate internal references from boundary cross
   const view = { snapshot, agentAnalysis: { groups: [], roles: [], relationships: [], assessments: [] }, rules: [] };
   const idx = buildIndex(snapshot, view.agentAnalysis);
   const html = inspector(view, idx.getAny(component.id), idx);
-  assert.match(html, /Uses outside this area<\/span><strong>1 area via 1 reference/);
-  assert.match(html, /Used by outside areas<\/span><strong>1 area via 1 reference/);
+  assert.match(html, /Uses outside this area<\/span><strong>1 destination across 1 reference/);
+  assert.match(html, /Used by outside areas<\/span><strong>1 source across 1 reference/);
   assert.match(html, /Internal references<\/span><strong>1 reference/);
   assert.doesNotMatch(html, /Imports from here|Imports into here/);
+});
+
+test('area dependency summaries group confirmed external packages but retain unresolved importer locality', () => {
+  const file = (id, path) => ({ id, path, language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] });
+  const a = file('file:a', 'checkout/a.js');
+  const b = file('file:b', 'checkout/b.js');
+  const component = { id: 'component:checkout', name: 'checkout', path: 'checkout', fileIds: [a.id, b.id] };
+  const edge = (id, sourceId, specifier, resolution) => ({ id, sourceId, targetId: null, kind: 'import',
+    specifier, line: 1, resolution, moduleLoad: 'runtime', bindings: [] });
+  const snapshot = { name: 'external', revision: 'snapshot:external', files: [a, b], components: [component],
+    packages: [], edges: [
+      edge('edge:path-a', a.id, 'node:path', 'external'),
+      edge('edge:path-b', b.id, 'node:path', 'external'),
+      edge('edge:missing-a', a.id, './missing.js', 'unresolved'),
+      edge('edge:missing-b', b.id, './missing.js', 'unresolved'),
+    ] };
+  const analysis = { groups: [], roles: [], relationships: [], assessments: [] };
+  const idx = buildIndex(snapshot, analysis);
+  const html = inspector({ snapshot, agentAnalysis: analysis, rules: [] }, idx.getAny(component.id), idx);
+  assert.match(html, /Uses outside this area<\/span><strong>3 destinations across 4 references/);
+  assert.equal((html.match(/<code>node:path<\/code>/g) ?? []).length, 1);
+  assert.match(html, /<code>\.\/missing\.js from checkout\/a\.js<\/code>/);
+  assert.match(html, /<code>\.\/missing\.js from checkout\/b\.js<\/code>/);
 });
 
 test('package details keep every manifest role separate from observed imports', () => {

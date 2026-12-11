@@ -50,7 +50,11 @@
         "specifier": "../storage/storage.js",
         "line": 1,
         "bindings": [
-          "submitOrder"
+          {
+            "name": "submitOrder",
+            "typeOnly": false,
+            "explicitTypeOnly": false
+          }
         ],
         "basis": "extracted",
         "sourcePath": "checkout/checkout.js",
@@ -69,7 +73,11 @@
         "specifier": "../storage/storage.js",
         "line": 2,
         "bindings": [
-          "readReceipt"
+          {
+            "name": "readReceipt",
+            "typeOnly": false,
+            "explicitTypeOnly": false
+          }
         ],
         "basis": "extracted",
         "sourcePath": "checkout/checkout.js",

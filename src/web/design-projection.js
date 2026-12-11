@@ -1,7 +1,7 @@
 import { reconcileDesign } from '../design/document.js';
 import { isSemanticReference, referenceIdentityStatus } from '../design/reference-identity.js';
 import { words } from './items.js';
-import { dependencyBindingNames, dependencyBundleLabel, dependencyOperation } from '../dependency-description.js';
+import { dependencyBindingNames, dependencyBundleLabel, dependencyOperation, packageSpecifier } from '../dependency-description.js';
 
 const unique = values => [...new Set(values.filter(Boolean))];
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -17,11 +17,6 @@ function requestedContractMatches(desired, observed) {
     if (contractValues(desired[field]).length && !sameContractValues(desired[field], observed[field])) return false;
   }
   return true;
-}
-
-function identityRecord(reference) {
-  const bindings = dependencyBindingNames(reference);
-  return bindings.length ? { ...reference, bindings } : reference;
 }
 
 export function catalogIndex(catalog) {
@@ -49,7 +44,8 @@ export function catalogIndex(catalog) {
 
 export function originalRef(catalog, design, id) {
   const bound = design.bindings?.[id] ?? id;
-  return design.baseline?.refs?.[id] ?? catalogIndex(catalog).refById.get(bound) ?? null;
+  return design.referenceApprovals?.[id] ?? design.baseline?.refs?.[id] ??
+    catalogIndex(catalog).refById.get(bound) ?? null;
 }
 
 const reconciliationCache = new WeakMap();
@@ -60,6 +56,7 @@ export function projectionReconciliation(design, catalog) {
     design.baseline?.snapshotRevision,
     catalog.snapshotRevision,
     design.bindings,
+    design.referenceApprovals,
     design.baseline?.nodes,
     design.baseline?.refs,
   ]);
@@ -119,8 +116,8 @@ export function designProjection(design, catalog, mode = 'proposed') {
     }
     return current.some(item => {
       if (item.original?.stale || item.original?.basis === 'unresolved') return false;
-      const observed = identityRecord(item.original ?? item);
-      const comparable = identityRecord(desired);
+      const observed = item.original ?? item;
+      const comparable = desired;
       const selectedBinding = !isSemanticReference(comparable) && comparable.operation &&
         dependencyBindingNames(observed).includes(comparable.operation);
       if (selectedBinding) comparable.operation = undefined;
@@ -208,6 +205,10 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
   const anchor = id => {
     if (!id || id.startsWith('proposed:') || baseIds.has(id)) return id;
     const item = catalogById.get(id);
+    if (item?.kind === 'external' && !filter.trim()) {
+      const root = 'external:' + packageSpecifier(item.name);
+      if (baseIds.has(root)) return root;
+    }
     return ownerByFile.get(item?.fileId ?? id) ?? id;
   };
   const changedIds = unique([

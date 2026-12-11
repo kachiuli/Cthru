@@ -411,6 +411,39 @@
 .rule-relationships .notice p {
   margin: 7px 0 3px;
 }
+.dependency-context-group {
+  margin-top: 8px;
+  border: 1px solid #e6e4ef;
+  border-radius: 8px;
+  background: #fff;
+}
+.dependency-context-group > summary {
+  cursor: pointer;
+  padding: 10px 12px;
+  color: #505366;
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.dependency-context-group[open] > summary {
+  border-bottom: 1px solid #eeeef3;
+}
+.dependency-context-group .table-scroll {
+  margin: 0;
+  border: 0;
+  border-radius: 0 0 8px 8px;
+}
+.rule-dependency-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+.rule-dependency-pagination span {
+  color: var(--muted);
+  font-size: 11px;
+}
 .coverage-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

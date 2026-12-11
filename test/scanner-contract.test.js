@@ -192,13 +192,15 @@ test("records exact exports and treats declaration-file imports as type-only", a
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, "src"), { recursive: true });
   await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "exports-fixture" }));
-  await writeFile(path.join(root, "src", "types.ts"), "export interface Room { id: string }\n");
+  await writeFile(path.join(root, "src", "types.ts"),
+    "export interface Room { id: string }\nexport const roomVersion = 1;\n");
   await writeFile(
     path.join(root, "src", "index.ts"),
     [
       "export default function createRoom() { return {}; }",
       "export * as roomTypes from './types.js';",
       "export type { Room as PublicRoom } from './types.js';",
+      "export { roomVersion as publicRoomVersion } from './types.js';",
       "export const version = 1;",
       "export type RoomId = string;",
     ].join("\n"),
@@ -218,18 +220,33 @@ test("records exact exports and treats declaration-file imports as type-only", a
     { name: "default", localName: "createRoom", typeOnly: false, line: 1, source: null },
     { name: "roomTypes", localName: "*", typeOnly: false, line: 2, source: "./types.js" },
     { name: "PublicRoom", localName: "Room", typeOnly: true, line: 3, source: "./types.js" },
-    { name: "version", localName: "version", typeOnly: false, line: 4, source: null },
-    { name: "RoomId", localName: "RoomId", typeOnly: true, line: 5, source: null },
+    { name: "publicRoomVersion", localName: "roomVersion", typeOnly: false, line: 4, source: "./types.js" },
+    { name: "version", localName: "version", typeOnly: false, line: 5, source: null },
+    { name: "RoomId", localName: "RoomId", typeOnly: true, line: 6, source: null },
   ]);
 
   const declarationFile = snapshot.files.find((file) => file.path === "src/consumer.d.ts");
   const declarationEdges = snapshot.edges.filter((edge) => edge.sourceId === declarationFile.id);
   assert.equal(declarationEdges.length, 2);
   assert.ok(declarationEdges.every((edge) => edge.typeOnly));
+  const aliasedTypeExport = snapshot.edges.find((edge) =>
+    edge.sourceId === index.id && edge.kind === "re-export" && edge.typeOnly);
+  assert.deepEqual(aliasedTypeExport.bindings, [{
+    name: "PublicRoom", imported: "Room", exported: "PublicRoom",
+    typeOnly: true, explicitTypeOnly: true,
+  }]);
+  const aliasedValueExport = snapshot.edges.find((edge) =>
+    edge.sourceId === index.id && edge.kind === "re-export" && !edge.typeOnly &&
+    edge.bindings.some((binding) => binding.exported === "publicRoomVersion"));
+  assert.deepEqual(aliasedValueExport.bindings, [{
+    name: "publicRoomVersion", imported: "roomVersion", exported: "publicRoomVersion",
+    typeOnly: false, explicitTypeOnly: false,
+  }]);
 
   const legacy = await scanLegacy(root);
   const legacyIndex = legacy.files.find((file) => file.path === "src/index.ts");
-  assert.deepEqual(legacyIndex.exports, ["PublicRoom", "RoomId", "default", "roomTypes", "version"]);
+  assert.deepEqual(legacyIndex.exports,
+    ["PublicRoom", "RoomId", "default", "publicRoomVersion", "roomTypes", "version"]);
   assert.equal(legacyIndex.exports.includes("createRoom"), false);
 });
 

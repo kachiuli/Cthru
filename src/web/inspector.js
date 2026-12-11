@@ -11,7 +11,7 @@ import {
   itemLink,
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
-import { contractEvidenceLabel } from "../contract.js";
+import { communicationTypes, contractEvidenceLabel, operationsOnImportRoute } from "../contract.js";
 import { resolutionSummary } from "../resolution-status.js";
 import {
   dependencyBindingLabel,
@@ -19,6 +19,7 @@ import {
   dependencyBundleLabel,
   dependencyDetail,
   dependencyOperation,
+  packageSpecifier,
   dependencyRoute,
   dependencyTypeLabel,
   dependencyVerb,
@@ -92,9 +93,18 @@ function dependencyPartner(edge, direction, idx) {
   const item = endpoint?.kind === "file" && endpoint.parentKind !== "repository"
     ? idx.get(endpoint.parentKind, endpoint.parentId) ?? endpoint
     : endpoint;
-  const key = item?.id || id ||
-    `${edge.sourceId ?? "unknown-source"}:${edge.resolution ?? "unresolved"}:${edge.specifier}`;
-  return { item, key, label: item?.file?.path ?? item?.title ?? edge.specifier ?? key };
+  const external = !id && edge.resolution === "external";
+  const externalName = external ? packageSpecifier(edge.specifier) : null;
+  // A resolved external package is one dependency even when several source
+  // files use it. Unresolved paths retain the importer because equal relative
+  // specifiers do not establish a shared target.
+  const key = item?.id || id || (external ? `external:${externalName}` :
+    `${edge.sourceId ?? "unknown-source"}:${edge.resolution ?? "unresolved"}:${edge.specifier}`);
+  const unresolvedSource = !item && !external
+    ? idx.files.get(edge.sourceId)?.path ?? edge.sourceId ?? "unknown source"
+    : null;
+  const label = item?.file?.path ?? item?.title ?? externalName ?? edge.specifier ?? key;
+  return { item, key, label: unresolvedSource ? `${label} from ${unresolvedSource}` : label };
 }
 
 function dependencyPartners(edges, direction, idx) {
@@ -110,28 +120,27 @@ function dependencyPartners(edges, direction, idx) {
   return `<ul class="plain-list">${sorted.slice(0, 8).map(group => {
       const types = [...new Set(group.edges.map(dependencyTypeLabel))].join(" · ");
       const target = group.item ? itemLink(group.item, group.label) : `<code>${esc(group.label)}</code>`;
-      return `<li>${target}<small>${esc(types)} · ${group.edges.length} ${group.edges.length === 1 ? "reference" : "references"}</small></li>`;
+      const specifiers = [...new Set(group.edges.map(edge => edge.specifier).filter(Boolean))];
+      const subpaths = specifiers.length > 1
+        ? `<small>Entry points: ${specifiers.slice(0, 3).map(esc).join(" · ")}${specifiers.length > 3 ? ` · +${specifiers.length - 3} more` : ""}</small>`
+        : "";
+      return `<li>${target}<small>${esc(types)} · ${group.edges.length} ${group.edges.length === 1 ? "reference" : "references"}</small>${subpaths}</li>`;
     }).join("")}</ul>${sorted.length > 8
-      ? `<p>Showing 8 of ${sorted.length} areas.</p>${button("Browse all dependencies", "contract-overflow", "list-tree", "subtle-button")}`
+      ? `<p>Showing 8 of ${sorted.length} dependencies.</p>${button("Browse all dependencies", "contract-overflow", "list-tree", "subtle-button")}`
       : ""}`;
 }
 
 function dependencyContext(edges, ids, idx) {
   const { internal, outgoing, incoming } = dependencyPartitions(edges, ids);
-  const summary = (partnerCount, referenceCount) =>
-    `${partnerCount} ${partnerCount === 1 ? "area" : "areas"} via ${referenceCount} ${referenceCount === 1 ? "reference" : "references"}`;
+  const summary = (partnerCount, referenceCount, partnerLabel) =>
+    `${partnerCount} ${partnerLabel}${partnerCount === 1 ? "" : "s"} across ${referenceCount} ${referenceCount === 1 ? "reference" : "references"}`;
   return section("Dependencies",
-    row("Uses outside this area", summary(new Set(outgoing.map(edge => dependencyPartner(edge, "outgoing", idx).key)).size, outgoing.length)) +
+    row("Uses outside this area", summary(new Set(outgoing.map(edge => dependencyPartner(edge, "outgoing", idx).key)).size, outgoing.length, "destination")) +
     dependencyPartners(outgoing, "outgoing", idx) +
-    row("Used by outside areas", summary(new Set(incoming.map(edge => dependencyPartner(edge, "incoming", idx).key)).size, incoming.length)) +
+    row("Used by outside areas", summary(new Set(incoming.map(edge => dependencyPartner(edge, "incoming", idx).key)).size, incoming.length, "source")) +
     dependencyPartners(incoming, "incoming", idx) +
     row("Internal references", `${internal.length} ${internal.length === 1 ? "reference" : "references"}`));
 }
-
-const packageSpecifier = value => {
-  const parts = String(value ?? "").split("/");
-  return parts[0]?.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
-};
 
 const dependencyRole = field => ({
   dependencies: "Runtime dependency",
@@ -180,7 +189,6 @@ function interpretationDetails(record, idx, prefix = "") {
     )}${section("Supporting source", evidenceList(record.evidence, idx))}`;
 }
 
-const CONTRACT_TYPES = new Set(["call", "api", "event", "data-access"]);
 const CONTRACT_LIMIT = 8;
 
 const contractSideLabels = (type) =>
@@ -249,17 +257,7 @@ function unexplainedConnection(item) {
 
 function relatedInvestigatedOperations(view, item, idx) {
   if (item.kind !== "edge" && (item.kind !== "connection" || item.record.origin === "agent")) return "";
-  const extracted = item.kind === "edge"
-    ? [item.record]
-    : (item.record.members ?? []).map(id => idx.get("edge", id)?.record).filter(Boolean);
-  const sourceFiles = new Set(extracted.map(record => record.sourceId).filter(Boolean));
-  const targetFiles = new Set(extracted.map(record => record.targetId).filter(Boolean));
-  if (!sourceFiles.size || !targetFiles.size) return "";
-  const touches = (nodeId, expected) => idx.filesForNode(nodeId).some(fileId => expected.has(fileId));
-  const related = (view.agentAnalysis?.relationships ?? []).filter(record =>
-    CONTRACT_TYPES.has(record.type) && record.targetId && record.evidence?.length && record.basis !== "unresolved" &&
-    touches(record.sourceId, sourceFiles) && touches(record.targetId, targetFiles)
-  );
+  const related = operationsOnImportRoute(item, view.agentAnalysis?.relationships ?? [], idx);
   if (!related.length) return "";
   const shown = related.slice(0, 6).map(record => {
     const relationship = idx.get("relationship", record.id);
@@ -313,7 +311,7 @@ function renderContracts(view, item, idx, selectedFileIds) {
   if (["relationship", "connection", "edge"].includes(item.kind)) return { html: "", hasContracts: false };
   const selected = new Set(selectedFileIds);
   const contexts = (view.agentAnalysis?.relationships ?? [])
-    .filter((record) => CONTRACT_TYPES.has(record.type))
+    .filter((record) => communicationTypes.has(record.type))
     .map((record) => {
       const membership = endpointMembership(record, item, selected, idx);
       return { record, membership, direction: contractDirection(record, membership) };
@@ -691,13 +689,13 @@ function structuralFacts(item, idx, view, subjects) {
     html += `<p class="intro">${item.kind === "unresolved" ? "This reference could not be resolved against the current snapshot." : "This dependency resolves outside the scanned repository."}</p>`;
     html += section(
       "Reference",
-      row("Specifier", item.title) + row("State", words(item.kind)),
+      row(item.kind === "external" ? "Dependency" : "Specifier", item.title) + row("State", words(item.kind)),
     );
     const references = record.references?.length ? record.references : [record];
     const sources = references.map(reference => {
       const source = idx.get("file", reference.sourceId);
       if (!source) return "";
-      return `<p>${itemLink(source, source.file.path)}<small>${esc(dependencyDetail(reference))}</small></p>` +
+      return `<p>${itemLink(source, source.file.path)}<small>${esc(dependencyDetail(reference, {includeSpecifier: true}))}</small></p>` +
         sourceButton({ fileId: reference.sourceId, startLine: reference.line, endLine: reference.line }, idx);
     }).join("");
     if (sources) html += section("Source dependency references", sources);

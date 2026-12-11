@@ -62,6 +62,22 @@ test('directory relationship shows both endpoints and its citation while rules f
   assert.doesNotMatch(html, /documentation-only-rule/);
 });
 
+test('rule cards count each evaluation status and governed files that were not checked', () => {
+  const { view, idx, client } = fixture();
+  const rule = view.rules[0];
+  const selectedFiles = idx.filesForNode(client);
+  rule.evaluation.scope = selectedFiles.slice(0, 4).map(fileId => ({ fileId, status: 'applies', reason: 'Included' }));
+  rule.evaluation.evaluations = [
+    { fileId: selectedFiles[0], status: 'no-violation-found', statusLabel: 'No violation found' },
+    { fileId: selectedFiles[1], status: 'no-violation-found', statusLabel: 'No violation found' },
+    { fileId: selectedFiles[2], status: 'not-evaluated', statusLabel: 'Not evaluated' },
+  ];
+  const html = renderLens(view, 'Codebase', idx.getAny(client), idx);
+  assert.match(html, /4 governed/);
+  assert.match(html, /2 no violation found/);
+  assert.equal((html.match(/2 not evaluated/g) ?? []).length, 1);
+});
+
 test('a selected structural connection names each route before related dependencies', () => {
   const { view, idx, client } = fixture();
   view.snapshot.edges[0].bindings = [{ name: 'loadHandler' }];

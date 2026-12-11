@@ -8,6 +8,60 @@ const strings = value => (Array.isArray(value) ? value : value == null ? [] : [v
   .map(item => String(item).trim()).filter(Boolean).sort();
 /** @param {unknown} left @param {unknown} right */
 const sameStrings = (left, right) => JSON.stringify(strings(left)) === JSON.stringify(strings(right));
+
+/** @param {string | import('../dependency.types.js').Binding} binding */
+function bindingName(binding) {
+  return typeof binding === 'string'
+    ? binding
+    : binding.local ?? binding.exported ?? binding.name ?? binding.imported ?? '';
+}
+
+/** @param {import('../dependency.types.js').Binding} binding */
+function bindingHasAliasIdentity(binding) {
+  const visible = binding.local ?? binding.exported ?? binding.name;
+  return Boolean(binding.imported && visible && binding.imported !== visible);
+}
+
+/** @param {import('../dependency.types.js').Binding} binding */
+function structuredBinding(binding) {
+  return Object.fromEntries(Object.entries({
+    imported: binding.imported,
+    local: binding.local,
+    exported: binding.exported,
+    name: binding.name,
+    typeOnly: binding.typeOnly,
+    explicitTypeOnly: binding.explicitTypeOnly,
+  }).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * Old design files stored only the visible local name. That identity remains
+ * usable for an unaliased import, while an alias must be reviewed because its
+ * exported source name cannot be recovered from the old document.
+ * @param {Reference} saved
+ * @param {Reference} current
+ */
+export function referenceBindingIdentityStatus(saved, current) {
+  if (!saved.bindings) return 'matched';
+  const left = saved.bindings ?? [], right = current.bindings ?? [];
+  const leftNames = left.map(bindingName).filter(Boolean).sort();
+  const rightNames = right.map(bindingName).filter(Boolean).sort();
+  if (JSON.stringify(leftNames) !== JSON.stringify(rightNames)) return 'different';
+  const leftLegacy = left.some(binding => typeof binding === 'string');
+  const rightLegacy = right.some(binding => typeof binding === 'string');
+  if (leftLegacy || rightLegacy) {
+    const structured = [...left, ...right].filter(binding => typeof binding !== 'string');
+    const sourceChanged = Boolean(saved.sourceHash && current.sourceHash &&
+      saved.sourceHash !== current.sourceHash);
+    return structured.some(bindingHasAliasIdentity) || sourceChanged ? 'uncertain' : 'matched';
+  }
+  /** @param {import('../dependency.types.js').Binding[]} values */
+  const canonical = values => values.map(structuredBinding)
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const leftStructured = left.filter(binding => typeof binding !== 'string');
+  const rightStructured = right.filter(binding => typeof binding !== 'string');
+  return JSON.stringify(canonical(leftStructured)) === JSON.stringify(canonical(rightStructured)) ? 'matched' : 'different';
+}
 /** @param {Citation[] | undefined} left @param {Citation[] | undefined} right */
 const sameEvidence = (left, right) => JSON.stringify((left ?? []).map(item => ({
   fileId: item.fileId,
@@ -48,7 +102,8 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
   const targetId = Object.hasOwn(mapped, 'targetId') ? mapped.targetId : saved.targetId;
   if (sourceId !== current.sourceId || (targetId ?? null) !== (current.targetId ?? null)) return 'different';
   if (saved.specifier && saved.specifier !== current.specifier) return 'different';
-  if (saved.bindings && !sameStrings(saved.bindings, current.bindings)) return 'different';
+  const bindings = referenceBindingIdentityStatus(saved, current);
+  if (bindings !== 'matched') return bindings;
 
   if (!SEMANTIC_TYPES.has(saved.type ?? '')) {
     if (saved.operation && saved.operation !== current.operation) return 'different';
@@ -75,7 +130,13 @@ export function referenceIdentityLabel(reference) {
   const type = new Map([['api', 'API'], ['call', 'Call'], ['event', 'Event'], ['data-access', 'Data-access']]).get(reference?.type ?? '') ??
     (reference?.type?.includes('import') ? 'Import' : 'Dependency');
   if (reference?.operation) return `${type} operation “${reference.operation}”`;
-  const bindings = strings(reference?.bindings);
+  const bindings = (reference?.bindings ?? []).map(binding => {
+    if (typeof binding === 'string') return binding;
+    const visible = binding.local ?? binding.exported ?? binding.name;
+    return binding.imported && visible && binding.imported !== visible
+      ? `${binding.imported} as ${visible}`
+      : visible ?? binding.imported ?? '';
+  }).filter(Boolean).sort();
   if (bindings.length) return `${type} binding${bindings.length === 1 ? '' : 's'} “${bindings.join(', ')}”`;
   if (reference?.description) return `${type} relationship “${reference.description}”`;
   if (reference?.specifier) return `${type} from “${reference.specifier}”`;

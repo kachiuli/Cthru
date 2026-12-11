@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  approveReferenceBinding,
   captureBaseline,
   DesignDocumentError,
   MAX_DESIGN_BYTES,
@@ -81,6 +82,141 @@ test('capturing more context preserves the original baseline and rejects a reuse
   assert.deepEqual(design.baseline, original);
 });
 
+test('structured aliases preserve exported identity while legacy aliases require review', () => {
+  const aliased = {
+    id: 'edge:aliased', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'runtime-import', specifier: './storage.js',
+    bindings: [{ name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt', typeOnly: false }],
+  };
+  const aliasedCatalog = { ...catalog, refs: [aliased] };
+  const design = newDesign(aliasedCatalog);
+  captureBaseline(design, aliasedCatalog, [aliased.id]);
+  assert.deepEqual(design.baseline.refs[aliased.id].bindings, aliased.bindings);
+
+  const changed = { ...aliased, bindings: [{
+    name: 'readReceipt', imported: 'emptyReceipt', local: 'readReceipt', typeOnly: false,
+  }] };
+  const conflict = reconcileDesign(design, { ...aliasedCatalog, snapshotRevision: 'sha256:changed', refs: [changed] });
+  assert.equal(conflict.refs[aliased.id].status, 'conflicting');
+
+  const legacy = structuredClone(design);
+  legacy.baseline.refs[aliased.id].bindings = ['readReceipt'];
+  const review = reconcileDesign(legacy, { ...aliasedCatalog, snapshotRevision: 'sha256:changed', refs: [changed] });
+  assert.equal(review.refs[aliased.id].status, 'requires-review');
+
+  const simple = { ...aliased, bindings: [{ name: 'readReceipt', typeOnly: false }] };
+  const legacySimple = structuredClone(legacy);
+  const matched = reconcileDesign(legacySimple, {
+    ...aliasedCatalog, snapshotRevision: 'sha256:changed', refs: [simple],
+  });
+  assert.equal(matched.refs[aliased.id].status, 'matched');
+});
+
+test('a changed source keeps a legacy binding under review even when its current import is unaliased', () => {
+  const reference = {
+    id: 'edge:legacy-receipt', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'runtime-import', kind: 'import', specifier: './storage.js', sourceHash: 'sha256:before',
+    bindings: ['readReceipt'],
+  };
+  const legacyCatalog = { ...catalog, refs: [reference] };
+  const design = newDesign(legacyCatalog);
+  captureBaseline(design, legacyCatalog, [reference.id]);
+  const unaliased = {
+    ...reference, sourceHash: 'sha256:after',
+    bindings: [{ name: 'readReceipt', typeOnly: false, explicitTypeOnly: false }],
+  };
+
+  const review = reconcileDesign(design, {
+    ...legacyCatalog, snapshotRevision: 'sha256:changed', refs: [unaliased],
+  });
+  assert.equal(review.refs[reference.id].status, 'requires-review');
+
+  const unchanged = reconcileDesign(design, {
+    ...legacyCatalog,
+    refs: [{ ...unaliased, sourceHash: reference.sourceHash }],
+  });
+  assert.equal(unchanged.refs[reference.id].status, 'matched');
+});
+
+test('a saved manual reference binding does not certify later alias drift', () => {
+  const reference = {
+    id: 'edge:legacy-id', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'runtime-import', kind: 'import', specifier: './storage.js',
+    bindings: [{ name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt', typeOnly: false }],
+  };
+  const aliasCatalog = { ...catalog, refs: [reference] };
+  const design = newDesign(aliasCatalog);
+  captureBaseline(design, aliasCatalog, [reference.id]);
+  design.bindings[reference.id] = 'edge:manually-selected';
+
+  const result = reconcileDesign(design, {
+    ...aliasCatalog,
+    snapshotRevision: 'sha256:changed',
+    refs: [{
+      ...reference, id: 'edge:manually-selected',
+      bindings: [{ name: 'readReceipt', imported: 'emptyReceipt', local: 'readReceipt', typeOnly: false }],
+    }],
+  });
+  assert.equal(result.refs[reference.id].status, 'conflicting');
+  assert.match(result.refs[reference.id].detail, /manually selected.*different import binding/i);
+});
+
+test('an explicit alias approval round-trips without replacing history and detects later drift', () => {
+  const original = {
+    id: 'edge:legacy-receipt', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'runtime-import', kind: 'import', specifier: './storage.js', sourceHash: 'sha256:before',
+    bindings: ['readReceipt'],
+  };
+  const baselineCatalog = { ...catalog, refs: [original] };
+  const design = newDesign(baselineCatalog);
+  captureBaseline(design, baselineCatalog, [original.id]);
+  const approved = {
+    ...original, id: 'edge:current-receipt', sourceHash: 'sha256:current',
+    bindings: [{
+      name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt',
+      typeOnly: false, explicitTypeOnly: false,
+    }],
+  };
+  const currentCatalog = {
+    ...baselineCatalog, snapshotRevision: 'sha256:current', refs: [approved],
+  };
+  assert.equal(reconcileDesign(design, currentCatalog).refs[original.id].status, 'requires-review');
+
+  approveReferenceBinding(design, original.id, approved);
+  const reopened = validateDesign(JSON.parse(JSON.stringify(design)));
+  assert.deepEqual(reopened.baseline.refs[original.id].bindings, ['readReceipt'],
+    'the historical baseline stays unchanged');
+  assert.deepEqual(reopened.referenceApprovals[original.id].bindings, approved.bindings);
+  assert.equal(reconcileDesign(reopened, currentCatalog).refs[original.id].status, 'matched');
+  const historicalBaseline = structuredClone(reopened.baseline);
+  captureBaseline(reopened, currentCatalog, [original.id], { parallel: true });
+  const editedAndReopened = validateDesign(JSON.parse(JSON.stringify(reopened)));
+  assert.deepEqual(editedAndReopened.baseline, historicalBaseline,
+    'editing by the original selected ID does not replace or duplicate the baseline');
+
+  const drifted = {
+    ...approved,
+    bindings: [{
+      name: 'readReceipt', imported: 'emptyReceipt', local: 'readReceipt',
+      typeOnly: false, explicitTypeOnly: false,
+    }],
+  };
+  const driftCatalog = {
+    ...currentCatalog, snapshotRevision: 'sha256:drift', refs: [drifted],
+  };
+  const drift = reconcileDesign(editedAndReopened, driftCatalog);
+  assert.equal(drift.refs[original.id].status, 'conflicting');
+  assert.match(drift.refs[original.id].detail, /explicitly approved dependency.*different/i);
+  const shifted = { ...approved, id: 'edge:next-ordinal' };
+  const shiftedCatalog = { ...driftCatalog, refs: [drifted, shifted] };
+  assert.equal(reconcileDesign(editedAndReopened, shiftedCatalog).refs[original.id].id, shifted.id);
+  captureBaseline(editedAndReopened, shiftedCatalog, [original.id]);
+  assert.throws(
+    () => captureBaseline(editedAndReopened, driftCatalog, [original.id]),
+    /now identifies different dependency details/,
+  );
+});
+
 test('validation rejects unknown fields, unsafe keys, malformed drafts, and oversized files', () => {
   const design = newDesign(catalog);
   assert.throws(() => validateDesign({ ...design, surprise: true }), DesignDocumentError);
@@ -99,6 +235,10 @@ test('validation rejects unknown fields, unsafe keys, malformed drafts, and over
   const duplicateRule = JSON.parse(JSON.stringify(design));
   duplicateRule.governance.ruleIds = ['layers', 'layers'];
   assert.throws(() => validateDesign(duplicateRule), /duplicate IDs/);
+  const malformedBinding = newDesign(catalog);
+  captureBaseline(malformedBinding, catalog, ['edge:submit']);
+  malformedBinding.baseline.refs['edge:submit'].bindings = [{ typeOnly: false }];
+  assert.throws(() => validateDesign(malformedBinding), /identify a dependency binding/);
   const huge = JSON.parse(JSON.stringify(design));
   huge.intent.notes = 'x'.repeat(MAX_DESIGN_BYTES);
   assert.throws(() => validateDesign(huge), /larger than 2 MiB/);

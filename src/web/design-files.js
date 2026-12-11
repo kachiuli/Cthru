@@ -166,7 +166,9 @@ export function createDesignFiles(repositoryKey, options = {}) {
       if (!doc) throw new Error('Open or create a design first.');
       const next = structuredClone(doc);
       mutator(next);
-      const intentFields = ['name','status','intent','modules','changes','bindings','governance'];
+      const intentFields = [
+        'name','status','intent','modules','changes','bindings','referenceApprovals','governance',
+      ];
       const changedIntent = intentFields.some(field => JSON.stringify(next[field]) !== JSON.stringify(doc[field]));
       if (JSON.stringify(next) === JSON.stringify(doc)) return false;
       if (changedIntent) next.revision++;

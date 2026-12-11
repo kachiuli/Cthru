@@ -1,5 +1,6 @@
 import { reconcileDesign } from './document.js';
 import { referenceIdentityLabel, referenceIdentityStatus } from './reference-identity.js';
+import { dependencyBindingNames } from '../dependency-description.js';
 import { ruleScopeForPath } from '../server/rules.js';
 
 const IMPLEMENTED = 'implemented';
@@ -51,8 +52,9 @@ function referenceEquivalent(reference, candidate, endpoints = null) {
   if (!reference || !candidate) return false;
   if (reference.type === 'unknown') return false;
   if (reference.type !== candidate.type) return false;
-  if (reference.operation && ['import','runtime-import','type-import'].includes(candidate.type) &&
-      (candidate.bindings ?? []).includes(reference.operation)) {
+  if (reference.operation && !reference.bindings?.length &&
+      ['import','runtime-import','type-import'].includes(candidate.type) &&
+      dependencyBindingNames(candidate).includes(reference.operation)) {
     return candidate.sourceId === (endpoints?.sourceId ?? reference.sourceId) &&
       candidate.targetId === (endpoints?.targetId ?? reference.targetId) &&
       (!reference.specifier || candidate.specifier === reference.specifier);
@@ -340,7 +342,12 @@ function designWarnings(design, catalog) {
 }
 
 function selectedBaseline(change, design) {
-  return (change.refIds ?? []).map(id => ({ id, reference: design.baseline?.refs?.[id] ?? null }));
+  return (change.refIds ?? []).map(id => ({
+    // Keep the original ID as the reconciliation key while using an explicitly
+    // approved current signature for identity and redirect verification.
+    id,
+    reference: design.referenceApprovals?.[id] ?? design.baseline?.refs?.[id] ?? null,
+  }));
 }
 
 function desiredReference(change, baseline = {}) {

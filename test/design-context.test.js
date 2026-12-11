@@ -68,9 +68,9 @@ test('observed design catalog is portable and preserves distinct dependency prov
   assert.equal(catalog.nodes.find(node => node.id === checkout.id).responsibility, 'Coordinates checkout.');
   assert.equal(catalog.nodes.find(node => node.id === checkout.id).lineCount, 12);
   assert.deepEqual(catalog.refs.filter(ref => ref.sourceId === checkout.id).map(ref => [ref.id, ref.type, ref.bindings]), [
-    ['edge:submit', 'runtime-import', ['submitOrder']],
-    ['edge:receipt', 'runtime-import', ['getReceipt']],
-    ['edge:model', 'type-import', ['Receipt']],
+    ['edge:submit', 'runtime-import', [{ name: 'submitOrder', typeOnly: false }]],
+    ['edge:receipt', 'runtime-import', [{ name: 'getReceipt', typeOnly: false }]],
+    ['edge:model', 'type-import', [{ name: 'Receipt', typeOnly: true }]],
   ]);
   assert.equal(catalog.refs.find(ref => ref.id === 'relationship:save').type, 'call');
   assert.deepEqual(catalog.refs.find(ref => ref.id === 'relationship:save').evidence, [{fileId:checkout.id,startLine:1,endLine:4}]);

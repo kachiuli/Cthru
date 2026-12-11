@@ -63,9 +63,11 @@ The opening map shows the main applications and modules. **Show all areas** brin
 
 Read a connection from left to right in its detail row. For example, Checkout **imports from** Storage. The two rows underneath name `submitOrder` and `readReceipt`, each with its source line. A module's **Uses** and **Used by** counts cover its boundary. **Internal references** stay inside the selected module. In **Static analysis**, the selected arrow's own references appear first, followed by related dependencies.
 
+An external package can have several entry points. For example, `react` and `react/jsx-runtime` share a package node. Open its underlying references to see which entry point each file uses. For an aliased import such as `savedReceipt as readReceipt`, the design editor shows both the exported name and the name used in the importing file.
+
 Explore and Design show the same distinction between a dependency crossing a module boundary and imports inside it. Select the module to explore its internal references. Where canvas labels would collide, select the arrow or open **Connections** for its full description. The import inspector also links to investigated operations between the same areas, with their own evidence.
 
-Choose **Follow a workflow** to read investigated calls, requests, events and data access one step at a time. Open the cited source, then choose a step beginning at the receiving endpoint. The trace shows where the evidence ends or needs refreshing. You can ask your existing coding agent to investigate that gap.
+Choose **Follow a workflow** on a function to see the investigated steps starting there. For example, selecting `receipt` shows its call to `readReceipt` in `storage.js`. Open the cited source, then choose a step beginning at the receiving endpoint. **Browse all workflows** widens the starting list to the repository. On an import, the trace offers independently investigated operations on that file-to-file route.
 
 Click or tap a package, folder, or feature to open it. A count on the node tells you what is inside. Click a file to see its declarations, then a class to see its methods. To inspect a container while keeping the surrounding map on screen, choose **Details** on the node. Selecting a leaf function or a connection opens its inspector. Keyboard users can Tab to the same controls and activate them with Enter or Space.
 

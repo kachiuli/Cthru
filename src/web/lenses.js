@@ -92,16 +92,21 @@ function ruleCards(view, category, fileIds, query, focused) {
         (scope) => scope.status === "applies",
       ).length;
       const excluded = selected.length - included;
+      const governedIds = new Set(selected.filter(scope => scope.status === "applies").map(scope => scope.fileId));
       const relevantEvaluations = entry.evaluation.evaluations.filter(
-        (result) => ids.has(result.fileId),
+        (result) => governedIds.has(result.fileId) && result.status !== "not-evaluated",
       );
-      const statuses = [
-        ...new Set(relevantEvaluations.map((result) => result.statusLabel)),
-      ];
+      const statuses = new Map();
+      for (const result of relevantEvaluations) {
+        const label = result.statusLabel ?? words(result.status);
+        statuses.set(label, (statuses.get(label) ?? 0) + 1);
+      }
+      const evaluatedFiles = new Set(relevantEvaluations.map(result => result.fileId));
+      const notChecked = [...governedIds].filter(fileId => !evaluatedFiles.has(fileId)).length;
       return `<article class="lens-card">
         <header>${button(entry.rule.title, "rule", "notebook-tabs", "text-link", entry.rule.id)}${entry.stale ? badge("Last valid version", "amber") : ""}</header>
         <p>${esc(entry.rule.requirement)}</p>
-        <div class="lens-summary"><span>${included} included</span><span>${excluded} excluded</span>${statuses.map((status) => `<span>${esc(status)}</span>`).join("")}</div>
+        <div class="lens-summary"><span>${included} governed</span><span>${excluded} excluded</span>${[...statuses].map(([status, count]) => `<span>${count} ${esc(status).toLowerCase()}</span>`).join("")}${notChecked ? `<span>${notChecked} not evaluated</span>` : ""}</div>
       </article>`;
     })
     .join("");

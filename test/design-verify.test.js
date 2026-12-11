@@ -167,6 +167,47 @@ test('redirect verification tolerates ordinal reuse by a provably distinct prese
   assert.deepEqual(report.results.slice(0, 3).map(item => item.status), ['implemented', 'implemented', 'implemented']);
 });
 
+test('a redirect uses an explicitly approved alias signature rather than its legacy visible name', () => {
+  const value = design();
+  value.bindings['proposed:order-service'] = service.id;
+  value.baseline.refs[submit.id] = {
+    ...value.baseline.refs[submit.id], bindings: ['readReceipt'], operation: undefined,
+  };
+  value.changes = [{
+    id: 'change:redirect-approved', kind: 'redirect', targetId: 'proposed:order-service',
+    refIds: [submit.id],
+  }];
+  value.referenceApprovals = {
+    [submit.id]: {
+      ...value.baseline.refs[submit.id], id: 'edge:approved-receipt', operation: 'savedReceipt',
+      bindings: [{
+        name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt', typeOnly: false,
+      }],
+    },
+  };
+  value.bindings[submit.id] = 'edge:approved-receipt';
+  const moved = {
+    id: 'edge:moved-receipt', sourceId: checkout.id, targetId: service.id,
+    type: 'runtime-import', operation: 'savedReceipt',
+    bindings: [{
+      name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt', typeOnly: false,
+    }],
+  };
+  const good = verifyDesign(value, catalog([moved, receipt], true)).results
+    .find(item => item.id === 'change:redirect-approved');
+  assert.equal(good.status, 'implemented');
+
+  const wrongExport = {
+    ...moved,
+    bindings: [{
+      name: 'otherReceipt', imported: 'savedReceipt', local: 'otherReceipt', typeOnly: false,
+    }],
+  };
+  const drift = verifyDesign(value, catalog([wrongExport, receipt], true)).results
+    .find(item => item.id === 'change:redirect-approved');
+  assert.equal(drift.status, 'outstanding');
+});
+
 test('a redirect reports a missing unaffected parallel reference as conflicting', () => {
   const value = design();
   value.bindings['proposed:order-service'] = service.id;
@@ -188,6 +229,24 @@ test('ambiguous dependency matches require review instead of claiming implementa
     { id: 'relationship:b', sourceId: service.id, targetId: storage.id, type: 'api', operation: 'POST /b' },
   ], true));
   assert.equal(report.results.find(item => item.id === 'change:add').status, 'requires-review');
+});
+
+test('an import operation can match a structured scanner binding', () => {
+  const value = design();
+  value.bindings['proposed:order-service'] = service.id;
+  value.changes = [{
+    id: 'change:add-import', kind: 'add', sourceId: service.id, targetId: storage.id,
+    type: 'runtime-import', operation: 'storeOrder', refIds: [],
+  }];
+  const observed = {
+    id: 'edge:service-storage', sourceId: service.id, targetId: storage.id,
+    type: 'runtime-import', specifier: '../storage/orders.js',
+    bindings: [{ name: 'save', imported: 'storeOrder', local: 'save', typeOnly: false }],
+  };
+  const result = verifyDesign(value, catalog([observed], true)).results
+    .find(item => item.id === 'change:add-import');
+  assert.equal(result.status, 'implemented');
+  assert.deepEqual(result.evidence.referenceIds, [observed.id]);
 });
 
 test('responsibility changes remain unverified until current source-backed analysis agrees', () => {
@@ -224,6 +283,28 @@ test('generated implementation and follow-up prompts preserve intent and omit vi
   assert.doesNotMatch(followUp, /change:preserve-receipt: implemented/);
   assert.match(followUp, /cthru design verify "Order Service\.cthru\.json" --repo <checkout>/);
   assert.match(designPrompt(value, report, 'investigation'), /Source modification requires separate user authorization/);
+});
+
+test('generated prompts show aliased binding identity instead of object coercion', () => {
+  const value = design();
+  value.referenceApprovals = {};
+  value.bindings[submit.id] = 'edge:approved-submit';
+  value.referenceApprovals[submit.id] = {
+    ...value.baseline.refs[submit.id], id: 'edge:approved-submit', bindings: [{
+    name: 'submit', imported: 'submitOrder', local: 'submit', typeOnly: false,
+    }],
+  };
+  const prompt = designPrompt(value, verifyDesign(value, catalog([submit, receipt])), 'implementation');
+  assert.match(prompt, /explicitly approved current signature/);
+  assert.match(prompt, /bindings submitOrder as submit/);
+  assert.doesNotMatch(prompt, /\[object Object\]/);
+});
+
+test('normalizing an empty approvals map does not invalidate historical prompt fingerprints', () => {
+  const value = design();
+  const historical = designFingerprint(value);
+  value.referenceApprovals = {};
+  assert.equal(designFingerprint(value), historical);
 });
 
 test('free-standing intent, constraints, preservation and questions remain explicit open requirements', () => {
@@ -635,6 +716,17 @@ test('assessment freshness follows its requirement, cited files and linked rules
   const stillCurrent = designAction(value, unrelatedWorkspaceChange);
   assert.equal(stillCurrent.agentResults[0].stale, false);
   assert.equal(stillCurrent.results[0].status, 'implemented');
+
+  const upgraded = structuredClone(unrelatedWorkspaceChange);
+  upgraded.refs[0].bindings = [{ imported: 'value', local: 'value', name: 'value', typeOnly: false }];
+  assert.equal(designAction(value, upgraded).agentResults[0].stale, false,
+    'A simple binding can reproduce the legacy fingerprint when its cited source hash matches');
+  const aliased = structuredClone(upgraded);
+  aliased.refs[0].bindings[0].imported = 'differentExport';
+  assert.equal(designAction(value, aliased).agentResults[0].stale, true);
+  const modified = structuredClone(upgraded);
+  modified.nodes.find(node => node.id === 'file:helper.ts').hash = 'hash:modified';
+  assert.equal(designAction(value, modified).agentResults[0].stale, true);
 
   const linkedRuleRemoved = { ...unrelatedWorkspaceChange, rules: [] };
   assert.equal(designAction(value, linkedRuleRemoved).agentResults[0].stale, true);
