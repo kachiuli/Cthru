@@ -55,10 +55,14 @@ test('drafts retain notes, choices and layout across restart, save-as and failed
   browser.confirm = () => true;
   const alternative = browser.file = file('Alternative.cthru.json');
   session.edit(doc => { doc.status = 'ready'; });
+  const parentRevision = session.doc.revision;
   await session.save(true);
   assert.equal(session.doc.status, 'ready');
   assert.deepEqual(JSON.parse(original.text),saved);
   assert.notEqual(session.doc.id,saved.id);
+  assert.deepEqual(session.doc.lineage, {
+    parentDesignId: saved.id, parentRevision, rationale: '',
+  });
   assert.equal(session.doc.id,JSON.parse(alternative.text).id);
   alternative.text += ' ';
   await assert.rejects(session.save(),/changed outside/);

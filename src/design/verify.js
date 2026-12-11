@@ -289,6 +289,16 @@ function designWarnings(design, catalog) {
       owners.set(refId, change);
     }
   }
+  const absorbed = new Map((design.changes ?? []).filter(change => change.kind === 'combine-modules')
+    .flatMap(change => (change.moduleIds ?? []).filter(id => id !== change.targetId)
+      .map(id => [id, change.targetId])));
+  for (const change of design.changes ?? []) {
+    if (change.kind === 'combine-modules') continue;
+    for (const [side, id] of [['source', change.sourceId], ['target', change.targetId], ['module', change.nodeId]]) {
+      if (absorbed.has(id)) warnings.push(
+        `Change ${change.id} still uses absorbed ${side} ${id}. Refine it to the combined destination ${absorbed.get(id)}.`);
+    }
+  }
   const proposedRoutes = (design.changes ?? []).filter(change => ['add', 'redirect'].includes(change.kind))
     .flatMap(change => {
       const originals = change.kind === 'redirect' ? change.refIds.map(id => design.baseline.refs[id]) : [{}];
@@ -630,6 +640,63 @@ function verifyResponsibility(change, design, nodes, reconciliation) {
   });
 }
 
+function verifyRetiredModule(change, design, catalog, nodes, reconciliation) {
+  if (!change.nodeId)
+    return result(change, OUTSTANDING, 'Choose the observed module that should stop existing as an independent boundary.');
+  const node = resolveNode(design, nodes, change.nodeId, reconciliation);
+  if (node.status === 'matched')
+    return result(change, OUTSTANDING, 'The module still exists as an independent architectural boundary.', {
+      method: 'deterministic', evidence: { nodeIds: [node.id] },
+    });
+  if (node.status === 'ambiguous')
+    return result(change, REVIEW, 'The retired module has ambiguous current matches.', { node });
+  if (design.baseline?.nodes?.[change.nodeId]?.kind === 'group')
+    return result(change, UNVERIFIABLE,
+      'The semantic group is absent, but retracting an interpretation does not prove its responsibilities were eliminated.', {
+        method: 'agent', assessmentEligible: true, evidence: { missingNodeIds: [change.nodeId] },
+      });
+  if (!sourceComplete(catalog, nodes, change.nodeId))
+    return result(change, REVIEW, 'The module is absent from the current map, but scan coverage is incomplete.', { node });
+  return result(change, IMPLEMENTED, 'The captured module is absent from a complete current structural scope.', {
+    method: 'deterministic', evidence: { missingNodeIds: [change.nodeId] },
+  });
+}
+
+function verifyCombinedModules(change, design, catalog, nodes, reconciliation) {
+  if (!change.targetId || (change.moduleIds?.length ?? 0) < 2)
+    return result(change, OUTSTANDING, 'Choose at least two input modules and the module that should own their combined boundary.');
+  const target = resolveNode(design, nodes, change.targetId, reconciliation);
+  if (target.status !== 'matched')
+    return result(change, target.status === 'ambiguous' ? REVIEW : OUTSTANDING,
+      'The destination for the combined module is not matched in the current repository.', { target });
+  const sources = change.moduleIds.filter(id => id !== change.targetId).map(id => ({
+    requestedId: id,
+    match: resolveNode(design, nodes, id, reconciliation),
+  }));
+  const ambiguous = sources.filter(item => item.match.status === 'ambiguous');
+  if (ambiguous.length)
+    return result(change, REVIEW, 'One or more input module boundaries have ambiguous current matches.', {
+      target, sources: ambiguous,
+    });
+  const independent = sources.filter(item => item.match.status === 'matched' && item.match.id !== target.id);
+  if (independent.length)
+    return result(change, OUTSTANDING, 'One or more input modules still exist as independent boundaries.', {
+      method: 'deterministic', target,
+      evidence: { nodeIds: [target.id, ...independent.map(item => item.match.id)] },
+    });
+  const uncertain = sources.filter(item => item.match.status !== 'matched' &&
+    !sourceComplete(catalog, nodes, item.requestedId));
+  if (uncertain.length)
+    return result(change, REVIEW, 'Some input modules are absent, but scan coverage is incomplete.', {
+      target, sources: uncertain,
+    });
+  return result(change, PARTIAL,
+    'The destination exists and the absorbed boundaries are gone, but responsibility and behavior transfer need current source-backed assessment.', {
+      method: 'agent', assessmentEligible: true,
+      evidence: { nodeIds: [target.id], missingNodeIds: sources.map(item => item.requestedId) },
+    });
+}
+
 function verifyModule(module, design, nodes, reconciliation) {
   const node = resolveNode(design, nodes, module.id, reconciliation);
   if (node.status !== 'matched')
@@ -802,12 +869,15 @@ function summary(results) {
 export function verifyDesign(design, catalog, options = {}) {
   const nodes = mapById(catalog?.nodes);
   const refs = mapById(catalog?.refs);
+  const absorbedModuleIds = new Set((design.changes ?? [])
+    .filter(change => change.kind === 'combine-modules')
+    .flatMap(change => (change.moduleIds ?? []).filter(id => id !== change.targetId)));
   const directReconciliation = options && Object.hasOwn(options, 'compatible') &&
     Object.hasOwn(options, 'nodes') && Object.hasOwn(options, 'refs');
   const reconciliation = directReconciliation ? options : (options.reconciliation ?? reconcileDesign(design, catalog));
   if (!reconciliation.compatible) {
     const incompatible = [
-      ...(design.modules ?? []).map(module => ({
+      ...(design.modules ?? []).filter(module => !absorbedModuleIds.has(module.id)).map(module => ({
         id: module.id, kind: 'module', status: REVIEW,
         reason: 'Repository compatibility must be resolved before verifying this proposed module.',
       })),
@@ -828,7 +898,7 @@ export function verifyDesign(design, catalog, options = {}) {
       generatedAt: new Date().toISOString(),
     };
   }
-  const moduleResults = (design.modules ?? []).map(module =>
+  const moduleResults = (design.modules ?? []).filter(module => !absorbedModuleIds.has(module.id)).map(module =>
     applyAssessment(verifyModule(module, design, nodes, reconciliation), options, design, catalog)
   );
   const changeResults = (design?.changes ?? []).map(change => {
@@ -838,6 +908,8 @@ export function verifyDesign(design, catalog, options = {}) {
     else if (change.kind === 'redirect') current = verifyRedirect(change, design, catalog, nodes, refs, reconciliation);
     else if (change.kind === 'preserve') current = verifyPreserve(change, design, catalog, nodes, refs, reconciliation);
     else if (change.kind === 'responsibility') current = verifyResponsibility(change, design, nodes, reconciliation);
+    else if (change.kind === 'retire-module') current = verifyRetiredModule(change, design, catalog, nodes, reconciliation);
+    else if (change.kind === 'combine-modules') current = verifyCombinedModules(change, design, catalog, nodes, reconciliation);
     else current = result(change, REVIEW, 'This change kind is not supported by this Cthru version.');
     current = highLevelChangeRequirement(current, change);
     return applyAssessment(current, options, design, catalog);
@@ -849,6 +921,10 @@ export function verifyDesign(design, catalog, options = {}) {
   const ruleIds = design?.governance?.ruleIds ?? [];
   const missingRules = ruleIds.filter(id => !rulesById.has(id));
   const warnings = [...reconciliation.warnings, ...designWarnings(design, catalog)];
+  for (const exception of design.governance?.exceptions ?? []) {
+    if (exception.reviewAfter && Date.parse(exception.reviewAfter) < Date.now())
+      warnings.push(`The intentional exception for ${exception.ruleId} passed its review date. Review it before relying on the waiver.`);
+  }
   if (design?.baseline?.repository?.name && catalog?.repository?.name &&
       normalized(design.baseline.repository.name) !== normalized(catalog.repository.name))
     warnings.push('The design and observed catalog name different repositories.');

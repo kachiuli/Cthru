@@ -17,6 +17,8 @@
     "intent": { "$ref": "#/$defs/intent" },
     "modules": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/module" } },
     "changes": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/change" } },
+    "acceptanceChecks": { "type": "array", "maxItems": 2000, "items": { "$ref": "#/$defs/acceptanceCheck" } },
+    "lineage": { "$ref": "#/$defs/lineage" },
     "layout": { "$ref": "#/$defs/layout" },
     "governance": { "$ref": "#/$defs/governance" },
     "verification": { "$ref": "#/$defs/verification" },
@@ -60,7 +62,9 @@
         "parentId": { "$ref": "#/$defs/id" }, "analysisStatus": { "type": "string", "maxLength": 4000 },
         "supported": { "type": "boolean" }, "analysisComplete": { "type": "boolean" }, "dependenciesConfigComplete": { "type": "boolean" },
         "incompleteFileCount": { "type": "integer", "minimum": 0 }, "unsupportedFileCount": { "type": "integer", "minimum": 0 },
-        "lineCount": { "type": "integer", "minimum": 0 }
+        "lineCount": { "type": "integer", "minimum": 0 },
+        "responsibility": { "$ref": "#/$defs/optionalText" }, "roleStale": { "type": "boolean" },
+        "responsibilityEvidence": { "$ref": "#/$defs/evidence" }
       }
     },
     "evidence": {
@@ -91,6 +95,7 @@
       "type": "object", "additionalProperties": false, "required": ["repository", "snapshotRevision", "nodes", "refs"],
       "properties": {
         "repository": { "$ref": "#/$defs/repository" }, "snapshotRevision": { "$ref": "#/$defs/id" },
+        "reproducibility": { "$ref": "#/$defs/reproducibility" },
         "nodes": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/node" } },
         "refs": { "type": "object", "maxProperties": 10000, "additionalProperties": { "$ref": "#/$defs/reference" } }
       }
@@ -106,12 +111,35 @@
     "change": {
       "type": "object", "additionalProperties": false, "required": ["id", "kind", "refIds"],
       "properties": {
-        "id": { "$ref": "#/$defs/id" }, "kind": { "enum": ["add", "remove", "redirect", "responsibility", "preserve"] },
+        "id": { "$ref": "#/$defs/id" }, "kind": { "enum": ["add", "remove", "redirect", "responsibility", "preserve", "retire-module", "combine-modules"] },
         "sourceId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "refIds": { "$ref": "#/$defs/stringList" }, "type": { "enum": ["runtime-import", "type-import", "import", "call", "api", "event", "data-access", "unknown"] },
         "operation": { "$ref": "#/$defs/optionalText" }, "description": { "$ref": "#/$defs/optionalText" }, "inputs": { "$ref": "#/$defs/optionalText" }, "outputs": { "$ref": "#/$defs/optionalText" },
         "effects": { "$ref": "#/$defs/optionalText" }, "errors": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" },
-        "nodeId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" }
+        "nodeId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" },
+        "moduleIds": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "acceptanceCheck": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "requirementId", "title", "level"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" }, "requirementId": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" }, "level": { "enum": ["required", "advisory"] },
+        "executionId": { "$ref": "#/$defs/id" }, "testCaseId": { "$ref": "#/$defs/id" }
+      },
+      "dependentRequired": { "testCaseId": ["executionId"] }
+    },
+    "lineage": {
+      "type": "object", "additionalProperties": false, "required": ["parentDesignId", "parentRevision"],
+      "properties": { "parentDesignId": { "$ref": "#/$defs/id" }, "parentRevision": { "type": "integer", "minimum": 1 }, "rationale": { "$ref": "#/$defs/optionalText" } }
+    },
+    "reproducibility": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "scannerVersion": { "type": "string", "maxLength": 200 }, "sourceCommit": { "$ref": "#/$defs/id" }, "dirty": { "type": "boolean" },
+        "scanSettings": { "type": "object", "additionalProperties": false, "properties": { "budgetMiB": { "type": "integer", "minimum": 1, "maximum": 512 }, "scope": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 1000 } } } },
+        "ruleFingerprints": { "type": "object", "additionalProperties": { "$ref": "#/$defs/id" } }
       }
     },
     "position": { "type": "object", "additionalProperties": false, "required": ["x", "y"], "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
@@ -121,7 +149,7 @@
     },
     "governance": {
       "type": "object", "additionalProperties": false, "required": ["ruleIds", "exceptions"],
-      "properties": { "ruleFingerprints": { "type": "object", "additionalProperties": { "$ref": "#/$defs/id" } }, "ruleIds": { "$ref": "#/$defs/stringList", "uniqueItems": true }, "exceptions": { "type": "array", "maxItems": 5000, "items": { "type": "object", "additionalProperties": false, "required": ["ruleId", "reason"], "properties": { "ruleId": { "$ref": "#/$defs/id" }, "reason": { "$ref": "#/$defs/text" } } } } }
+      "properties": { "ruleFingerprints": { "type": "object", "additionalProperties": { "$ref": "#/$defs/id" } }, "ruleIds": { "$ref": "#/$defs/stringList", "uniqueItems": true }, "exceptions": { "type": "array", "maxItems": 5000, "items": { "type": "object", "additionalProperties": false, "required": ["ruleId", "reason"], "properties": { "ruleId": { "$ref": "#/$defs/id" }, "reason": { "$ref": "#/$defs/text" }, "owner": { "$ref": "#/$defs/optionalText" }, "approvedBy": { "$ref": "#/$defs/optionalText" }, "issue": { "$ref": "#/$defs/optionalText" }, "reviewAfter": { "type": "string", "format": "date-time" } } } } }
     },
     "verificationResult": {
       "type": "object", "additionalProperties": false, "required": ["id", "changeId", "status"],
@@ -132,6 +160,9 @@
       "properties": {
         "lastVerifiedRevision": { "$ref": "#/$defs/id" }, "verifiedAt": { "type": "string", "format": "date-time" }, "implementedIds": { "$ref": "#/$defs/stringList" },
         "executionIds": { "$ref": "#/$defs/stringList" },
+        "reproducibility": { "$ref": "#/$defs/reproducibility" },
+        "verdict": { "type": "object", "additionalProperties": false, "required": ["status", "structuralRequirements", "implementedRequirements", "requiredChecks", "passedRequiredChecks"], "properties": { "status": { "enum": ["verified", "partial", "outstanding", "conflicting", "requires-review"] }, "structuralRequirements": { "type": "integer", "minimum": 0 }, "implementedRequirements": { "type": "integer", "minimum": 0 }, "requiredChecks": { "type": "integer", "minimum": 0 }, "passedRequiredChecks": { "type": "integer", "minimum": 0 }, "governanceRules": { "type": "integer", "minimum": 0 } } },
+        "acceptanceChecks": { "type": "array", "maxItems": 2000, "items": { "type": "object", "additionalProperties": false, "required": ["id", "requirementId", "status"], "properties": { "id": { "$ref": "#/$defs/id" }, "requirementId": { "$ref": "#/$defs/id" }, "status": { "enum": ["implemented", "partial", "outstanding", "conflicting", "requires-review", "unverifiable"] }, "executionId": { "$ref": "#/$defs/id" }, "testCaseId": { "$ref": "#/$defs/id" }, "detail": { "$ref": "#/$defs/optionalText" } } } },
         "results": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/verificationResult" } }, "designFingerprint": { "type": "string", "maxLength": 200 },
         "designRevision": { "type": "integer", "minimum": 1 }, "stateRevision": { "$ref": "#/$defs/id" },
         "summary": {

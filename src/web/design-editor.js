@@ -12,6 +12,8 @@ import { designGovernance, applyDesignGovernance } from './design-governance.js'
 import { ancestry, esc, icon, words } from './items.js';
 import { catalogIndex, designEditorModel, findInternalReferenceEdge, nodeTitle, originalRef } from './design-projection.js';
 import { defaultDesignPositions, nextDesignPosition, renderDesignEdge, renderDesignNode, renderEndpointHandles } from './design-canvas.js';
+import { isModuleBoundary, isModuleChange, moduleChangeTitle, moduleActionFields, bindModulePicker,
+  discardDraftModule, saveModulePlan } from './design-module-actions.js';
 import {
   dependencyBindingLabel,
   dependencyBundleLabel,
@@ -23,7 +25,7 @@ import {
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
 const TYPES = ['runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown'];
-const STATUSES = ['draft', 'ready', 'implementing', 'partial', 'verified'];
+const AUTHOR_STAGES = ['draft', 'ready', 'implementing'];
 const MODES = ['current', 'proposed', 'changes'];
 const PARENT_KINDS = new Set(['repository', 'package', 'component', 'directory', 'group', 'proposed-module']);
 // Confirmation is local to this page and this design/checkout comparison.
@@ -32,6 +34,17 @@ const clone = value => structuredClone(value);
 const unique = values => [...new Set(values.filter(Boolean))];
 const uid = prefix => prefix + ':' + (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2));
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+
+function authorStageOptions(current) {
+  const legacy = AUTHOR_STAGES.includes(current) ? [] : [current];
+  return [...AUTHOR_STAGES, ...legacy].map(value => '<option value="' + esc(value) + '"' +
+    (value === current ? ' selected' : '') + '>' + esc(words(value) +
+      (legacy.includes(value) ? ' · legacy saved stage' : '')) + '</option>').join('');
+}
+
+function authorStageLabel(status) {
+  return words(status) + (AUTHOR_STAGES.includes(status) ? '' : ' (legacy saved stage)');
+}
 
 function shortestDistinctPath(node, peers) {
   const path = node.path ?? node.filePath ?? '';
@@ -73,8 +86,9 @@ function field(label, name, value, rows = 2) {
 function changesList(design, catalog) {
   if (!design.changes?.length && !design.modules?.length)
     return '<p class="design-empty">No architectural differences yet.</p>';
+  const combined = new Set((design.changes ?? []).filter(c=>c.kind==='combine-modules').flatMap(c=>(c.moduleIds ?? []).filter(id=>id!==c.targetId)));
   const modules = (design.modules ?? []).map(module => '<li><button type="button" data-design-select-node="' +
-    esc(module.id) + '"><span class="design-change-state add">Proposed module</span><strong>' +
+    esc(module.id) + '"><span class="design-change-state add">'+(combined.has(module.id)?'Input to combination':'Proposed module')+'</span><strong>' +
     esc(module.name) + '</strong><small>' + esc(module.responsibility || module.path || 'Responsibility is undecided') +
     '</small></button></li>');
   const changes = (design.changes ?? []).map(change => {
@@ -83,9 +97,10 @@ function changesList(design, catalog) {
     const target = change.targetId ?? refs[0]?.targetId;
     return '<li><button type="button" data-design-select-change="' + esc(change.id) +
       '"><span class="design-change-state ' + esc(change.kind) + '">' + esc(words(change.kind)) +
-      '</span><strong>' + esc(nodeTitle(catalog, source, design)) + ' → ' + esc(nodeTitle(catalog, target, design)) +
+      '</span><strong>' + (isModuleChange(change) ? esc(moduleChangeTitle(change,id=>nodeTitle(catalog,id,design))) :
+        esc(nodeTitle(catalog, source, design)) + ' → ' + esc(nodeTitle(catalog, target, design))) +
       '</strong><small>' + (refs.length ? dependencyBundleLabel(refs) + ' · ' + refs.length + ' selected ' + (refs.length === 1 ? 'reference' : 'references') :
-        esc(change.operation || change.description || dependencyTypeLabel(change))) + '</small></button>' +
+        esc(change.operation || change.description || (isModuleChange(change) ? 'Proposed boundary change' : dependencyTypeLabel(change)))) + '</small></button>' +
       '<button type="button" class="icon-button" data-design-revert="' + esc(change.id) +
       '" aria-label="Revert change">' + icon('rotate-ccw', 14) + '</button></li>';
   });
@@ -143,9 +158,11 @@ export function designReferenceInspector(item, catalog, design) {
         evidenceReference(ref, catalog, design) + designContractDetails(ref, catalog) + '</div>').join('') +
       '</details>'
     : '';
-  return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(nodeTitle(catalog, item.sourceId, design)) + ' → ' +
-    esc(nodeTitle(catalog, item.targetId, design)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
+  const title = id => id?.startsWith('design-impact:') ? 'Undecided boundary' : nodeTitle(catalog,id,design);
+  return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(title(item.sourceId)) + ' → ' +
+    esc(title(item.targetId)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
     esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
+    (item.state === 'affected' || item.boundaryState === 'affected' ? '<p>A planned module change affects this connection. The references below show the original endpoints. Select specific references to redirect or remove.</p>' : '') +
     (refs.length ? '<fieldset class="design-reference-list"><legend>Underlying references</legend>' +
       refs.map(({ ref, selectionId }) => {
         const title = dependencyReferenceLabel(ref);
@@ -170,7 +187,11 @@ export function designReferenceInspector(item, catalog, design) {
 }
 
 function nodeInspector(node, design, nodes = []) {
+  if (node.kind === 'change-anchor') return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>Connections needing a route</h3>'+
+    '<p>These references touch a module marked for removal. Select a connection to choose its future endpoint.</p>'+
+    '<button type="button" class="button" data-design-select-change="'+esc(node.changeId)+'">Review module removal</button></section>';
   const proposed = design.modules.find(item => item.id === node.id);
+  const combine = '<button type="button" class="button" data-design-action="combine-modules">Combine modules</button>';
   if (!proposed) return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' +
     esc(node.name ?? node.path ?? node.id) + '</h3><p>' + esc(words(node.kind)) +
     '</p>' + (node.responsibility ? '<p><strong>Agent responsibility' +
@@ -180,7 +201,8 @@ function nodeInspector(node, design, nodes = []) {
       '<button type="button" class="subtle-button" data-design-show-internal="' + esc(node.id) + '">Inspect internal references</button>' : '') +
     '<div class="design-actions"><button type="button" class="button" data-design-action="change-responsibility">Change responsibility</button>' +
     '<button type="button" class="button primary" data-design-focus="' + esc(node.id) + '">Drill into this area</button>' +
-    '<button type="button" class="button" data-design-explore="' + esc(node.id) + '">Explore observed area</button></div></section>';
+    '<button type="button" class="button" data-design-explore="' + esc(node.id) + '">Explore observed area</button>' +
+    (isModuleBoundary(node) ? combine + '<button type="button" class="button danger" data-design-action="retire-module">Plan module removal</button>' : '') + '</div></section>';
   return '<form class="design-inspector-block design-selection-inspector" tabindex="-1" data-design-form="module"><input type="hidden" name="id" value="' +
     esc(proposed.id) + '"><label class="design-field"><span>Name</span><input name="name" value="' +
     esc(proposed.name) + '" required></label><label class="design-field"><span>Expected repository path</span><input name="path" value="' +
@@ -190,7 +212,7 @@ function nodeInspector(node, design, nodes = []) {
     '</select></label>' +
     field('Responsibility', 'responsibility', proposed.responsibility, 3) +
     field('Notes', 'notes', proposed.notes, 3) + '<div class="design-actions"><button class="button primary">Update module</button>' +
-    '<button class="button danger" type="button" data-design-action="remove-module">Remove module</button></div></form>';
+    combine+'<button class="button danger" type="button" data-design-action="remove-module">Delete draft module</button></div></form>';
 }
 
 function requirementLabel(item, design, catalog) {
@@ -205,6 +227,7 @@ function requirementLabel(item, design, catalog) {
   const change = (design.changes ?? []).find(candidate => candidate.id === item.id);
   const module = (design.modules ?? []).find(candidate => candidate.id === item.id);
   if (module) return `Introduce ${module.name}`;
+  if (isModuleChange(change)) return moduleChangeTitle(change,id=>nodeTitle(catalog,id,design));
   if (!change) return item.id;
   const refs = (change.refIds ?? []).map(id => originalRef(catalog, design, id)).filter(Boolean);
   const source = change.sourceId ?? refs[0]?.sourceId;
@@ -284,16 +307,49 @@ export function designReportHtml(report, design, catalog) {
       (item.regressed ? ' · Architectural drift' : item.needsReassessment ? ' · Renew the evidence' : '') +
       '</small></button>' + resultEvidence(item, design, catalog) + '</li>').join('') + '</ol>'
     : '';
+  const verdict = report.evidenceVerdict ?? { status: summary.percent === 100 ? 'verified' : 'outstanding' };
+  const acceptance = report.acceptanceChecks ?? [];
+  const requirementOptions = (report.results ?? []).map(item => '<option value="' + esc(item.id) + '">' +
+    esc(requirementLabel(item, design, catalog)) + '</option>').join('');
+  const executionOptions = (report.executions ?? []).flatMap(run => [
+    '<option value="' + esc(encodeURIComponent(run.id)) + '">' + esc(run.command) +
+      ' · entire execution · ' + esc(words(run.status)) + '</option>',
+    ...(run.testCases ?? []).map(testCase => '<option value="' + esc(encodeURIComponent(run.id) + '/' +
+      encodeURIComponent(testCase.id)) + '">' + esc(testCase.title) + ' · ' + esc(words(testCase.status)) + '</option>'),
+  ]).join('');
+  const acceptanceHtml = '<details class="design-acceptance"' + (acceptance.length ? ' open' : '') +
+    '><summary>Acceptance checks · ' + acceptance.length + '</summary>' +
+    (acceptance.length ? '<ol>' + acceptance.map(check => '<li><span class="design-change-state ' +
+      esc(check.status) + '">' + esc(words(check.status)) + '</span><strong>' + esc(check.title) +
+      '</strong><small>' + esc(check.reason) + ' · ' + esc(words(check.level)) + '</small>' +
+      '<button type="button" class="subtle-button" data-design-remove-check="' + esc(check.id) +
+      '">Remove</button></li>').join('') + '</ol>' : '<p>No behavior check is linked to a requirement yet.</p>') +
+    (requirementOptions ? '<form data-design-form="acceptance"><label>Requirement<select name="requirementId">' +
+      requirementOptions + '</select></label><label>What should this prove?<input name="title" required maxlength="2000"></label>' +
+      '<label>Recorded evidence<select name="execution"><option value="">Choose later</option>' + executionOptions +
+      '</select></label><label class="design-check-option"><input type="checkbox" name="required" checked> Required for verification</label>' +
+      '<button class="button">Add acceptance check</button></form>' : '') + '</details>';
+  const checkpointContext = design.verification?.reproducibility;
+  const reproducibilityHtml = checkpointContext ? '<details class="design-reproducibility"><summary>Saved verification context</summary><dl>' +
+    [['Scanner', checkpointContext.scannerVersion],
+      ['Source commit', checkpointContext.sourceCommit],
+      ['Working tree', checkpointContext.dirty === undefined ? '' : checkpointContext.dirty ? 'Had uncommitted changes' : 'Clean'],
+      ['Scan budget', checkpointContext.scanSettings?.budgetMiB == null ? '' : checkpointContext.scanSettings.budgetMiB + ' MiB'],
+      ['Scan scope', checkpointContext.scanSettings?.scope?.join(', ')],
+      ['Rule fingerprints', checkpointContext.ruleFingerprints ? Object.keys(checkpointContext.ruleFingerprints).length + ' recorded' : '']]
+      .filter(([, value]) => value !== undefined && value !== '').map(([label, value]) =>
+        '<dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd>').join('') + '</dl></details>' : '';
   return '<section class="design-report"><div class="design-progress"><span style="--progress:' +
     (Number(summary.percent) || 0) + '%"></span></div><strong>' + (Number(summary.percent) || 0) +
-    '% implemented</strong><p>' + (Number(summary.implemented) || 0) + ' of ' +
+    '% implemented</strong><p><strong>Evidence verdict · ' + esc(words(verdict.status)) + '</strong><br>' +
+    esc(words(design.status)) + ' is the author’s workflow stage.</p><p>' + (Number(summary.implemented) || 0) + ' of ' +
     (Number(summary.total) || 0) + ' requirements verified</p>' +
     (summary.regressed || summary.needsReassessment ? '<p>' + summary.regressed +
       ' regressed · ' + summary.needsReassessment + ' need fresh evidence</p>' : '') +
     (report.warnings ?? []).map(item => '<p class="design-warning">' + esc(item) + '</p>').join('') +
     (report.reconciliation?.repository?.confirmable && !report.reconciliation.compatible
       ? '<button type="button" class="button" data-design-action="confirm-repository">Review repository match</button>' : '') +
-    results + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
+    results + acceptanceHtml + reproducibilityHtml + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
       report.executions.length + ')</summary>' + report.executions.map(run => '<p><code>' + esc(run.command) +
       '</code> · ' + esc(words(run.status)) + ' · ' + esc(run.scope) + ' scope' +
       (run.staleRuleIds?.length ? ' · Rule evidence needs review: ' + esc(run.staleRuleIds.join(', ')) : '') +
@@ -609,8 +665,11 @@ export async function mountDesignEditor(host, options) {
         '</small></button></li>').join('') + '</ol>' + (matchingEdges.length > edgeLimit
         ? '<button type="button" class="button" data-design-action="more-edges">Load ' +
           Math.min(30, matchingEdges.length - edgeLimit) + ' more</button>' : '') + '</details>';
-    const intentHtml = '<form data-design-form="intent" class="design-intent"><label class="design-field"><span>Status</span><select name="status">' +
-      STATUSES.map(value => '<option' + (value === design.status ? ' selected' : '') + '>' + value + '</option>').join('') +
+    const lineageHtml = design.lineage ? '<p class="design-lineage"><strong>Alternative of</strong> <code>' +
+      esc(design.lineage.parentDesignId) + '</code> · parent revision ' + esc(design.lineage.parentRevision) + '</p>' : '';
+    const intentHtml = '<form data-design-form="intent" class="design-intent">' + lineageHtml +
+      '<label class="design-field"><span>Author stage</span><select name="status">' +
+      authorStageOptions(design.status) +
       '</select></label>' + field('Objective · verified as a requirement', 'objective', design.intent.objective, 3) +
       field('Reasoning', 'reasoning', design.intent.reasoning, 3) +
       field('Constraints', 'constraints', design.intent.constraints, 3) +
@@ -618,6 +677,7 @@ export async function mountDesignEditor(host, options) {
       field('Outstanding questions', 'questions', design.intent.questions, 2) +
       field('Design scope', 'scope', design.intent.scope, 2) +
       field('Working notes', 'notes', design.intent.notes, 3) +
+      (design.lineage ? field('Why this alternative exists', 'lineageRationale', design.lineage.rationale, 2) : '') +
       '<button class="button">Update design brief</button></form>';
     const readiness = design.status === 'draft' ? [] : designReadinessIssues(design);
     const readinessHtml = readiness.length
@@ -631,7 +691,8 @@ export async function mountDesignEditor(host, options) {
     host.innerHTML = '<section class="design-workspace"><header class="design-header"><div>' +
       '<span class="design-eyebrow">' + icon('drafting-compass', 15) + 'Architecture Design Mode</span>' +
       '<input class="design-name" data-design-field="name" value="' + esc(design.name) + '" aria-label="Design name">' +
-      '<small>Revision ' + design.revision + ' · ' + esc(words(design.status)) + '</small></div>' +
+      '<small>Revision ' + design.revision + ' · Author stage ' + esc(authorStageLabel(design.status)) +
+      (report?.evidenceVerdict ? ' · Evidence ' + esc(words(report.evidenceVerdict.status)) : '') + '</small></div>' +
       toolbar(session) + '</header>' +
       (session.recoveryWarning ? '<p class="design-warning" role="status">' + esc(session.recoveryWarning) + '</p>' : '') + readinessHtml +
       '<div class="design-scope-bar"><nav aria-label="Design area">' +
@@ -655,16 +716,19 @@ export async function mountDesignEditor(host, options) {
       icon('undo-2', 14) + 'Undo</button><button type="button" class="button" data-design-action="redo"' +
       (session.canRedo ? '' : ' disabled') + '>' + icon('redo-2', 14) + 'Redo</button>' +
       '<button type="button" class="button" data-design-action="add-module">' + icon('box', 14) + 'Add module</button>' +
+      '<button type="button" class="button" data-design-action="combine-modules">Combine modules</button>' +
       '<button type="button" class="button" data-design-action="add-dependency">' + icon('arrow-right', 14) + 'Add dependency</button>' +
       '<label class="design-search">' + icon('search', 14) + '<input data-design-filter value="' + esc(filter) +
       '" placeholder="Find a module"></label><button type="button" class="button" data-design-action="rescan">' +
-      icon('refresh-cw', 14) + 'Rescan & verify</button><div class="design-handoff"><select aria-label="Prompt purpose" data-design-purpose>' +
+      icon('refresh-cw', 14) + 'Rescan & verify</button><button type="button" class="button" data-design-action="review-changes">' +
+      icon('list-checks', 14) + 'Review changes</button><div class="design-handoff"><select aria-label="Prompt purpose" data-design-purpose>' +
       ['investigation', 'implementation', 'follow-up'].map(value => '<option value="' + value + '"' +
         (value === purpose ? ' selected' : '') + '>' + esc(words(value)) + '</option>').join('') +
       '</select><button type="button" class="button primary" data-design-action="prompt">' +
       icon('bot', 14) + 'Generate prompt</button></div></div><div class="design-main"><section class="design-canvas-panel">' +
       '<div class="design-legend"><span><i class="neutral"></i>Existing</span><span><i class="added"></i>Added</span>' +
       '<span><i class="removed"></i>Removed</span><span><i class="redirected"></i>Redirected</span>' +
+      '<span><i class="affected"></i>Needs routing</span>' +
       '<span><i class="proposed"></i>Proposed module</span><div class="design-zoom"><button type="button" data-design-action="zoom-out" aria-label="Zoom out">−</button>' +
       '<button type="button" data-design-action="fit" aria-label="Fit architecture">Fit</button><button type="button" data-design-action="zoom-in" aria-label="Zoom in">+</button>' +
       '<small>' + Math.round(zoom * 100) + '%</small></div></div><div class="design-canvas-scroll" tabindex="0" aria-label="Design canvas. Drag empty space to pan, or use the arrow keys.">' +
@@ -767,7 +831,10 @@ export async function mountDesignEditor(host, options) {
         }).join('') + '</fieldset>'
       : '';
     let content;
-    if (kind === 'module') {
+    const moduleAction = ['retire-module','discard-module','combine-modules'].includes(kind);
+    const titleFor = id => nodeTitle(catalog,id,session.doc);
+    if (moduleAction) content = moduleActionFields(kind,initial,titleFor,session.doc);
+    else if (kind === 'module') {
       const parents = model().nodes.filter(node => PARENT_KINDS.has(node.kind));
       content = '<label>Name<input name="name" required autofocus></label>' +
         '<label>Expected repository path<input name="path" placeholder="packages/order-service"></label>' +
@@ -804,19 +871,34 @@ export async function mountDesignEditor(host, options) {
         '<label>Constraints<textarea name="constraints" rows="2">' + esc(initial.constraints ?? '') + '</textarea></label>' +
         '<label>Behaviour to preserve<textarea name="preserve" rows="2">' + esc(initial.preserve ?? '') + '</textarea></label>';
     }
-    const title = kind === 'module' ? 'Proposed module' : kind === 'redirect' ? 'Redirect references' :
+    const moduleTitles = {'retire-module':'Plan module removal','discard-module':'Delete draft module','combine-modules':'Combine modules'};
+    const title = moduleTitles[kind] || (kind === 'module' ? 'Proposed module' : kind === 'redirect' ? 'Redirect references' :
       kind === 'remove' || kind === 'edit-remove' ? 'Remove selected references' :
       kind === 'responsibility' || kind === 'edit-responsibility' ? 'Change responsibility' :
-      kind === 'edit-change' ? 'Edit architectural change' : 'Proposed dependency';
+      kind === 'edit-change' ? 'Edit architectural change' : 'Proposed dependency');
     const titleId = uid('design-dialog-title');
     host.insertAdjacentHTML('beforeend', '<div class="design-popover-backdrop" data-design-action="cancel-form" aria-hidden="true"></div>' +
       '<form class="design-popover" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" data-design-form="' +
       (kind === 'module' ? 'new-module' : kind) + '"><h3 id="' + esc(titleId) + '">' + esc(title) + '</h3>' +
       '<p class="design-help">Choose Add or Update to include these fields in the design. Cancel leaves the saved design unchanged.</p>' +
-      content + '<div><button class="button primary">' + (kind === 'edit-change' || kind === 'edit-remove' || kind === 'edit-responsibility' ? 'Update change' :
+      content + '<div><button class="button primary">' + (moduleAction ? moduleTitles[kind] : kind === 'edit-change' || kind === 'edit-remove' || kind === 'edit-responsibility' ? 'Update change' :
         kind === 'redirect' ? 'Redirect' : kind === 'remove' ? 'Remove references' : 'Add change') +
       '</button><button type="button" class="button" data-design-action="cancel-form">Cancel</button></div></form>');
     const dialog = host.querySelector('.design-popover');
+    if (kind === 'combine-modules') {
+      const proposed = session.doc.modules.map(n => ({...n,kind:'proposed-module'}));
+      const candidates = [...proposed,...visibleNodes,...catalog.nodes];
+      const lookup = options.searchCatalog && (async (query,offset) => {
+        const result = await options.searchCatalog(query,30,offset,true);
+        if (dialog.isConnected && result.catalog) catalog = mergeCatalog(catalog,result.catalog);
+        const byId=catalogIndex(catalog).nodeById;
+        return {nodes:result.ids.map(id=>byId.get(id)).filter(Boolean),total:result.matched,nextOffset:result.nextOffset};
+      });
+      bindModulePicker(dialog,candidates,initial,id=>{
+        const n = catalogIndex(catalog).nodeById.get(id) || proposed.find(node=>node.id===id);
+        return n ? [n.name,n.kind==='proposed-module'?'draft':n.kind,n.path].filter(Boolean).join(' · ') : titleFor(id);
+      },lookup);
+    }
     dialog?.querySelector('[autofocus],input:not([type="hidden"]),textarea,select,button')?.focus?.();
   }
 
@@ -897,25 +979,31 @@ export async function mountDesignEditor(host, options) {
     const moduleForm = host.querySelector('form[data-design-form="module"]');
     const name = host.querySelector('[data-design-field="name"]')?.value?.trim();
     const changed = session.edit(design => {
-      const before = JSON.stringify([design.name, design.status, design.intent, design.modules]);
+      const before = JSON.stringify([design.name, design.status, design.intent, design.modules, design.lineage]);
       if (name) design.name = name;
       if (intent) {
         design.status = read(intent, 'status');
-        for (const field of ['objective', 'reasoning', 'constraints', 'preserve', 'questions', 'scope', 'notes'])
-          design.intent[field] = read(intent, field);
+        for (const field of ['objective', 'reasoning', 'constraints', 'preserve', 'questions', 'scope', 'notes']) {
+          const text = read(intent, field);
+          if ((design.intent[field] ?? '') !== text) design.intent[field] = text;
+        }
+        if (design.lineage && (design.lineage.rationale ?? '') !== read(intent, 'lineageRationale'))
+          design.lineage.rationale = read(intent, 'lineageRationale');
       }
       if (moduleForm) {
         const module = design.modules.find(item => item.id === read(moduleForm, 'id'));
         if (module) {
           module.name = read(moduleForm, 'name').trim() || module.name;
-          module.responsibility = read(moduleForm, 'responsibility');
-          module.notes = read(moduleForm, 'notes');
+          for (const field of ['responsibility','notes']) {
+            const text = read(moduleForm, field);
+            if ((module[field] ?? '') !== text) module[field] = text;
+          }
           const path = read(moduleForm, 'path').trim();
           if (path) module.path = path;
           else delete module.path;
         }
       }
-      if (JSON.stringify([design.name, design.status, design.intent, design.modules]) !== before)
+      if (JSON.stringify([design.name, design.status, design.intent, design.modules, design.lineage]) !== before)
         design.verification = { implementedIds: [], results: [] };
     }, group);
     if (changed) { report = null; prompt = ''; agentRequest = ''; }
@@ -977,6 +1065,10 @@ export async function mountDesignEditor(host, options) {
       host.querySelector('.design-canvas-scroll')?.scrollTo?.({ left: 0, top: 0 });
     }
     else if (name === 'add-module') showForm('module');
+    else if (name === 'combine-modules') showForm('combine-modules',{
+      moduleIds:model().nodes.some(n=>n.id===selectedNodeId && isModuleBoundary(n)) ? [selectedNodeId] : [],
+    });
+    else if (name === 'retire-module') showForm('retire-module',{nodeId:selectedNodeId});
     else if (name === 'add-dependency') showForm('dependency');
     else if (name === 'cancel-form') closePopover();
     else if (name === 'close-prompt') { prompt = ''; render(); }
@@ -998,23 +1090,7 @@ export async function mountDesignEditor(host, options) {
         description: 'Remove selected ' + words(item.type) + (refIds.length === 1 ? ' reference' : ' references'),
       });
     } else if (name === 'remove-module') {
-      const id = selectedNodeId;
-      mutate(design => {
-        const parent = design.modules.find(module => module.id === id)?.parentId;
-        design.modules = design.modules.filter(module => module.id !== id);
-        for (const module of design.modules) if (module.parentId === id) {
-          if (parent) module.parentId = parent;
-          else delete module.parentId;
-        }
-        for (const change of design.changes) {
-          if (change.sourceId === id) change.sourceId = null;
-          if (change.targetId === id) change.targetId = null;
-          if (change.nodeId === id) delete change.nodeId;
-        }
-        delete design.layout.positions[id];
-        delete design.bindings[id];
-      });
-      selectedNodeId = '';
+      showForm('discard-module',{nodeId:selectedNodeId});
     } else if (name === 'change-responsibility') showForm('responsibility', { sourceId: selectedNodeId });
     else if (name === 'rescan') {
       requireClosedChangeForm();
@@ -1025,6 +1101,14 @@ export async function mountDesignEditor(host, options) {
         ? options.loadCatalog(focus?.id ?? 'repository', hierarchy, showAllAreas, session.doc, projectionLimit)
         : options.request('design-catalog'));
       await verifyActiveDesign();
+    } else if (name === 'review-changes') {
+      requireClosedChangeForm();
+      commitPendingEditorFields();
+      if (options.reviewDesign) await options.reviewDesign(
+        session.doc,
+        confirmedComparisons.has(comparisonKey(session.doc)),
+      );
+      else await verifyActiveDesign();
     } else if (name === 'overview-areas') {
       showAllAreas = !showAllAreas;
       await extendCatalog();
@@ -1114,6 +1198,7 @@ export async function mountDesignEditor(host, options) {
     if (node) {
       selectedNodeId = node.dataset.designSelectNode;
       selectedEdgeId = '';
+      if (!model().nodes.some(n => n.id === selectedNodeId) && node.closest('.design-change-list')) mode = 'changes';
       render();
       revealSelectionInspector();
       return;
@@ -1169,9 +1254,10 @@ export async function mountDesignEditor(host, options) {
       mode = 'changes';
       const current = model();
       selectedEdgeId = current.edges.find(edge => edge.changes?.some(item => item.id === id))?.id ?? '';
-      selectedNodeId = selectedEdgeId ? '' : change?.sourceId ?? change?.targetId ?? '';
+      selectedNodeId = selectedEdgeId ? '' : change?.nodeId ?? change?.sourceId ?? change?.targetId ?? '';
       render();
-      if (change?.kind === 'remove') showForm('edit-remove', change);
+      if (isModuleChange(change)) showForm(change.kind,change);
+      else if (change?.kind === 'remove') showForm('edit-remove', change);
       else if (change?.kind === 'responsibility') showForm('edit-responsibility', change);
       else if (change) showForm('edit-change', change);
       return;
@@ -1199,7 +1285,7 @@ export async function mountDesignEditor(host, options) {
       const change = session.doc.changes.find(item => item.id === id);
       selectedNodeId = session.doc.modules.some(item => item.id === id)
         ? id
-        : change?.sourceId ?? originalRef(catalog, session.doc, change?.refIds?.[0])?.sourceId ?? '';
+        : change?.nodeId ?? change?.sourceId ?? change?.targetId ?? originalRef(catalog, session.doc, change?.refIds?.[0])?.sourceId ?? '';
       selectedEdgeId = '';
       render();
       revealSelectionInspector();
@@ -1211,6 +1297,14 @@ export async function mountDesignEditor(host, options) {
         design.agentResults = design.agentResults.filter(item => item.id !== resultId);
         design.verification = { implementedIds: [], results: [] };
       }, false);
+      await verifyActiveDesign();
+    }
+    const removeCheck = event.target.closest('[data-design-remove-check]');
+    if (removeCheck) {
+      mutate(design => {
+        design.acceptanceChecks = design.acceptanceChecks.filter(item =>
+          item.id !== removeCheck.dataset.designRemoveCheck);
+      });
       await verifyActiveDesign();
     }
   };
@@ -1244,10 +1338,59 @@ export async function mountDesignEditor(host, options) {
         design.status = value(form, 'status');
         for (const name of ['objective', 'reasoning', 'constraints', 'preserve', 'questions', 'scope', 'notes'])
           design.intent[name] = value(form, name);
+        if (design.lineage) design.lineage.rationale = value(form, 'lineageRationale');
       });
+    } else if (kind === 'acceptance') {
+      const selectedEvidence = value(form, 'execution');
+      const [executionId, testCaseId] = selectedEvidence
+        ? selectedEvidence.split('/').map(decodeURIComponent)
+        : [];
+      mutate(design => {
+        design.acceptanceChecks.push({
+          id: uid('acceptance'),
+          requirementId: value(form, 'requirementId'),
+          title: value(form, 'title'),
+          level: form.elements.namedItem('required')?.checked ? 'required' : 'advisory',
+          ...(executionId ? { executionId } : {}),
+          ...(testCaseId ? { testCaseId } : {}),
+        });
+      });
+      verifyActiveDesign().catch(error => options.onNotice?.(error.message));
+    } else if (kind === 'discard-module') {
+      mutate(design=>discardDraftModule(design,value(form,'nodeId')));
+      selectedNodeId = '';
+    } else if (kind === 'combine-modules' || kind === 'retire-module') {
+      const change = {
+        id:value(form,'id') || uid('change'), kind, refIds:[],
+        description:value(form,'description'),preserve:value(form,'preserve'),
+      };
+      let created;
+      if (kind === 'combine-modules') {
+        change.moduleIds = [...form.querySelectorAll('[name="moduleId"]:checked')].map(box=>box.value);
+        if (change.moduleIds.length<2) throw new Error('Choose at least two modules to combine.');
+        change.targetId = value(form,'targetId');
+        change.responsibility = value(form,'responsibility');
+        if (change.targetId === '__new__') {
+          change.targetId = uid('proposed');
+          if (!value(form,'name')) throw new Error('Name the combined module.');
+          created = {
+            id: change.targetId,
+            name: value(form, 'name'),
+            responsibility: change.responsibility,
+            notes: '',
+          };
+          if (value(form,'path')) created.path = value(form,'path');
+        }
+      } else change.nodeId = value(form,'nodeId');
+      const position = created ? nextDesignPosition(model().nodes,session.doc.layout.positions) : undefined;
+      mutate(design=>saveModulePlan(design,catalog,change,created,position));
+      selectedNodeId = change.targetId || '';
+      mode = 'proposed';
+      render();
     } else if (kind === 'new-module') {
       const id = uid('proposed');
       const position = nextDesignPosition(model().nodes, session.doc.layout.positions);
+      selectedNodeId = id;
       mutate(design => {
         design.modules.push({
           id, name: value(form, 'name'),
@@ -1258,7 +1401,6 @@ export async function mountDesignEditor(host, options) {
         if (value(form, 'parentId')) captureBaseline(design, catalog, [value(form, 'parentId')]);
         design.layout.positions[id] = position;
       });
-      selectedNodeId = id;
       form.remove();
     } else if (kind === 'module') {
       mutate(design => {
@@ -1616,6 +1758,11 @@ export async function mountDesignEditor(host, options) {
     },
     hasUnsavedChanges: () => session.dirty,
     getDesign: () => clone(session.doc),
+    startModule(initial = {}) {
+      if (!session.doc)
+        session.replace(newDesign(catalog, (catalog.repository?.name ?? 'Repository') + ' architecture'), '', false);
+      showForm('module', initial);
+    },
     refresh() { commitPendingEditorFields(); render(); },
   };
 }

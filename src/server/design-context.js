@@ -7,6 +7,8 @@ import { verificationRecordValidity } from '../verification-record.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { portableDependencyBindings } from '../design/document.js';
 import { packageSpecifier } from '../dependency-description.js';
+import { SCANNER_VERSION } from '../scanner-version.js';
+import { safeGit } from './poteto-check.js';
 
 const hash = value => 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const directoryId = value => `directory:${encodeURIComponent(value)}`;
@@ -75,6 +77,22 @@ async function localCheckoutId(root) {
   const canonicalRoot = await realpath(root);
   const identity = await stat(canonicalRoot);
   return hash(['local-checkout-v1', canonicalRoot, String(identity.dev), String(identity.ino), identity.birthtimeMs]);
+}
+
+export async function repositorySourceContext(root) {
+  try {
+    const options = { timeout: 3_000, maxBuffer: 1024 * 1024 };
+    const canonicalRoot = await realpath(root);
+    const { stdout: top } = await safeGit(root, ['rev-parse', '--show-toplevel'], options);
+    if (await realpath(top.trim()) !== canonicalRoot) return {};
+    const [{ stdout: commit }, { stdout: status }] = await Promise.all([
+      safeGit(root, ['rev-parse', 'HEAD'], options),
+      safeGit(root, ['status', '--porcelain=v1', '--untracked-files=normal'], options),
+    ]);
+    return { sourceCommit: commit.trim(), dirty: Boolean(status.trim()) };
+  } catch {
+    return {};
+  }
 }
 
 function memberHash(fileIds, filesById) {
@@ -302,8 +320,9 @@ export async function buildDesignCatalog(state) {
   const snapshot = state?.snapshot;
   if (!snapshot) throw new Error('Scan a repository before using architecture designs.');
   const ruleFingerprints = governanceRuleFingerprints(state.rules ?? []);
-  const remote = await repositoryRemote(snapshot.root);
-  const localId = await localCheckoutId(snapshot.root);
+  const [remote, localId, sourceContext] = await Promise.all([
+    repositoryRemote(snapshot.root), localCheckoutId(snapshot.root), repositorySourceContext(snapshot.root),
+  ]);
   const declaredPackages = (snapshot.packages ?? [])
     .filter(pkg => pkg.manifestPath)
     .map(pkg => [pkg.path, pkg.name, pkg.manifestPath])
@@ -324,6 +343,12 @@ export async function buildDesignCatalog(state) {
     },
     snapshotRevision: snapshot.revision,
     stateRevision: state.stateRevision,
+    reproducibility: {
+      scannerVersion: SCANNER_VERSION,
+      scanSettings: snapshot.scanSettings,
+      ...sourceContext,
+      ruleFingerprints: Object.fromEntries(ruleFingerprints),
+    },
     nodes,
     refs: catalogReferences(snapshot, analysis, nodes),
     coverage: snapshot.coverage,
@@ -334,6 +359,9 @@ export async function buildDesignCatalog(state) {
       status: record.status,
       scope: record.scope,
       snapshotRevision: record.snapshotRevision,
+      testCases: record.testCases ?? [],
+      sourceUrl: record.sourceUrl,
+      sourceCommit: record.sourceCommit,
       ...verificationRecordValidity(record, snapshot.revision, ruleFingerprints),
     })),
   };

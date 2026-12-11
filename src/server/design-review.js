@@ -12,7 +12,7 @@ function canonical(value) {
 }
 
 export function designFingerprint(doc) {
-  const content = ['id','name','baseline','intent','modules','changes','governance','bindings']
+  const content = ['id','name','baseline','intent','modules','changes','acceptanceChecks','governance','bindings','lineage']
     .map(key => doc[key]);
   // Normalizing an older v1 design adds an empty approvals map. Keep its
   // historical fingerprint stable until a user explicitly approves a record.
@@ -25,8 +25,71 @@ function designRequirement(doc, id) {
     const field = id.slice('intent:'.length);
     return { id, value: doc.intent?.[field] ?? null };
   }
-  return doc.modules?.find(item => item.id === id) ??
-    doc.changes?.find(item => item.id === id) ?? { id, missing: true };
+  const module = doc.modules?.find(item => item.id === id);
+  if (module) return module;
+  const change = doc.changes?.find(item => item.id === id);
+  if (!change) return { id, missing: true };
+  if (change.kind === 'combine-modules') {
+    const definitions = [...(change.moduleIds ?? []), change.targetId].filter(Boolean).map(moduleId =>
+      doc.modules?.find(item => item.id === moduleId) ?? doc.baseline?.nodes?.[moduleId] ?? { id: moduleId, missing: true });
+    return { ...change, moduleDefinitions: definitions };
+  }
+  if (change.kind === 'retire-module')
+    return { ...change, moduleDefinition: doc.modules?.find(item => item.id === change.nodeId) ??
+      doc.baseline?.nodes?.[change.nodeId] ?? { id: change.nodeId, missing: true } };
+  return change;
+}
+
+const intentTitles = {
+  objective: 'Architectural objective',
+  reasoning: 'Architectural reasoning',
+  constraints: 'Architectural constraints',
+  preserve: 'Behavior to preserve',
+  questions: 'Outstanding design decisions',
+  scope: 'Design scope',
+  notes: 'Design notes',
+};
+
+function requirementTitle(design, catalog, result) {
+  if (result.kind === 'intent') return intentTitles[result.intentField] ?? 'Design intent';
+  const module = design.modules.find(item => item.id === result.id);
+  if (module) return module.name;
+  const change = design.changes.find(item => item.id === result.id);
+  if (!change) return result.id;
+  const nodes = new Map([
+    ...Object.values(design.baseline.nodes ?? {}),
+    ...(catalog.nodes ?? []),
+    ...design.modules,
+  ].map(item => [item.id, item]));
+  const label = id => {
+    const item = nodes.get(id);
+    return item?.name || item?.path || id || 'an unresolved endpoint';
+  };
+  const selected = (change.refIds ?? []).map(id => design.baseline.refs?.[id]).filter(Boolean);
+  const identifying = change.operation || change.description ||
+    selected.map(ref => ref.operation || ref.bindings?.map(binding =>
+      typeof binding === 'string' ? binding : binding.imported || binding.name).filter(Boolean).join(', '))
+      .filter(Boolean).join(', ');
+  if (change.kind === 'responsibility') return `Responsibility of ${label(change.nodeId)}`;
+  if (change.kind === 'retire-module') return `Retire ${label(change.nodeId)}`;
+  if (change.kind === 'combine-modules')
+    return `Combine ${(change.moduleIds ?? []).map(label).join(' + ') || 'undecided modules'} into ${label(change.targetId)}`;
+  if (change.kind === 'preserve') return `Preserve ${identifying || 'the selected dependency behavior'}`;
+  const route = change.sourceId || change.targetId
+    ? `${label(change.sourceId ?? selected[0]?.sourceId)} → ${label(change.targetId ?? selected[0]?.targetId)}`
+    : selected.length ? `${label(selected[0].sourceId)} → ${label(selected[0].targetId)}` : '';
+  const action = { add: 'Add', remove: 'Remove', redirect: 'Redirect' }[change.kind] ?? 'Change';
+  return [action, identifying, route && `(${route})`].filter(Boolean).join(' ');
+}
+
+function explainResults(design, catalog, results) {
+  return results.map(result => ({
+    ...result,
+    title: requirementTitle(design, catalog, result),
+    ...(result.assessment?.evidence?.length ? {
+      evidence: { ...(result.evidence ?? {}), citations: result.assessment.evidence },
+    } : {}),
+  }));
 }
 
 const assessmentCatalogCache = new WeakMap();
@@ -120,6 +183,64 @@ function hasExactCurrentCitations(result, catalog) {
   return result.evidence.every(citation => exactCitation(catalog, citation));
 }
 
+function acceptanceCheckResults(design, catalog, requirementIds) {
+  const executions = new Map((catalog.executions ?? []).map(run => [run.id, run]));
+  return (design.acceptanceChecks ?? []).map(check => {
+    if (!requirementIds.has(check.requirementId)) return { ...check, status: 'requires-review',
+      reason: 'The linked architectural requirement is no longer active in this design revision.' };
+    const run = executions.get(check.executionId);
+    if (!check.executionId) return { ...check, status: 'outstanding',
+      reason: 'Choose a recorded execution or named test case for this acceptance check.' };
+    if (!run) return { ...check, status: 'outstanding',
+      reason: `Recorded execution ${check.executionId} is unavailable.` };
+    if (run.stale || run.snapshotRevision !== catalog.snapshotRevision)
+      return { ...check, status: 'requires-review', execution: run,
+        reason: 'The selected execution belongs to older source or rule evidence.' };
+    if (check.testCaseId) {
+      const testCase = (run.testCases ?? []).find(item => item.id === check.testCaseId);
+      if (!testCase) return { ...check, status: 'outstanding', execution: run,
+        reason: `Named test case ${check.testCaseId} is unavailable in this execution.` };
+      const status = testCase.status === 'passed' ? 'implemented'
+        : testCase.status === 'failed' ? 'conflicting' : 'outstanding';
+      return { ...check, status, execution: run, testCase,
+        reason: testCase.status === 'passed'
+          ? `Named test case “${testCase.title}” passed on the current source.`
+          : `Named test case “${testCase.title}” is ${testCase.status}.` };
+    }
+    const status = run.status === 'passed' ? 'implemented'
+      : ['failed', 'errored'].includes(run.status) ? 'conflicting' : 'outstanding';
+    return { ...check, status, execution: run,
+      reason: run.status === 'passed'
+        ? 'The selected execution passed on the current source.'
+        : `The selected execution is ${run.status}.` };
+  });
+}
+
+function evidenceVerdict(report, acceptanceChecks) {
+  const required = acceptanceChecks.filter(item => item.level === 'required');
+  const statuses = [...report.results.map(item => item.status), ...required.map(item => item.status)];
+  const ruleStatuses = (report.governance?.rules ?? []).map(rule => rule.status);
+  const governanceAssessments = report.governance?.assessments ?? [];
+  let status = 'verified';
+  if (report.reconciliation?.compatible === false) status = 'requires-review';
+  else if (statuses.includes('conflicting') || ruleStatuses.includes('violation-found') ||
+      governanceAssessments.some(item => item.status === 'current-violation' && !item.exception)) status = 'conflicting';
+  else if (statuses.some(value => ['requires-review', 'unverifiable'].includes(value)) ||
+      ruleStatuses.some(value => ['missing', 'requires-review', 'unresolved', 'not-evaluated'].includes(value)) ||
+      governanceAssessments.some(item => ['requires-review', 'potential-violation', 'current-violation'].includes(item.status)))
+    status = 'requires-review';
+  else if (statuses.includes('partial')) status = 'partial';
+  else if (!statuses.length || statuses.includes('outstanding')) status = 'outstanding';
+  return {
+    status,
+    structuralRequirements: report.results.length,
+    implementedRequirements: report.results.filter(item => item.status === 'implemented').length,
+    requiredChecks: required.length,
+    passedRequiredChecks: required.filter(item => item.status === 'implemented').length,
+    governanceRules: ruleStatuses.length,
+  };
+}
+
 export function designAction(input, catalog, purpose = null, filename = '', options = {}) {
   const design = validateDesign(input);
   const fingerprint = designFingerprint(design);
@@ -137,6 +258,9 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   const agentResults = (design.agentResults || []).map(result => ({ ...result, stale: stale(result) }));
   const currentAssessments = agentResults.filter(result => result.kind === 'assessment' && !result.stale && result.evidence?.length);
   const report = verifyDesign(design, catalog, { reconciliation, designFingerprint: fingerprint, currentAssessments });
+  report.results = explainResults(design, catalog, report.results);
+  report.acceptanceChecks = acceptanceCheckResults(design, catalog, new Set(report.results.map(item => item.id)));
+  report.evidenceVerdict = evidenceVerdict(report, report.acceptanceChecks);
   if (agentResults.some(result => result.kind === 'assessment' && !result.assessmentFingerprint))
     report.warnings.push('An older agent assessment uses workspace-wide freshness. Reattach it from current source evidence to use targeted freshness tracking.');
   for (const rule of catalog.rules || []) {
@@ -150,18 +274,22 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   for (const node of catalog.nodes) if (subjects.has(node.id) || modulePaths.has(node.path)) {
     for (const file of node.fileIds ?? [node.fileId ?? node.id]) files.add(file);
   }
-  const executionIds = new Set(design.verification.executionIds ?? []);
+  const executionIds = new Set([
+    ...(design.verification.executionIds ?? []),
+    ...(design.acceptanceChecks ?? []).map(check => check.executionId).filter(Boolean),
+  ]);
   const executions = reconciliation.compatible ? (catalog.executions ?? []).filter(run =>
     executionIds.has(run.id) || verificationRecordApplies(run, files) ||
     run.scope.ruleIds.some(rule => design.governance.ruleIds.includes(rule)))
-    .map(({id,command,status,scope,snapshotRevision,stale,staleRuleIds,untrackedRuleIds}) => ({
+    .map(({id,command,status,scope,snapshotRevision,stale,staleRuleIds,untrackedRuleIds,testCases,sourceUrl,sourceCommit}) => ({
       id, command, status, scope:scope.kind, snapshotRevision,
       stale: Boolean(stale) || snapshotRevision !== catalog.snapshotRevision,
       staleRuleIds: staleRuleIds ?? [], untrackedRuleIds: untrackedRuleIds ?? [],
+      testCases: testCases ?? [], sourceUrl, sourceCommit,
     })) : [];
   const output = { ...report, reconciliation, executions, designId: design.id, designRevision: design.revision,
     designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision,
-    agentResults };
+    reproducibility: catalog.reproducibility, agentResults };
   if (purpose) {
     if (!['investigation','implementation','follow-up'].includes(purpose)) throw new Error('Unknown prompt purpose.');
     const identityBlocked = !reconciliation.compatible;
@@ -192,7 +320,7 @@ export function compareDesigns(a, b) {
     nodes: Object.values(right.baseline.nodes), refs: Object.values(right.baseline.refs), rules: []});
   if (!compatible) throw new Error('The two designs concern different repositories.');
   const deltas = {};
-  for (const field of ['modules','changes']) {
+  for (const field of ['modules','changes','acceptanceChecks']) {
     const before = new Map(left[field].map(value => [value.id,value]));
     const after = new Map(right[field].map(value => [value.id,value]));
     deltas[field] = {
@@ -217,11 +345,11 @@ export function compareDesigns(a, b) {
   const governance = recordDelta(
     Object.fromEntries((left.governance?.ruleIds ?? []).map(id => [id, {
       fingerprint: left.governance.ruleFingerprints?.[id] ?? null,
-      exception: left.governance.exceptions?.find(item => item.ruleId === id)?.reason ?? null,
+      exception: left.governance.exceptions?.find(item => item.ruleId === id) ?? null,
     }])),
     Object.fromEntries((right.governance?.ruleIds ?? []).map(id => [id, {
       fingerprint: right.governance.ruleFingerprints?.[id] ?? null,
-      exception: right.governance.exceptions?.find(item => item.ruleId === id)?.reason ?? null,
+      exception: right.governance.exceptions?.find(item => item.ruleId === id) ?? null,
     }])),
   );
   const governanceChanged = governance.added.length > 0 || governance.removed.length > 0 ||
@@ -237,5 +365,7 @@ export function compareDesigns(a, b) {
     },
     governanceChanged,
     governance,
+    lineageChanged: JSON.stringify(canonical(left.lineage ?? null)) !==
+      JSON.stringify(canonical(right.lineage ?? null)),
   };
 }

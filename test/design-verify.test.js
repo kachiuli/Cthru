@@ -100,6 +100,103 @@ test('an exact proposed file path matches its module even when it declares funct
   assert.deepEqual(module.evidence.nodeIds, ['file:service']);
 });
 
+test('retiring and combining modules require complete structural and semantic evidence', () => {
+  const retired = design();
+  retired.modules = [];
+  retired.changes = [{
+    id: 'change:retire-storage', kind: 'retire-module', nodeId: storage.id, refIds: [],
+    description: 'Storage is no longer an independent boundary.',
+  }];
+  const withoutStorage = catalog([]);
+  withoutStorage.nodes = withoutStorage.nodes.filter(node => node.id !== storage.id);
+  assert.equal(verifyDesign(retired, withoutStorage).results[0].status, 'implemented');
+  withoutStorage.coverage.skippedByLimit = 1;
+  assert.equal(verifyDesign(retired, withoutStorage).results[0].status, 'requires-review',
+    'absence in incomplete scan coverage cannot certify module retirement');
+
+  const retiredGroup = design();
+  retiredGroup.modules = [];
+  retiredGroup.baseline.nodes['group:payments'] = {
+    id: 'group:payments', kind: 'group', name: 'Payments', path: 'src/payments', hash: 'hash:group',
+  };
+  retiredGroup.changes = [{
+    id: 'change:retire-payments', kind: 'retire-module', nodeId: 'group:payments', refIds: [],
+    description: 'Payments is no longer a separate responsibility.',
+  }];
+  const groupGone = catalog([]);
+  groupGone.nodes.push({
+    id: 'file:checkout.ts', kind: 'file', name: 'checkout.ts', path: 'src/checkout.ts', lineCount: 20,
+    hash: 'hash:checkout', supported: true, analysisStatus: 'parsed', analysisComplete: true,
+    dependenciesConfigComplete: true,
+  });
+  assert.equal(verifyDesign(retiredGroup, groupGone).results[0].status, 'unverifiable',
+    'retracting an agent semantic group alone cannot prove responsibility retirement');
+  const groupAssessment = {
+    id: 'assessment:retired-payments', kind: 'assessment', requirementId: 'change:retire-payments',
+    outcome: 'supported', assessmentFingerprint: 'sha256:current', stale: false,
+    evidence: [{ fileId: 'file:checkout.ts', startLine: 1, endLine: 8 }],
+  };
+  assert.equal(verifyDesign(retiredGroup, groupGone, { currentAssessments: [groupAssessment] }).results[0].status,
+    'implemented');
+
+  const combined = design();
+  combined.modules.push({
+    id: 'proposed:pricing', name: 'Pricing draft', responsibility: 'Calculate order totals.',
+    notes: 'Keep these notes when consolidating.',
+  });
+  combined.changes = [{
+    id: 'change:combine-commerce', kind: 'combine-modules',
+    moduleIds: [checkout.id, storage.id, 'proposed:pricing'], targetId: 'proposed:order-service', refIds: [],
+    description: 'Combine Checkout and Storage into the Order Service.', preserve: 'Keep receipt behavior.',
+  }];
+  const consolidated = catalog([], true);
+  consolidated.nodes = consolidated.nodes.filter(node => ![checkout.id, storage.id].includes(node.id));
+  consolidated.nodes.push({
+    id: 'file:order-service.ts', kind: 'file', name: 'order-service.ts', path: 'src/order-service/index.ts',
+    lineCount: 20, hash: 'hash:service', supported: true, analysisStatus: 'parsed', analysisComplete: true,
+    dependenciesConfigComplete: true,
+  });
+  const structural = verifyDesign(combined, consolidated);
+  assert.equal(structural.results.find(item => item.id === 'change:combine-commerce').status, 'partial');
+  const assessment = {
+    id: 'assessment:combine-commerce', kind: 'assessment', requirementId: 'change:combine-commerce',
+    outcome: 'supported', assessmentFingerprint: 'sha256:current', stale: false,
+    evidence: [{ fileId: 'file:order-service.ts', startLine: 1, endLine: 8 }],
+  };
+  const supported = verifyDesign(combined, consolidated, { currentAssessments: [assessment] });
+  assert.equal(supported.results.find(item => item.id === 'change:combine-commerce').status, 'implemented');
+  assert.equal(supported.results.filter(item => item.kind === 'module').length, 1,
+    'the destination remains a module requirement while absorbed proposed inputs are not duplicated');
+  const fingerprint = assessmentContextFingerprint(combined, assessment, consolidated);
+  const changedResponsibility = structuredClone(combined);
+  changedResponsibility.modules.find(item => item.id === 'proposed:pricing').responsibility = 'Own discount policy.';
+  assert.notEqual(assessmentContextFingerprint(changedResponsibility, assessment, consolidated), fingerprint,
+    'changing an absorbed proposed definition invalidates the combination assessment');
+  const renamedOriginal = structuredClone(combined);
+  renamedOriginal.baseline.nodes[checkout.id].name = 'Cart checkout';
+  assert.notEqual(assessmentContextFingerprint(renamedOriginal, assessment, consolidated), fingerprint,
+    'the assessment remains tied to the captured names of observed input boundaries');
+  const changedDestination = structuredClone(combined);
+  changedDestination.changes[0].targetId = service.id;
+  assert.notEqual(assessmentContextFingerprint(changedDestination, assessment, consolidated), fingerprint,
+    'changing the combined destination invalidates its assessment');
+
+  const unresolvedEndpoint = structuredClone(combined);
+  unresolvedEndpoint.changes.push({
+    id: 'change:pricing-storage', kind: 'add', sourceId: 'proposed:pricing', targetId: storage.id,
+    refIds: [], type: 'runtime-import', description: 'Pricing talks to Storage.',
+  });
+  const unresolvedReport = verifyDesign(unresolvedEndpoint, consolidated);
+  assert.equal(unresolvedReport.results.find(item => item.id === 'change:pricing-storage').status, 'outstanding');
+  assert.ok(unresolvedReport.warnings.some(item => /still uses absorbed source/.test(item)),
+    'connections that still name an absorbed proposal require explicit refinement');
+
+  const promptDesign = structuredClone(combined);
+  const prompt = designPrompt(promptDesign, supported, 'implementation', 'combine.cthru.json');
+  assert.match(prompt, /Pricing draft[\s\S]*Calculate order totals[\s\S]*Keep these notes/);
+  assert.match(prompt, /architectural intention/);
+});
+
 test('recorded execution stays separate from architectural conformance', () => {
   const doc = design(), observed = catalog([]);
   const run = {id:'verification:checkout', scope:{kind:'repository', fileIds:[], ruleIds:[]},
@@ -111,6 +208,34 @@ test('recorded execution stays separate from architectural conformance', () => {
   assert.equal(withExecution.summary.implemented, 0);
   observed.snapshotRevision = 'snapshot:after';
   assert.equal(designAction(doc, observed).executions[0].stale, true);
+});
+
+test('author stage stays separate from requirement-linked acceptance evidence', () => {
+  const doc = design(), observed = catalog([]);
+  doc.status = 'verified';
+  doc.acceptanceChecks = [{
+    id: 'acceptance:receipt', requirementId: 'change:preserve-receipt',
+    title: 'Receipt behavior remains unchanged', level: 'required',
+    executionId: 'verification:checkout', testCaseId: 'case:receipt',
+  }];
+  observed.executions = [{
+    id: 'verification:checkout', scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+    command: 'node check.mjs', status: 'passed', snapshotRevision: observed.snapshotRevision,
+    testCases: [{ id: 'case:receipt', title: 'receipt retrieval', fileId: 'file:check', status: 'passed' }],
+  }];
+  const current = designAction(doc, observed);
+  assert.equal(current.acceptanceChecks[0].status, 'implemented');
+  assert.equal(current.results[0].title, 'Order Service');
+  assert.match(current.results.find(item => item.id === 'change:redirect-submit').title,
+    /^Redirect .*Checkout.*Order Service/i);
+  assert.equal(current.results.find(item => item.id === 'intent:preserve').title, 'Behavior to preserve');
+  assert.notEqual(current.evidenceVerdict.status, 'verified',
+    'a self-declared verified stage cannot override unresolved architecture requirements');
+
+  observed.executions[0].snapshotRevision = 'snapshot:older';
+  const stale = designAction(doc, observed);
+  assert.equal(stale.acceptanceChecks[0].status, 'requires-review');
+  assert.notEqual(stale.evidenceVerdict.status, 'verified');
 });
 
 test('verifies selected redirects and preserves the parallel receipt dependency', () => {
@@ -573,11 +698,16 @@ test('design comparison reports approved identity changes', () => {
   right.bindings[submit.id] = approved.id;
   right.referenceApprovals = { [submit.id]: approved };
   right.governance.exceptions = [{ ruleId: 'layers', reason: 'Approved migration window.' }];
+  right.acceptanceChecks = [{ id: 'acceptance:receipt', requirementId: 'intent:preserve',
+    title: 'Receipt behavior', level: 'required' }];
+  right.lineage = { parentDesignId: left.id, parentRevision: left.revision, rationale: 'Compare another route.' };
   const compared = compareDesigns(left, right);
   assert.equal(compared.identity.bindings.added.length, 1);
   assert.equal(compared.identity.referenceApprovals.added.length, 1);
   assert.equal(compared.governance.modified.length, 1);
   assert.equal(compared.governanceChanged, true);
+  assert.equal(compared.acceptanceChecks.added.length, 1);
+  assert.equal(compared.lineageChanged, true);
 });
 
 test('generated routes use explicitly approved current endpoints', () => {
@@ -844,6 +974,9 @@ test('assessment freshness follows its requirement, cited files and linked rules
   const stillCurrent = designAction(value, unrelatedWorkspaceChange);
   assert.equal(stillCurrent.agentResults[0].stale, false);
   assert.equal(stillCurrent.results[0].status, 'implemented');
+  assert.equal(stillCurrent.results[0].title, 'Responsibility of Checkout');
+  assert.deepEqual(stillCurrent.results[0].evidence.citations, assessment.evidence,
+    'shared review output exposes the exact source citations behind an agent verdict');
 
   const upgraded = structuredClone(unrelatedWorkspaceChange);
   upgraded.refs[0].bindings = [{ imported: 'value', local: 'value', name: 'value', typeOnly: false }];

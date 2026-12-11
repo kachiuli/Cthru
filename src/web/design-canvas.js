@@ -16,20 +16,28 @@ export function nextDesignPosition(nodes, saved) {
 }
 
 export function renderDesignNode(node, position, selected, warning = '') {
-  const proposed = node.state === 'proposed';
+  const proposed = node.state === 'proposed' || node.kind === 'proposed-module';
+  const connectable = !['retired', 'absorbed', 'retirement-impact'].includes(node.state);
+  const stateLabel = node.state === 'retired' ? 'Retired boundary'
+    : node.state === 'absorbed' ? `Absorbed into ${node.combinedInto ?? 'combined module'}`
+      : node.state === 'combine-target' ? 'Combined destination'
+        : node.state === 'retirement-impact' ? 'Connections need a new boundary'
+          : proposed ? 'Proposed module' : words(node.kind);
   const internal = Number(node.internalReferenceCount) || 0;
-  return '<article class="design-node ' + (proposed ? 'proposed ' : '') + (selected ? 'selected' : '') +
+  const stateClass = ['retired', 'absorbed', 'combine-target', 'retirement-impact'].includes(node.state)
+    ? ' ' + node.state : '';
+  return '<article class="design-node ' + (proposed ? 'proposed ' : '') + stateClass + (selected ? ' selected' : '') +
     '" data-design-node="' + esc(node.id) + '" style="left:' + position.x + 'px;top:' + position.y + 'px">' +
     '<button type="button" class="design-node-main" data-design-select-node="' + esc(node.id) + '">' +
     '<span class="design-node-icon">' + icon(proposed ? 'sparkles' : 'box', 17) + '</span><span><strong>' +
     esc(node.name ?? node.path ?? node.id) + '</strong><small>' +
-    esc(proposed ? 'Proposed module' : words(node.kind)) +
+    esc(stateLabel) +
     (internal ? ' · ' + internal + ' internal ' + (internal === 1 ? 'reference' : 'references') : '') +
     (warning ? ' · ⚠ ' + esc(warning) : '') + '</small></span></button>' +
-    '<button type="button" class="design-port incoming" data-design-port="target" data-node-id="' +
-    esc(node.id) + '" aria-pressed="false" aria-label="Connect into ' + esc(node.name ?? node.id) + '"></button>' +
-    '<button type="button" class="design-port outgoing" data-design-port="source" data-node-id="' +
-    esc(node.id) + '" aria-pressed="false" aria-label="Connect from ' + esc(node.name ?? node.id) + '"></button></article>';
+    (connectable ? '<button type="button" class="design-port incoming" data-design-port="target" data-node-id="' +
+      esc(node.id) + '" aria-pressed="false" aria-label="Connect into ' + esc(node.name ?? node.id) + '"></button>' +
+      '<button type="button" class="design-port outgoing" data-design-port="source" data-node-id="' +
+      esc(node.id) + '" aria-pressed="false" aria-label="Connect from ' + esc(node.name ?? node.id) + '"></button>' : '') + '</article>';
 }
 
 export function designEdgeCurve(source, target, lane = 0) {
@@ -58,11 +66,13 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
   lanes.set(pair, lane + 1);
   const path = designEdgeCurve(source, target, lane);
   const label = item.operation || dependencyTypeLabel(item);
+  const impact = item.state === 'affected' || item.boundaryState === 'affected';
+  const visibleLabel = impact ? `Needs route · ${label}` : label;
   return '<g class="design-edge design-' + esc(item.state) + ' ' + (selected ? 'selected' : '') +
     '" data-design-edge="' + esc(item.id) + '"><path d="' + path.d + '"></path>' +
     '<path class="design-edge-hit" d="' + path.d + '" data-design-select-edge="' + esc(item.id) + '"></path>' +
-    '<title>' + esc([label, warning].filter(Boolean).join(' · ')) + '</title><text x="' + path.labelX + '" y="' + path.labelY +
-    '">' + (warning ? '⚠ ' : '') + esc(label.length > 13 ? label.slice(0, 12) + '…' : label) + '</text></g>';
+    '<title>' + esc([visibleLabel, warning].filter(Boolean).join(' · ')) + '</title><text x="' + path.labelX + '" y="' + path.labelY +
+    '">' + (warning || impact ? '⚠ ' : '') + esc(visibleLabel.length > 18 ? visibleLabel.slice(0, 17) + '…' : visibleLabel) + '</text></g>';
 }
 
 export function renderEndpointHandles(item, positions, width, height) {

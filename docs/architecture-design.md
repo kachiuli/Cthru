@@ -10,21 +10,51 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 |---|---|
 | `baseline.repository` | The normalized Git remote when available, an opaque local checkout identifier and an optional package-layout fingerprint. The fingerprint helps identify a possible match for manual confirmation. |
 | `baseline.snapshotRevision` | Source fingerprint when the design baseline was captured. |
+| `baseline.reproducibility` | Scanner version, effective scan settings, optional Git commit and dirty state, and linked rule fingerprints used for the baseline. |
 | `baseline.nodes` | Observed modules, files or declarations referenced by the design. |
 | `baseline.refs` | Individually selected imports, calls, API operations, events or data-access records. Bindings and operation names keep parallel references distinguishable. |
 | `intent` | Objective, reasoning, constraints, preserved behaviour, scope, notes and open questions. |
 | `modules` | User-created proposed modules. Their IDs start with `proposed:`. |
-| `changes` | Added, removed, redirected or preserved dependencies and responsibility changes. |
+| `changes` | Added, removed, redirected or preserved dependencies, responsibility changes, and explicit module retirement or combination intentions. |
+| `acceptanceChecks` | Required or advisory behavior evidence linked to a particular design requirement. A check can select a recorded execution or one named case within it. |
+| `lineage` | Optional parent design, parent revision and rationale for an alternative created with Save As or Duplicate. |
 | `layout` | Editor positions and view preferences. Moving a node changes this record only. |
 | `governance` | Referenced Poteto rules and explicitly reasoned exceptions. |
-| `verification` | Snapshot, satisfied requirement IDs, summary, and related execution IDs. A checkpoint retains details for up to 100 requirements with bounded citations. A fresh comparison returns all requirements. |
+| `verification` | Snapshot, computed evidence verdict, satisfied requirement IDs, requirement-specific acceptance outcomes, reproducibility context and related execution IDs. A checkpoint retains details for up to 100 requirements with bounded citations. A fresh comparison returns all requirements. |
 | `agentResults` | Prompts or assessments pinned to a design and source revision. An assessment can record `supported`, `contradicted` or `inconclusive`. |
 | `bindings` | Explicit user resolutions from an older node or dependency ID to its selected current ID. |
 | `referenceApprovals` | The compact dependency signature explicitly approved for a reviewed reference. The original `baseline.refs` record remains unchanged so the document keeps its history. |
 
 The `refIds` on a change select the exact underlying observed references affected by that change. Redirect endpoints describe the new route. Omitting one endpoint preserves its original endpoint. A `null` endpoint records an unresolved decision and remains valid in a draft. Additions and redirects can specify a purpose in `description`, plus `inputs`, `outputs`, `effects` and `errors`. Verification checks these expectations against current evidence. A structural import alone establishes only the route.
 
+## Reshaping module boundaries
+
+The Design editor supports a small module lifecycle alongside individual dependency changes.
+
+- **Add module** creates a proposed boundary with an expected path, responsibility and working notes.
+- **Combine modules** selects two or more proposed or observed boundaries and names the boundary that should own their combined responsibility. The destination can be an existing selected module or a newly proposed module. Record the reason, behaviour to preserve and intended responsibility in the same change.
+- **Plan module removal** records that an observed module should stop existing as an independent boundary. Retirement is an architectural requirement. It does not instruct an agent to delete source blindly. The generated prompt asks the agent to inspect responsibilities, public interfaces, dependants and preserved behaviour before moving or removing code.
+- **Delete draft module** removes a draft-only module after confirmation. References to that draft must remain valid, so the editor also updates or rejects dependent draft changes rather than leaving hidden broken IDs.
+
+Use **Current** to confirm the observed module still exists. **Proposed** hides a retired or absorbed boundary and shows its destination. **Changes** keeps the original and intended states distinguishable. Undo and redo include lifecycle edits. Saving and reopening the design preserves the selected modules, destination, explanation and layout.
+
+Combining modules does not silently redirect every dependency. Keep individual dependency additions, removals and redirects explicit when their routes must change. This preserves selective operations such as one API request within an aggregated connection.
+
+Verification treats the structural and semantic parts separately. Cthru can confirm whether an old boundary remains and whether the destination exists when scan coverage is complete. Responsibility transfer and preserved behaviour still require current source-backed interpretation or linked execution evidence.
+
 Every nonempty objective appears as `intent:objective`, including designs with concrete changes. Design-wide constraints and preserved behaviour appear as `intent:constraints` and `intent:preserve`. An agent can assess these requirements using current source evidence. Open questions appear as `intent:questions` until the design is refined. Readiness warnings identify missing decisions, and drafts can be saved at any point.
+
+The author stage records where the team is in its workflow. New edits offer `draft`, `ready` and `implementing`; these are deliberately not evidence verdicts. Earlier schema-version 1 files that saved `partial` or `verified` remain valid and display that value as a **legacy saved stage** until the author chooses a current stage. A saved stage can never turn an outstanding requirement, stale check or failing execution green. Cthru computes the separate evidence verdict from current architecture, rules and required acceptance evidence. Required acceptance checks contribute to the verdict; advisory checks remain visible without blocking it. A named case proves only the recorded case outcome on its recorded source snapshot.
+
+**Acceptance checks** link one recorded execution—or one named case inside it—to one module, change or intent requirement. The browser shows the linked requirement, whether the check is required or advisory, and why the evidence is current, stale, absent or failing. Empty arrays mean no checks; older designs therefore reopen unchanged.
+
+When you record a verification checkpoint, Cthru saves the computed verdict and bounded requirement results separately from the editable author stage. It also records the scanner version, effective scan budget and scope, Git commit and dirty state when available, and Poteto rule fingerprints. The browser exposes this under **Saved verification context**, making it possible to understand what a later comparison is actually comparing.
+
+Save As and Duplicate record the original design ID and revision in `lineage`. The alternative keeps an optional rationale and displays its parent in the design brief. This is ordinary provenance, not a merge or branching system; each `.cthru.json` remains independent.
+
+Module lifecycle intentions use two additive change records. `retire-module` identifies an observed module that should stop existing as an independent boundary. `combine-modules` records at least two observed or proposed input IDs and a destination ID; the destination can be an existing survivor or a distinct proposed module. Absorbed proposed definitions remain in `modules` so undo, history and generated prompts retain their responsibilities and notes, but they are no longer counted as independent implementation requirements. An unfinished combination can still be saved as a draft and appears in readiness warnings.
+
+Cthru never treats “missing from the map” as proof of retirement when scan coverage is incomplete. Retracting an agent-created semantic group is not physical retirement either, so that case requires a current source-backed assessment. A proposed-only module is deleted from the draft rather than recorded as retired. A combination is structurally plausible only when the destination is matched and absorbed boundaries are gone; responsibility and behavior transfer still require a current source-backed assessment. If another planned connection still names an absorbed module, verification leaves it outstanding and asks the author to refine it to the combined destination. Hand-edited documents that retire and absorb the same module, retire a combination destination, reuse one input in competing combinations or duplicate a combination input are rejected rather than silently choosing one instruction.
 
 ## Repository reconciliation
 

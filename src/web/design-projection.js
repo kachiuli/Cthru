@@ -18,6 +18,100 @@ function requestedContractMatches(desired, observed) {
   return true;
 }
 
+function moduleBoundaryProjection(design, catalog, changes, mappedNode) {
+  const proposedIds = new Set((design.modules ?? []).map(node => node.id));
+  const nodeId = id => proposedIds.has(id) ? id : mappedNode(id);
+  const nodeById = new Map([
+    ...(catalog.nodes ?? []).map(node => [node.id, node]),
+    ...(design.modules ?? []).map(node => [node.id, node]),
+  ]);
+  const retired = new Map();
+  const absorbed = new Map();
+  const combinations = [];
+  for (const change of changes) {
+    if (change.kind === 'retire-module' && change.nodeId) retired.set(nodeId(change.nodeId), change);
+    if (change.kind !== 'combine-modules' || !change.targetId) continue;
+    const targetId = nodeId(change.targetId);
+    const moduleIds = unique((change.moduleIds ?? []).map(nodeId));
+    combinations.push({ change, targetId, moduleIds });
+    for (const id of moduleIds) if (id !== targetId) absorbed.set(id, { targetId, change });
+  }
+  const combinedTarget = id => absorbed.get(id)?.targetId ?? id;
+  // Resolve a changed architectural boundary once, rather than scanning every
+  // module for every reference. File/symbol endpoints keep their identity in
+  // originalSourceId/originalTargetId while the boundary-level projection is
+  // explicitly labelled affected.
+  const boundariesByFile = new Map();
+  for (const id of new Set([...retired.keys(), ...absorbed.keys()])) {
+    const node = nodeById.get(id);
+    const fileIds = unique([
+      ...(node?.fileIds ?? []),
+      node?.kind === 'file' ? node.id : null,
+      node?.fileId,
+    ]);
+    for (const fileId of fileIds) {
+      const owners = boundariesByFile.get(fileId) ?? [];
+      owners.push(id);
+      boundariesByFile.set(fileId, owners);
+    }
+  }
+  const effectBoundary = id => {
+    const direct = nodeId(id);
+    if (retired.has(direct) || absorbed.has(direct)) return direct;
+    const node = nodeById.get(direct);
+    const fileId = node?.kind === 'file' ? node.id : node?.fileId ?? (direct?.startsWith('file:') ? direct : null);
+    const owners = unique(boundariesByFile.get(fileId) ?? []);
+    return owners.length === 1 ? owners[0] : null;
+  };
+  const anchorId = id => `design-impact:${encodeURIComponent(retired.get(id).id)}:${encodeURIComponent(id)}`;
+  const endpoint = id => {
+    if (!id) return { id, changes: [] };
+    const original = nodeId(id);
+    const boundary = effectBoundary(original);
+    if (!boundary) return { id: original, changes: [] };
+    if (retired.has(boundary)) return { id: anchorId(boundary), changes: [retired.get(boundary)], retiredId: boundary };
+    const target = combinedTarget(boundary);
+    if (retired.has(target)) return {
+      id: anchorId(target),
+      changes: unique([absorbed.get(boundary)?.change, retired.get(target)]),
+      retiredId: target,
+    };
+    return { id: target, changes: [absorbed.get(boundary)?.change].filter(Boolean), absorbedId: boundary };
+  };
+  const affects = edge => {
+    const source = endpoint(edge.sourceId), target = endpoint(edge.targetId);
+    return Boolean(source.changes.length || target.changes.length);
+  };
+  const anchors = new Map();
+  const transform = edge => {
+    const source = endpoint(edge.sourceId), target = endpoint(edge.targetId);
+    for (const value of [source, target]) {
+      if (!value.retiredId || anchors.has(value.id)) continue;
+      const retiredNode = nodeById.get(value.retiredId);
+      anchors.set(value.id, {
+        id: value.id,
+        name: `${retiredNode?.name ?? retiredNode?.path ?? value.retiredId} retirement impact`,
+        kind: 'change-anchor',
+        state: 'retirement-impact',
+        retiredNodeId: value.retiredId,
+        changeId: retired.get(value.retiredId)?.id,
+      });
+    }
+    const boundaryChanges = unique([...source.changes, ...target.changes]);
+    return {
+      ...edge,
+      sourceId: source.id,
+      targetId: target.id,
+      originalSourceId: edge.originalSourceId ?? edge.sourceId,
+      originalTargetId: edge.originalTargetId ?? edge.targetId,
+      boundaryChanges,
+      boundaryState: boundaryChanges.length ? 'affected' : null,
+      ...(edge.state === 'unchanged' && boundaryChanges.length ? { state: 'affected' } : {}),
+    };
+  };
+  return { retired, absorbed, combinations, combinedTarget, endpoint, affects, transform, anchors };
+}
+
 export function catalogIndex(catalog) {
   let index = catalogIndexes.get(catalog);
   if (index) return index;
@@ -86,6 +180,7 @@ export function designProjection(design, catalog, mode = 'proposed') {
   const paths = catalogIndex(catalog).nodeAtPath;
   const proposedMatches = new Map((design.modules ?? []).map(node => [node.id, paths.get(node.path)]));
   const mappedNode = id => design.bindings?.[id] ?? reconciliation.nodes?.[id]?.id ?? proposedMatches.get(id) ?? id;
+  const moduleProjection = moduleBoundaryProjection(design, catalog, changes, mappedNode);
   const matchedRef = id => reconciliation.refs?.[id]?.status === 'matched'
     ? reconciliation.refs[id].id
     : null;
@@ -170,16 +265,50 @@ export function designProjection(design, catalog, mode = 'proposed') {
       }
     }
   }
-  const projectedEdges = mode === 'current'
+  let projectedEdges = mode === 'current'
     ? current
     : mode === 'changes'
       ? [...removed, ...added]
       : [...current.filter(item => !hidden.has(item.id)), ...added];
+  if (mode === 'proposed') {
+    projectedEdges = projectedEdges.map(moduleProjection.transform);
+  } else if (mode === 'changes' && (moduleProjection.retired.size || moduleProjection.absorbed.size)) {
+    const represented = new Set(projectedEdges.flatMap(edge => edge.refIds ?? []));
+    const boundaryEdges = current
+      .filter(edge => moduleProjection.affects(edge) && !(edge.refIds ?? []).some(id => represented.has(id)))
+      .map(edge => moduleProjection.transform({ ...edge, state: 'affected' }));
+    projectedEdges = [...projectedEdges, ...boundaryEdges];
+  }
+  const proposedNodes = (design.modules ?? []).map(node => ({ ...node, kind: 'proposed-module', state: 'proposed' }));
+  let projectedNodes = [...catalogIndex(catalog).existingNodes, ...(mode === 'current' ? [] : proposedNodes)];
+  if (mode === 'proposed') {
+    projectedNodes = projectedNodes
+      .filter(node => !moduleProjection.retired.has(node.id) && !moduleProjection.absorbed.has(node.id))
+      .map(node => {
+        const combinedFrom = moduleProjection.combinations
+          .filter(item => moduleProjection.combinedTarget(item.targetId) === node.id)
+          .flatMap(item => item.moduleIds.filter(id => id !== node.id));
+        return combinedFrom.length ? { ...node, state: 'combine-target', combinedFrom: unique(combinedFrom) } : node;
+      });
+    projectedNodes.push(...moduleProjection.anchors.values());
+  } else if (mode === 'changes') {
+    projectedNodes = projectedNodes.map(node => {
+      if (moduleProjection.retired.has(node.id)) return {
+        ...node, state: 'retired', boundaryChange: moduleProjection.retired.get(node.id),
+      };
+      if (moduleProjection.absorbed.has(node.id)) {
+        const entry = moduleProjection.absorbed.get(node.id);
+        return { ...node, state: 'absorbed', combinedInto: moduleProjection.combinedTarget(entry.targetId), boundaryChange: entry.change };
+      }
+      const combinedFrom = moduleProjection.combinations
+        .filter(item => moduleProjection.combinedTarget(item.targetId) === node.id)
+        .flatMap(item => item.moduleIds.filter(id => id !== node.id));
+      return combinedFrom.length ? { ...node, state: 'combine-target', combinedFrom: unique(combinedFrom) } : node;
+    });
+    projectedNodes.push(...moduleProjection.anchors.values());
+  }
   return {
-    nodes: [
-      ...catalogIndex(catalog).existingNodes,
-      ...(mode === 'current' ? [] : (design.modules ?? []).map(node => ({ ...node, kind: 'proposed-module', state: 'proposed' }))),
-    ],
+    nodes: projectedNodes,
     edges: projectedEdges,
     changes,
   };
@@ -200,7 +329,8 @@ export function bundleDesignEdges(edges) {
     };
     value.refIds.push(...(item.refIds ?? []));
     value.observedRefIds.push(...(item.observedRefIds ?? []));
-    if (item.change && !value.changes.some(change => change.id === item.change.id)) value.changes.push(item.change);
+    for (const change of [item.change, ...(item.boundaryChanges ?? [])].filter(Boolean))
+      if (!value.changes.some(saved => saved.id === change.id)) value.changes.push(change);
     if (item.operation && !value.operations.includes(item.operation)) value.operations.push(item.operation);
     if (item.original) value.references.push(item.original);
     bundles.set(key, value);
@@ -215,9 +345,10 @@ export function bundleDesignEdges(edges) {
 
 export function designEditorModel(catalog, design, mode, base, filter = '', preferredEdgeId = '') {
   const result = designProjection(design, catalog, mode);
-  const baseNodes = base?.nodes ?? [];
-  const baseIds = new Set(baseNodes.map(node => node.id));
   const catalogById = catalogIndex(catalog).nodeById;
+  const projectedById = new Map(result.nodes.map(node => [node.id, node]));
+  const baseNodes = (base?.nodes ?? []).filter(node => projectedById.has(node.id));
+  const baseIds = new Set(baseNodes.map(node => node.id));
   const ownerByFile = new Map();
   for (const node of baseNodes)
     for (const fileId of node.fileIds ?? []) if (!ownerByFile.has(fileId)) ownerByFile.set(fileId, node.id);
@@ -232,15 +363,21 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
   };
   const changedIds = unique([
     ...(design.modules ?? []).map(node => node.id),
-    ...(design.changes ?? []).flatMap(change => [change.sourceId, change.targetId]).filter(Boolean),
+    ...(design.changes ?? []).flatMap(change => [
+      change.sourceId, change.targetId, change.nodeId, ...(change.moduleIds ?? []),
+    ]).filter(Boolean),
+    ...result.nodes.filter(node => ['retired', 'absorbed', 'combine-target', 'retirement-impact'].includes(node.state)).map(node => node.id),
+    ...result.edges.filter(edge => edge.boundaryState === 'affected' || edge.state === 'affected')
+      .flatMap(edge => [anchor(edge.sourceId), anchor(edge.targetId)]),
   ]);
   const query = filter.trim().toLowerCase();
   let nodes = [
     ...baseNodes.map(node => ({
       ...(catalogById.get(node.id) ?? {}),
+      ...(projectedById.get(node.id) ?? {}),
       ...node,
-      name: catalogById.get(node.id)?.name ?? node.title ?? node.id,
-      state: 'existing',
+      name: projectedById.get(node.id)?.name ?? catalogById.get(node.id)?.name ?? node.title ?? node.id,
+      state: projectedById.get(node.id)?.state ?? 'existing',
     })),
     ...result.nodes.filter(node => changedIds.includes(node.id) && !baseIds.has(node.id)),
   ];
@@ -323,6 +460,6 @@ export function findInternalReferenceEdge(model, nodeId, referenceIds = []) {
 export function nodeTitle(catalog, id, design) {
   const proposed = design?.modules?.find(item => item.id === id);
   if (proposed) return proposed.name;
-  const node = catalogIndex(catalog).nodeById.get(id);
+  const node = catalogIndex(catalog).nodeById.get(id) ?? design?.baseline?.nodes?.[id];
   return node?.name ?? node?.path ?? id ?? 'Undecided';
 }

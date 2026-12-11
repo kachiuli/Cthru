@@ -10,13 +10,16 @@ const MAX_TEXT = 20_000;
 const MAX_ITEMS = 10_000;
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const STATUSES = new Set(['draft', 'ready', 'implementing', 'partial', 'verified']);
-const CHANGE_KINDS = new Set(['add', 'remove', 'redirect', 'responsibility', 'preserve']);
+const CHANGE_KINDS = new Set([
+  'add', 'remove', 'redirect', 'responsibility', 'preserve', 'retire-module', 'combine-modules',
+]);
 const REFERENCE_TYPES = new Set([
   'runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown',
 ]);
 const RESULT_STATUSES = new Set([
   'implemented', 'partial', 'outstanding', 'conflicting', 'requires-review', 'unverifiable',
 ]);
+const ACCEPTANCE_LEVELS = new Set(['required', 'advisory']);
 
 export class DesignDocumentError extends Error {
   constructor(message, details = []) {
@@ -142,7 +145,8 @@ function stringMap(value, path) {
 function nodeReference(value, path) {
   exactObject(value, path,
     ['id', 'kind', 'name', 'path', 'filePath', 'hash', 'parentId', 'analysisStatus', 'supported',
-      'analysisComplete', 'dependenciesConfigComplete', 'incompleteFileCount', 'unsupportedFileCount', 'lineCount'],
+      'analysisComplete', 'dependenciesConfigComplete', 'incompleteFileCount', 'unsupportedFileCount', 'lineCount',
+      'responsibility', 'roleStale', 'responsibilityEvidence'],
     ['id', 'kind', 'name']);
   identifier(value.id, `${path}.id`);
   identifier(value.kind, `${path}.kind`);
@@ -155,6 +159,9 @@ function nodeReference(value, path) {
   for (const key of ['incompleteFileCount', 'unsupportedFileCount', 'lineCount']) {
     if (value[key] !== undefined) integer(value[key], `${path}.${key}`);
   }
+  text(value.responsibility, `${path}.responsibility`);
+  if (value.roleStale !== undefined && typeof value.roleStale !== 'boolean') fail(`${path}.roleStale must be a boolean.`);
+  if (value.responsibilityEvidence !== undefined) evidence(value.responsibilityEvidence, `${path}.responsibilityEvidence`);
 }
 
 function contractSides(value, path) {
@@ -222,7 +229,7 @@ function moduleRecord(value, path) {
 function changeRecord(value, path) {
   exactObject(value, path, [
     'id', 'kind', 'sourceId', 'targetId', 'refIds', 'type', 'operation', 'description',
-    'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
+    'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility', 'moduleIds',
   ], ['id', 'kind', 'refIds']);
   identifier(value.id, `${path}.id`);
   if (!CHANGE_KINDS.has(value.kind)) fail(`${path}.kind is not supported.`);
@@ -230,11 +237,50 @@ function changeRecord(value, path) {
     if (value[key] !== undefined && value[key] !== null) identifier(value[key], `${path}.${key}`);
   }
   strings(value.refIds, `${path}.refIds`, 10_000);
+  if (value.moduleIds !== undefined) strings(value.moduleIds, `${path}.moduleIds`, 10_000);
   if (value.type !== undefined && !REFERENCE_TYPES.has(value.type)) fail(`${path}.type is not supported.`);
   for (const key of [
     'operation', 'description', 'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
   ])
     text(value[key], `${path}.${key}`);
+}
+
+function acceptanceCheck(value, path) {
+  exactObject(value, path,
+    ['id', 'requirementId', 'title', 'level', 'executionId', 'testCaseId'],
+    ['id', 'requirementId', 'title', 'level']);
+  identifier(value.id, `${path}.id`);
+  identifier(value.requirementId, `${path}.requirementId`);
+  text(value.title, `${path}.title`, { required: true, maximum: 2_000 });
+  if (!ACCEPTANCE_LEVELS.has(value.level)) fail(`${path}.level is not supported.`);
+  for (const key of ['executionId', 'testCaseId']) text(value[key], `${path}.${key}`, { maximum: 1_000 });
+  if (value.testCaseId && !value.executionId)
+    fail(`${path}.executionId is required when a named test case is selected.`);
+}
+
+function lineageRecord(value, path) {
+  exactObject(value, path, ['parentDesignId', 'parentRevision', 'rationale'],
+    ['parentDesignId', 'parentRevision']);
+  identifier(value.parentDesignId, `${path}.parentDesignId`);
+  integer(value.parentRevision, `${path}.parentRevision`, { minimum: 1 });
+  text(value.rationale, `${path}.rationale`);
+}
+
+function reproducibilityRecord(value, path) {
+  exactObject(value, path,
+    ['scannerVersion', 'scanSettings', 'sourceCommit', 'dirty', 'ruleFingerprints']);
+  text(value.scannerVersion, `${path}.scannerVersion`, { maximum: 200 });
+  text(value.sourceCommit, `${path}.sourceCommit`, { maximum: 1_000 });
+  if (value.dirty !== undefined && typeof value.dirty !== 'boolean')
+    fail(`${path}.dirty must be a boolean.`);
+  if (value.scanSettings !== undefined) {
+    exactObject(value.scanSettings, `${path}.scanSettings`, ['budgetMiB', 'scope']);
+    if (value.scanSettings.budgetMiB !== undefined)
+      integer(value.scanSettings.budgetMiB, `${path}.scanSettings.budgetMiB`, { minimum: 1, maximum: 512 });
+    if (value.scanSettings.scope !== undefined) strings(value.scanSettings.scope, `${path}.scanSettings.scope`, 32);
+  }
+  if (value.ruleFingerprints !== undefined)
+    stringMap(value.ruleFingerprints, `${path}.ruleFingerprints`);
 }
 
 function layoutRecord(value, path) {
@@ -264,9 +310,11 @@ function governanceRecord(value, path) {
   strings(value.ruleIds, `${path}.ruleIds`, 5_000);
   if (new Set(value.ruleIds).size !== value.ruleIds.length) fail(`${path}.ruleIds contains duplicate IDs.`);
   array(value.exceptions, `${path}.exceptions`, (entry, entryPath) => {
-    exactObject(entry, entryPath, ['ruleId', 'reason'], ['ruleId', 'reason']);
+    exactObject(entry, entryPath, ['ruleId', 'reason', 'owner', 'approvedBy', 'issue', 'reviewAfter'], ['ruleId', 'reason']);
     identifier(entry.ruleId, `${entryPath}.ruleId`);
     text(entry.reason, `${entryPath}.reason`, { required: true });
+    for (const key of ['owner', 'approvedBy', 'issue']) text(entry[key], `${entryPath}.${key}`, { maximum: 2_000 });
+    if (entry.reviewAfter !== undefined) timestamp(entry.reviewAfter, `${entryPath}.reviewAfter`);
   }, 5_000);
   const exceptionIds = value.exceptions.map(entry => entry.ruleId);
   if (new Set(exceptionIds).size !== exceptionIds.length)
@@ -276,7 +324,8 @@ function governanceRecord(value, path) {
 function verificationRecord(value, path) {
   exactObject(value, path,
     ['lastVerifiedRevision', 'verifiedAt', 'implementedIds', 'results', 'summary',
-      'designFingerprint', 'designRevision', 'stateRevision', 'executionIds'],
+      'designFingerprint', 'designRevision', 'stateRevision', 'executionIds', 'verdict',
+      'acceptanceChecks', 'reproducibility'],
     []);
   value.implementedIds ??= [];
   value.results ??= [];
@@ -287,6 +336,27 @@ function verificationRecord(value, path) {
   if (value.verifiedAt !== undefined) timestamp(value.verifiedAt, `${path}.verifiedAt`);
   strings(value.implementedIds, `${path}.implementedIds`, 10_000);
   if (value.executionIds !== undefined) strings(value.executionIds, `${path}.executionIds`, 10_000);
+  if (value.reproducibility !== undefined) reproducibilityRecord(value.reproducibility, `${path}.reproducibility`);
+  if (value.verdict !== undefined) {
+    exactObject(value.verdict, `${path}.verdict`,
+      ['status', 'structuralRequirements', 'implementedRequirements', 'requiredChecks', 'passedRequiredChecks', 'governanceRules'],
+      ['status', 'structuralRequirements', 'implementedRequirements', 'requiredChecks', 'passedRequiredChecks']);
+    if (!['verified', 'partial', 'outstanding', 'conflicting', 'requires-review'].includes(value.verdict.status))
+      fail(`${path}.verdict.status is not supported.`);
+    for (const key of ['structuralRequirements', 'implementedRequirements', 'requiredChecks', 'passedRequiredChecks'])
+      integer(value.verdict[key], `${path}.verdict.${key}`);
+    if (value.verdict.governanceRules !== undefined)
+      integer(value.verdict.governanceRules, `${path}.verdict.governanceRules`);
+  }
+  if (value.acceptanceChecks !== undefined) array(value.acceptanceChecks, `${path}.acceptanceChecks`, (entry, entryPath) => {
+    exactObject(entry, entryPath,
+      ['id', 'requirementId', 'status', 'executionId', 'testCaseId', 'detail'],
+      ['id', 'requirementId', 'status']);
+    identifier(entry.id, `${entryPath}.id`);
+    identifier(entry.requirementId, `${entryPath}.requirementId`);
+    if (!RESULT_STATUSES.has(entry.status)) fail(`${entryPath}.status is not supported.`);
+    for (const key of ['executionId', 'testCaseId', 'detail']) text(entry[key], `${entryPath}.${key}`);
+  }, 2_000);
   array(value.results, `${path}.results`, (entry, entryPath) => {
     exactObject(entry, entryPath,
       ['id', 'changeId', 'status', 'method', 'detail', 'evidence', 'referenceIds'], ['id', 'changeId', 'status']);
@@ -363,7 +433,7 @@ export function validateDesign(value) {
   exactObject(design, 'design', [
     'schemaVersion', 'id', 'name', 'revision', 'status', 'createdAt', 'updatedAt', 'baseline',
     'intent', 'modules', 'changes', 'layout', 'governance', 'verification', 'agentResults', 'bindings',
-    'referenceApprovals',
+    'referenceApprovals', 'acceptanceChecks', 'lineage',
   ], [
     'schemaVersion', 'id', 'name', 'revision', 'status', 'createdAt', 'updatedAt', 'baseline',
     'intent', 'modules', 'changes', 'layout', 'governance', 'verification', 'agentResults', 'bindings',
@@ -376,7 +446,7 @@ export function validateDesign(value) {
   timestamp(design.createdAt, 'design.createdAt');
   timestamp(design.updatedAt, 'design.updatedAt');
 
-  exactObject(design.baseline, 'design.baseline', ['repository', 'snapshotRevision', 'nodes', 'refs'],
+  exactObject(design.baseline, 'design.baseline', ['repository', 'snapshotRevision', 'nodes', 'refs', 'reproducibility'],
     ['repository', 'snapshotRevision', 'nodes', 'refs']);
   exactObject(design.baseline.repository, 'design.baseline.repository', ['name', 'remote', 'anchor', 'anchorKind', 'localId'], ['name']);
   text(design.baseline.repository.name, 'design.baseline.repository.name', { required: true, maximum: 2_000 });
@@ -388,6 +458,8 @@ export function validateDesign(value) {
   identifier(design.baseline.snapshotRevision, 'design.baseline.snapshotRevision');
   keyedRecords(design.baseline.nodes, 'design.baseline.nodes', nodeReference);
   keyedRecords(design.baseline.refs, 'design.baseline.refs', dependencyReference);
+  if (design.baseline.reproducibility !== undefined)
+    reproducibilityRecord(design.baseline.reproducibility, 'design.baseline.reproducibility');
   design.referenceApprovals ??= {};
   referenceApprovalMap(design.referenceApprovals, 'design.referenceApprovals');
 
@@ -396,6 +468,9 @@ export function validateDesign(value) {
   for (const key of intentFields) text(design.intent[key], `design.intent.${key}`);
   array(design.modules, 'design.modules', moduleRecord);
   array(design.changes, 'design.changes', changeRecord);
+  design.acceptanceChecks ??= [];
+  array(design.acceptanceChecks, 'design.acceptanceChecks', acceptanceCheck, 2_000);
+  if (design.lineage !== undefined) lineageRecord(design.lineage, 'design.lineage');
   layoutRecord(design.layout, 'design.layout');
   governanceRecord(design.governance, 'design.governance');
   verificationRecord(design.verification, 'design.verification');
@@ -414,9 +489,45 @@ export function validateDesign(value) {
   };
   unique(design.modules, 'design.modules');
   unique(design.changes, 'design.changes');
+  unique(design.acceptanceChecks, 'design.acceptanceChecks');
   unique(design.agentResults, 'design.agentResults');
   unique(design.verification.results, 'design.verification.results');
   const moduleIds = new Set(design.modules.map(module => module.id));
+  const architecturalNodeIds = new Set([...Object.keys(design.baseline.nodes), ...moduleIds]);
+  const retired = new Map(), absorbed = new Map(), destinations = new Map();
+  for (const change of design.changes) {
+    if (change.kind === 'retire-module') {
+      if (change.nodeId && !architecturalNodeIds.has(change.nodeId))
+        fail(`${change.id}.nodeId must refer to a captured observed or proposed module.`);
+      if (moduleIds.has(change.nodeId))
+        fail(`${change.id} retires an unimplemented proposal. Remove that proposed module instead.`);
+      if (change.nodeId) {
+        if (retired.has(change.nodeId)) fail(`${change.id} retires a module already retired by ${retired.get(change.nodeId)}.`);
+        retired.set(change.nodeId, change.id);
+      }
+    }
+    if (change.kind === 'combine-modules') {
+      if (new Set(change.moduleIds ?? []).size !== (change.moduleIds ?? []).length)
+        fail(`${change.id}.moduleIds must not contain duplicates.`);
+      for (const id of [...(change.moduleIds ?? []), change.targetId].filter(Boolean)) {
+        if (!architecturalNodeIds.has(id)) fail(`${change.id} refers to unknown module ${id}.`);
+      }
+      if ((change.moduleIds?.length ?? 0) > 1 && change.targetId && change.moduleIds.every(id => id === change.targetId))
+        fail(`${change.id} must absorb at least one module into its destination.`);
+      if (change.targetId) destinations.set(change.targetId, change.id);
+      for (const id of (change.moduleIds ?? []).filter(id => id !== change.targetId)) {
+        if (absorbed.has(id)) fail(`${change.id} combines a module already absorbed by ${absorbed.get(id)}.`);
+        absorbed.set(id, change.id);
+      }
+    }
+  }
+  for (const [id, changeId] of retired) {
+    if (absorbed.has(id)) fail(`${changeId} retires ${id}, which is also absorbed by ${absorbed.get(id)}.`);
+    if (destinations.has(id)) fail(`${changeId} retires ${id}, which is the destination of ${destinations.get(id)}.`);
+  }
+  for (const [id, changeId] of absorbed) {
+    if (destinations.has(id)) fail(`${changeId} absorbs ${id}, which is also a combination destination in ${destinations.get(id)}.`);
+  }
   for (const module of design.modules) {
     if (module.parentId?.startsWith('proposed:') && !moduleIds.has(module.parentId))
       fail(`Proposed parent ${module.parentId} is not present in design.modules.`);
@@ -463,6 +574,10 @@ export function designReadinessIssues(design) {
       issues.push(`Choose a new source or target for ${label}.`);
     if (['api', 'call', 'event', 'data-access'].includes(change.type) && !present(change.operation))
       issues.push(`Name the operation for ${label}.`);
+    if (change.kind === 'retire-module' && !change.nodeId)
+      issues.push(`Choose the module to retire for ${label}.`);
+    if (change.kind === 'combine-modules' && (!(change.moduleIds?.length >= 2) || !change.targetId))
+      issues.push(`Choose at least two input modules and a destination for ${label}.`);
   }
   return [...new Set(issues)];
 }
@@ -491,12 +606,14 @@ export function newDesign(catalog, name = 'Untitled architecture design') {
         ...(catalog.repository.localId ? { localId: catalog.repository.localId } : {}),
       },
       snapshotRevision: catalog.snapshotRevision,
+      ...(catalog.reproducibility ? { reproducibility: structuredClone(catalog.reproducibility) } : {}),
       nodes: {},
       refs: {},
     },
     intent: { objective: '', reasoning: '', constraints: '', preserve: '', questions: '', scope: '', notes: '' },
     modules: [],
     changes: [],
+    acceptanceChecks: [],
     layout: { positions: {}, mode: 'proposed' },
     governance: { ruleIds: [], exceptions: [] },
     verification: { implementedIds: [], results: [] },
@@ -522,6 +639,9 @@ function compactNode(node) {
     incompleteFileCount: node.incompleteFileCount,
     unsupportedFileCount: node.unsupportedFileCount,
     lineCount: node.lineCount,
+    responsibility: node.responsibility,
+    roleStale: node.roleStale,
+    responsibilityEvidence: node.responsibilityEvidence,
   }).filter(([, value]) => value !== undefined && value !== null && value !== ''));
 }
 

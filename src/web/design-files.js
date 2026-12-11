@@ -5,7 +5,9 @@ const maxBytes = MAX_DESIGN_BYTES;
 const suggestedName = name => (name || 'Architecture').replace(/[^\w .-]/g, '-').slice(0, 90) + '.cthru.json';
 const fork = (doc, status = 'draft') => {
   const now = new Date().toISOString();
+  const parentDesignId = doc.id, parentRevision = doc.revision;
   return { ...structuredClone(doc), id: 'design:' + crypto.randomUUID(), revision: 1, createdAt: now, updatedAt: now,
+    lineage: { parentDesignId, parentRevision, rationale: '' },
     agentResults: [], verification: { implementedIds: [], results: [] }, status };
 };
 
@@ -216,7 +218,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
       const next = structuredClone(doc);
       mutator(next);
       const intentFields = [
-        'name','status','intent','modules','changes','bindings','referenceApprovals','governance',
+        'name','status','intent','modules','changes','acceptanceChecks','bindings','referenceApprovals','governance','lineage',
       ];
       const changedIntent = intentFields.some(field => JSON.stringify(next[field]) !== JSON.stringify(doc[field]));
       if (JSON.stringify(next) === JSON.stringify(doc)) return false;

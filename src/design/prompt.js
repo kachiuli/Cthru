@@ -61,7 +61,20 @@ function changeSummary(change, design) {
   if (change.kind === 'remove') route = 'Remove the selected references.';
   else if (change.kind === 'preserve') route = 'Keep the selected references and their behavior.';
   else if (change.kind === 'responsibility')
-    route = `Update the responsibility of ${endpoint(change.sourceId ?? change.targetId, design)}.`;
+    route = `Update the responsibility of ${endpoint(change.nodeId ?? change.sourceId ?? change.targetId, design)}.`;
+  else if (change.kind === 'retire-module')
+    route = `Retire ${endpoint(change.nodeId, design)} as an independent module boundary. Do not delete source blindly; inspect its responsibilities and preserved behavior first.`;
+  else if (change.kind === 'combine-modules') {
+    const definitions = (change.moduleIds ?? []).map(id => {
+      const module = design.modules?.find(item => item.id === id) ?? design.baseline?.nodes?.[id] ?? {};
+      return `${endpoint(id, design)}${module.path ? ` (${module.path})` : ''}` +
+        `${module.responsibility ? ` — responsibility: ${module.responsibility}` : ''}` +
+        `${module.notes ? ` — notes: ${module.notes}` : ''}`;
+    });
+    route = `Combine the selected module boundaries into ${endpoint(change.targetId, design)}.\n` +
+      `Inputs to the combination:\n${bullets(definitions)}\n` +
+      'Treat this as an architectural intention: investigate file moves, public interfaces and dependency rewrites instead of inventing arbitrary low-level changes.';
+  }
   else route = `${changeEndpoint(change, 'sourceId', design)} → ${changeEndpoint(change, 'targetId', design)}.`;
   return [
     `### ${change.id} — ${change.kind}`,
@@ -88,11 +101,14 @@ function changesFor(design, report, purpose) {
 }
 
 function modulesFor(design, report, purpose) {
-  if (purpose !== 'follow-up') return design.modules ?? [];
+  const absorbed = new Set((design.changes ?? []).filter(change => change.kind === 'combine-modules')
+    .flatMap(change => (change.moduleIds ?? []).filter(id => id !== change.targetId)));
+  const modules = (design.modules ?? []).filter(module => !absorbed.has(module.id));
+  if (purpose !== 'follow-up') return modules;
   const outstanding = new Set(
     (report?.results ?? []).filter(result => result.status !== 'implemented').map(result => result.id)
   );
-  return (design.modules ?? []).filter(module => outstanding.has(module.id));
+  return modules.filter(module => outstanding.has(module.id));
 }
 
 function resultLines(report, purpose) {
@@ -163,6 +179,14 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
     `Design status: ${design.status}`,
     `Repository: ${design.baseline?.repository?.name ?? 'unspecified'}`,
     `Baseline snapshot: ${design.baseline?.snapshotRevision ?? 'unspecified'}`,
+    ...(design.baseline?.reproducibility?.scannerVersion
+      ? [`Scanner: ${design.baseline.reproducibility.scannerVersion}`] : []),
+    ...(design.baseline?.reproducibility?.sourceCommit
+      ? [`Baseline commit: ${design.baseline.reproducibility.sourceCommit}`] : []),
+    ...(design.lineage ? [
+      `Alternative of: ${design.lineage.parentDesignId} revision ${design.lineage.parentRevision}`,
+      `Alternative rationale: ${text(design.lineage.rationale) || 'No rationale recorded.'}`,
+    ] : []),
     '',
     '## Task',
     purposeTask(purpose),
@@ -192,12 +216,21 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
       '',
       bullets(resultLines(report, purpose).map(item => `${item.id}: ${item.status}. ${item.reason}`)),
     ] : []),
+    'Requirement-specific acceptance checks:',
+    bullets((design.acceptanceChecks ?? []).map(check =>
+      `${check.requirementId}: ${check.title} (${check.level})` +
+      (check.testCaseId ? `; named case ${check.testCaseId} in ${check.executionId}`
+        : check.executionId ? `; execution ${check.executionId}` : '; execution evidence not selected')
+    )),
     '',
     '## Governance',
     governanceSummary(design, report),
     'Intentional exceptions:',
     bullets((design.governance?.exceptions ?? []).map(item =>
-      typeof item === 'string' ? item : `${item.ruleId}: ${item.reason}`
+      typeof item === 'string' ? item : `${item.ruleId}: ${item.reason}` +
+        (item.owner ? `; owner ${item.owner}` : '') +
+        (item.approvedBy ? `; approved by ${item.approvedBy}` : '') +
+        (item.reviewAfter ? `; review after ${item.reviewAfter}` : '')
     )),
     '',
     '## Acceptance',

@@ -14,8 +14,24 @@ import {
   designReportHtml,
   findInternalReferenceEdge,
 } from '../src/web/design-editor.js';
+import { renderDesignEdge, renderDesignNode } from '../src/web/design-canvas.js';
+import { discardDraftModule } from '../src/web/design-module-actions.js';
 
 const checkout = { id: 'module:checkout', name: 'Checkout', kind: 'component', fileIds: ['file:checkout'] };
+test('deleting a draft module retains child modules and leaves its proposed connection open for repair', () => {
+  const design = newDesign(catalog);
+  design.modules.push({id:'proposed:parent',name:'Parent'}, {id:'proposed:old',name:'Old',parentId:'proposed:parent'},
+    {id:'proposed:child',name:'Child',parentId:'proposed:old'});
+  design.changes.push({id:'change:contracts',kind:'add',refIds:[],sourceId:'proposed:child',
+    targetId:'proposed:old',description:'Receipt support'});
+  design.acceptanceChecks.push({id:'acceptance:old',requirementId:'proposed:old',title:'Review the discarded draft',level:'required'});
+  discardDraftModule(design,'proposed:old');
+  const restored = validateDesign(JSON.parse(JSON.stringify(design)));
+  assert.equal(restored.modules.find(m=>m.id==='proposed:child').parentId,'proposed:parent');
+  assert.equal(restored.changes[0].targetId,null);
+  assert.equal(restored.changes[0].description,'Receipt support');
+  assert.equal(restored.acceptanceChecks.length,0);
+});
 test('Design groups external entry points on the map and retains the exact import targets', () => {
   const root = { id: 'external:@scope/pkg', name: '@scope/pkg', kind: 'external' };
   const entries = ['browser', 'server'].map(name => ({
@@ -88,17 +104,26 @@ test('contract and verification citations expose readable source links', () => {
 
   const report = designReportHtml({
     summary: { total: 1, implemented: 1, percent: 100 },
+    evidenceVerdict: { status: 'verified' },
     results: [{ id: 'change:submit', kind: 'change', status: 'implemented', method: 'deterministic',
       reason: 'The requested dependency exists.', evidence: { referenceIds: [submit.id] } }],
     agentResults: [{ id: 'assessment:submit', kind: 'assessment', summary: 'Contract checked',
       text: 'The response remains compatible.', evidence: [{ fileId: source.id, startLine: 20, endLine: 22 }] }],
-    warnings: [], executions: [], reconciliation: { compatible: true },
+    warnings: [], executions: [{ id: 'verification:checkout', command: 'node check.mjs', status: 'passed',
+      testCases: [{ id: 'case:receipt', title: 'receipt retrieval', status: 'passed' }] }],
+    acceptanceChecks: [{ id: 'acceptance:receipt', requirementId: 'change:submit',
+      title: 'Receipt behavior remains unchanged', level: 'required', status: 'implemented',
+      executionId: 'verification:checkout', testCaseId: 'case:receipt',
+      reason: 'Named test case passed.' }], reconciliation: { compatible: true },
   }, design, citedCatalog);
   assert.match(report, /POST \/orders · API request · line 12 · checkout\.ts → storage\.ts/);
   assert.match(report, /src\/checkout\.ts:20–22/);
   assert.match(report, /data-design-source="file:storage" data-line="30" data-end="35"/);
   assert.match(report, /src\/checkout\.ts:12–14/);
   assert.equal((report.match(/data-design-source="file:checkout"/g) ?? []).length, 2);
+  assert.match(report, /Evidence verdict · Verified/);
+  assert.match(report, /Receipt behavior remains unchanged/);
+  assert.match(report, /receipt retrieval · Passed/);
 
   design.baseline.refs[submit.id] = citedCatalog.refs[0];
   const missingCurrent = designReportHtml({
@@ -245,6 +270,146 @@ test('selectively redirects one member of an aggregated dependency', () => {
 
   const changes = designProjection(design, catalog, 'changes');
   assert.deepEqual(changes.edges.map(edge => edge.state).sort(), ['redirected', 'removed']);
+});
+
+test('retiring a module hides its boundary but keeps every affected connection reviewable', () => {
+  const design = newDesign(catalog, 'Retire storage boundary');
+  captureBaseline(design, catalog, [storage.id]);
+  design.changes.push({
+    id: 'change:retire-storage', kind: 'retire-module', nodeId: storage.id,
+    refIds: [], description: 'Storage should no longer be an independent module boundary.',
+  });
+
+  const current = designProjection(design, catalog, 'current');
+  assert.ok(current.nodes.some(node => node.id === storage.id));
+  assert.deepEqual(current.edges.map(edge => edge.id).sort(), [receipt.id, submit.id]);
+
+  const proposed = designProjection(design, catalog, 'proposed');
+  assert.equal(proposed.nodes.some(node => node.id === storage.id), false);
+  const anchor = proposed.nodes.find(node => node.state === 'retirement-impact');
+  assert.ok(anchor, 'incident connections receive a non-module impact anchor');
+  assert.equal(proposed.edges.length, 2);
+  assert.ok(proposed.edges.every(edge => edge.state === 'affected' && edge.targetId === anchor.id));
+  assert.deepEqual(proposed.edges.flatMap(edge => edge.refIds).sort(), [receipt.id, submit.id]);
+
+  const changes = designProjection(design, catalog, 'changes');
+  assert.equal(changes.nodes.find(node => node.id === storage.id).state, 'retired');
+  assert.ok(changes.edges.every(edge => edge.state === 'affected'));
+  const anchorHtml = renderDesignNode(anchor, { x: 0, y: 0 }, false);
+  assert.match(anchorHtml, /Connections need a new boundary/);
+  assert.doesNotMatch(anchorHtml, /data-design-port/,
+    'the impact anchor explains unresolved routes but is not a proposed module endpoint');
+  assert.match(renderDesignEdge(proposed.edges[0], {
+    [checkout.id]: { x: 0, y: 0 }, [anchor.id]: { x: 260, y: 0 },
+  }, false, new Map()), /Needs route/);
+});
+
+test('combining module boundaries reanchors references without inventing or duplicating them', () => {
+  const gateway = { id: 'module:gateway', name: 'Gateway', kind: 'component', fileIds: ['file:gateway'] };
+  const storeToGateway = {
+    id: 'edge:store-gateway', sourceId: storage.id, targetId: gateway.id,
+    type: 'event', operation: 'Order stored',
+  };
+  const gatewayToStore = {
+    id: 'edge:gateway-store', sourceId: gateway.id, targetId: storage.id,
+    type: 'api', operation: 'Read order',
+  };
+  const combinedCatalog = {
+    ...catalog, nodes: [...catalog.nodes, gateway], refs: [...catalog.refs, storeToGateway, gatewayToStore],
+  };
+  const design = newDesign(combinedCatalog, 'Combine checkout and storage');
+  captureBaseline(design, combinedCatalog, [checkout.id, storage.id]);
+  design.changes.push({
+    id: 'change:combine-checkout-storage', kind: 'combine-modules',
+    moduleIds: [checkout.id, storage.id], targetId: checkout.id, refIds: [],
+    description: 'Treat Checkout as the surviving module boundary.',
+  });
+
+  const proposed = designProjection(design, combinedCatalog, 'proposed');
+  assert.equal(proposed.nodes.some(node => node.id === storage.id), false);
+  assert.equal(proposed.nodes.find(node => node.id === checkout.id).state, 'combine-target');
+  assert.equal(proposed.edges.find(edge => edge.id === storeToGateway.id).sourceId, checkout.id);
+  assert.equal(proposed.edges.find(edge => edge.id === gatewayToStore.id).targetId, checkout.id);
+  assert.ok(proposed.edges.filter(edge => [submit.id, receipt.id].includes(edge.id))
+    .every(edge => edge.sourceId === checkout.id && edge.targetId === checkout.id));
+  assert.equal(new Set(proposed.edges.flatMap(edge => edge.refIds)).size, combinedCatalog.refs.length,
+    'each observed reference retains one identity after the boundary projection');
+
+  const changes = designProjection(design, combinedCatalog, 'changes');
+  assert.equal(changes.nodes.find(node => node.id === storage.id).state, 'absorbed');
+  assert.equal(changes.nodes.find(node => node.id === checkout.id).state, 'combine-target');
+  assert.equal(changes.edges.filter(edge => edge.state === 'affected').length, combinedCatalog.refs.length);
+
+  const collapsed = designEditorModel(combinedCatalog, design, 'proposed', { nodes: [checkout] });
+  assert.ok(collapsed.nodes.some(node => node.id === gateway.id),
+    'an affected outside endpoint remains visible as context when the parent area is collapsed');
+  assert.deepEqual(collapsed.internalEdges.flatMap(edge => edge.refIds).sort(), [receipt.id, submit.id]);
+  const projectedIds = collapsed.allEdges.flatMap(edge => edge.refIds);
+  assert.equal(projectedIds.length, new Set(projectedIds).size);
+  assert.ok(collapsed.allEdges.every(edge => edge.changes.some(change => change.id === 'change:combine-checkout-storage')));
+  assert.ok(collapsed.allEdges.some(edge => edge.originalTargetId === storage.id),
+    'the affected bundle retains the observed endpoint for explanation and verification');
+});
+
+test('component retirement and combination project file-level imports without restoring hidden boundaries', () => {
+  const checkoutFile = { id: 'file:checkout', name: 'checkout.js', kind: 'file', path: 'checkout/checkout.js', fileId: 'file:checkout' };
+  const storageFile = { id: 'file:storage', name: 'storage.js', kind: 'file', path: 'storage/storage.js', fileId: 'file:storage' };
+  const storageHelper = { id: 'file:storage-helper', name: 'helper.js', kind: 'file', path: 'storage/helper.js', fileId: 'file:storage-helper' };
+  const checkoutArea = { ...checkout, fileIds: [checkoutFile.id] };
+  const storageArea = { ...storage, fileIds: [storageFile.id, storageHelper.id] };
+  const fileSubmit = { ...submit, id: 'edge:file-submit', sourceId: checkoutFile.id, targetId: storageFile.id };
+  const internalStore = {
+    id: 'edge:storage-internal', sourceId: storageFile.id, targetId: storageHelper.id,
+    type: 'runtime-import', kind: 'import', operation: 'writeRecord',
+  };
+  const fileCatalog = {
+    ...catalog,
+    nodes: [checkoutArea, storageArea, checkoutFile, storageFile, storageHelper],
+    refs: [fileSubmit, internalStore],
+  };
+
+  const retiring = newDesign(fileCatalog, 'Retire storage component');
+  captureBaseline(retiring, fileCatalog, [storageArea.id]);
+  retiring.changes.push({ id: 'change:retire-storage-files', kind: 'retire-module',
+    nodeId: storageArea.id, refIds: [] });
+  const base = { nodes: [checkoutArea, storageArea] };
+  const current = designEditorModel(fileCatalog, retiring, 'current', base);
+  assert.ok(current.nodes.some(node => node.id === storageArea.id));
+  const proposed = designEditorModel(fileCatalog, retiring, 'proposed', base);
+  assert.equal(proposed.nodes.some(node => node.id === storageArea.id), false,
+    'the collapsed base cannot reintroduce the retired component');
+  const impact = proposed.nodes.find(node => node.state === 'retirement-impact');
+  assert.ok(impact);
+  assert.ok(proposed.edges.some(edge => edge.sourceId === checkoutArea.id && edge.targetId === impact.id));
+  assert.deepEqual(impact.internalReferenceIds, [internalStore.id]);
+  assert.equal(findInternalReferenceEdge(proposed, impact.id, [internalStore.id]).refIds[0], internalStore.id);
+  const changed = designEditorModel(fileCatalog, retiring, 'changes', base);
+  assert.equal(changed.nodes.find(node => node.id === storageArea.id).state, 'retired');
+
+  const combining = newDesign(fileCatalog, 'Combine storage into checkout');
+  captureBaseline(combining, fileCatalog, [checkoutArea.id, storageArea.id]);
+  combining.changes.push({ id: 'change:combine-file-areas', kind: 'combine-modules',
+    moduleIds: [checkoutArea.id, storageArea.id], targetId: checkoutArea.id, refIds: [] });
+  const combined = designEditorModel(fileCatalog, combining, 'proposed', base);
+  assert.equal(combined.nodes.some(node => node.id === storageArea.id), false);
+  assert.equal(combined.nodes.find(node => node.id === checkoutArea.id).state, 'combine-target');
+  assert.deepEqual(combined.internalEdges.flatMap(edge => edge.refIds).sort(), [fileSubmit.id, internalStore.id]);
+  assert.equal(new Set(combined.allEdges.flatMap(edge => edge.refIds)).size, 2);
+  const combinedChanges = designEditorModel(fileCatalog, combining, 'changes', base);
+  assert.equal(combinedChanges.nodes.find(node => node.id === storageArea.id).state, 'absorbed');
+});
+
+test('a proposed module can be the surviving combination boundary', () => {
+  const design = newDesign(catalog, 'Combine into order platform');
+  const platform = { id: 'proposed:order-platform', name: 'Order Platform', path: 'services/order-platform' };
+  design.modules.push(platform);
+  captureBaseline(design, catalog, [checkout.id, storage.id]);
+  design.changes.push({ id: 'change:combine-into-platform', kind: 'combine-modules',
+    moduleIds: [checkout.id, storage.id, platform.id], targetId: platform.id, refIds: [] });
+  const model = designEditorModel(catalog, design, 'proposed', { nodes: [checkout, storage] });
+  assert.equal(model.nodes.some(node => node.id === checkout.id || node.id === storage.id), false);
+  assert.equal(model.nodes.find(node => node.id === platform.id).state, 'combine-target');
+  assert.deepEqual(model.internalEdges.flatMap(edge => edge.refIds).sort(), [receipt.id, submit.id]);
 });
 
 test('bundles visible edges while preserving every underlying reference', () => {

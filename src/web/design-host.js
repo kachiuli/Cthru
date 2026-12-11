@@ -15,6 +15,7 @@ export function showDesignEditor(placeholder, options) {
     if (selection !== active.selection || options.entryFocusId)
       active.controller?.setFocus?.(options.entryFocusId || focus.id, mode, selected.id);
     active.selection = selection;
+    if (options.startModule) active.controller?.startModule?.();
     return;
   }
   active?.controller?.destroy();
@@ -48,13 +49,13 @@ export function showDesignEditor(placeholder, options) {
   const loadCatalog = (areaId = focus.id, hierarchy = mode, showAll = options.allAreas, design = null,
     nodeLimit = options.nodeLimit ?? 30) =>
     options.request('design-catalog', { scope: catalogScope(areaId, hierarchy, showAll, design, nodeLimit) });
-  async function searchCatalog(query, limit = 30, offset = 0) {
-    const result = await options.request('query', { collection: 'endpoints', query, offset, limit });
+  async function searchCatalog(query, limit = 30, offset = 0, boundaryOnly = false) {
+    const result = await options.request('query', { collection: 'endpoints', query, offset, limit, boundaryOnly });
     const ids = result.items.map(item => item.id);
     const catalog = ids.length
       ? await options.request('design-catalog', { scope: { nodeIds: ids, refIds: [], exactNodes: true } })
       : null;
-    return { catalog, ids, matched: result.matched };
+    return { catalog, ids, matched: result.matched, nextOffset: result.nextOffset };
   }
   function filesFor(repository, checkDocument, recoveryOptions = {}) {
     let session = filesByCheckout.get(view.repositoryId);
@@ -65,7 +66,10 @@ export function showDesignEditor(placeholder, options) {
     return session;
   }
   Promise.resolve(mountDesignEditor(placeholder, { ...options, project, filesFor, loadCatalog, searchCatalog })).then(controller => {
-    if (active === entry) entry.controller = controller;
+    if (active === entry) {
+      entry.controller = controller;
+      if (options.startModule) controller?.startModule?.();
+    }
     else controller?.destroy();
   }).catch(error => { placeholder.textContent = error.message; });
 }

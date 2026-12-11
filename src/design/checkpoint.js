@@ -8,8 +8,19 @@ export function verificationCheckpoint(design, report) {
     lastVerifiedRevision: report.snapshotRevision,
     verifiedAt: new Date().toISOString(),
     implementedIds: report.results.filter(item => item.status === 'implemented').map(item => item.id),
-    executionIds: (report.executions ?? []).filter(run => !run.stale).map(run => run.id),
+    executionIds: [...new Set([
+      ...(report.executions ?? []).filter(run => !run.stale).map(run => run.id),
+      ...(report.acceptanceChecks ?? []).filter(check => check.status === 'implemented')
+        .map(check => check.executionId).filter(Boolean),
+    ])],
     summary: report.summary,
+    verdict: report.evidenceVerdict,
+    acceptanceChecks: (report.acceptanceChecks ?? []).map(check => ({
+      id: check.id, requirementId: check.requirementId, status: check.status,
+      executionId: check.executionId, ...(check.testCaseId ? { testCaseId: check.testCaseId } : {}),
+      detail: check.reason,
+    })),
+    reproducibility: structuredClone(report.reproducibility ?? design.baseline.reproducibility ?? {}),
     // Keep a bounded record of the reasons; a fresh comparison can reproduce every row.
     results: report.results.slice(0, 100).map(item => ({
       id: item.id, changeId: item.id, status: item.status, detail: item.reason,

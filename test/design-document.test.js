@@ -11,6 +11,7 @@ import {
   reconcileDesign,
   validateDesign,
 } from '../src/design/document.js';
+import { verificationCheckpoint } from '../src/design/checkpoint.js';
 
 const catalog = {
   repository: { name: 'shop', remote: 'github.com/example/shop', anchor: 'sha256:shop', localId: 'local:shop' },
@@ -50,6 +51,96 @@ test('unfinished portable designs round-trip without losing open endpoints, note
   assert.deepEqual(reopened.layout.positions['proposed:order-service'], { x: 380, y: 140 });
   assert.deepEqual(Object.keys(reopened.baseline.refs).sort(), ['edge:receipt', 'edge:submit']);
   assert.deepEqual(reopened.baseline.refs['edge:submit'].bindings, ['submitOrder']);
+});
+
+test('module retirement and combination remain portable planning records', () => {
+  const design = newDesign(catalog, 'Consolidate checkout boundaries');
+  design.modules.push({
+    id: 'proposed:commerce', name: 'Commerce', path: 'src/commerce',
+    responsibility: 'Own checkout and storage coordination.', notes: 'Preserve both input responsibilities.',
+  }, {
+    id: 'proposed:pricing', name: 'Pricing draft', responsibility: 'Calculate order totals.',
+    notes: 'This unfinished proposal is an input to the combined boundary.',
+  });
+  captureBaseline(design, catalog, ['component:checkout', 'component:storage']);
+  design.changes.push({
+    id: 'change:combine-commerce', kind: 'combine-modules', refIds: [],
+    moduleIds: ['component:checkout', 'proposed:pricing'], targetId: 'proposed:commerce',
+    description: 'Combine checkout and the pricing draft into Commerce.', preserve: 'Keep receipt behavior.',
+  }, {
+    id: 'change:retire-storage', kind: 'retire-module', refIds: [], nodeId: 'component:storage',
+    description: 'Storage should no longer be an independent application boundary.',
+  });
+  const reopened = validateDesign(design);
+  assert.deepEqual(reopened.changes[0].moduleIds, ['component:checkout', 'proposed:pricing']);
+  assert.equal(reopened.modules.find(item => item.id === 'proposed:pricing').notes,
+    'This unfinished proposal is an input to the combined boundary.');
+
+  const unfinished = structuredClone(design);
+  unfinished.changes[0].moduleIds = ['component:checkout'];
+  delete unfinished.changes[0].targetId;
+  assert.match(designReadinessIssues(validateDesign(unfinished)).join('\n'), /at least two input modules/);
+
+  const unknown = structuredClone(design);
+  unknown.changes[0].moduleIds.push('component:unknown');
+  assert.throws(() => validateDesign(unknown), /unknown module/);
+
+  const overlap = structuredClone(design);
+  overlap.changes[1].nodeId = 'component:checkout';
+  assert.throws(() => validateDesign(overlap), /also absorbed/,
+    'one hand-edited document cannot both retire and absorb the same boundary');
+  const retiredTarget = structuredClone(design);
+  retiredTarget.changes[1].nodeId = 'proposed:commerce';
+  assert.throws(() => validateDesign(retiredTarget), /destination|Remove that proposed module/,
+    'a combined destination cannot simultaneously be retired');
+  const duplicateInput = structuredClone(design);
+  duplicateInput.changes[0].moduleIds.push('component:checkout');
+  assert.throws(() => validateDesign(duplicateInput), /must not contain duplicates/);
+  const retiredProposal = structuredClone(design);
+  retiredProposal.changes[1].nodeId = 'proposed:pricing';
+  assert.throws(() => validateDesign(retiredProposal), /Remove that proposed module instead/);
+});
+
+test('designs preserve reproducible context, acceptance checks and alternative lineage', () => {
+  const design = newDesign({ ...catalog, reproducibility: {
+    scannerVersion: 'workspace-scan-v14', scanSettings: { budgetMiB: 96, scope: ['src/**'] },
+    sourceCommit: 'abcdef', dirty: true, ruleFingerprints: { layers: 'sha256:rule' },
+  } }, 'Reviewed change');
+  design.acceptanceChecks.push({
+    id: 'acceptance:receipt', requirementId: 'intent:preserve',
+    title: 'Receipt behavior remains unchanged', level: 'required',
+    executionId: 'verification:checkout', testCaseId: 'case:receipt',
+  });
+  design.lineage = { parentDesignId: 'design:earlier', parentRevision: 4, rationale: 'Try a service boundary.' };
+  const reopened = validateDesign(design);
+  assert.equal(reopened.baseline.reproducibility.scanSettings.budgetMiB, 96);
+  assert.equal(reopened.acceptanceChecks[0].testCaseId, 'case:receipt');
+  assert.equal(reopened.lineage.rationale, 'Try a service boundary.');
+
+  delete design.acceptanceChecks[0].executionId;
+  assert.throws(() => validateDesign(design), /executionId is required/);
+});
+
+test('partial checkpoints record the computed verdict and requirement-specific evidence', () => {
+  const design = newDesign(catalog, 'Partial review');
+  const report = {
+    designId: design.id, designRevision: design.revision, designFingerprint: 'sha256:design',
+    snapshotRevision: catalog.snapshotRevision, reconciliation: { compatible: true },
+    summary: { total: 1, implemented: 0, partial: 0, outstanding: 1, conflicting: 0,
+      'requires-review': 0, unverifiable: 0, verified: 0, percent: 0, regressed: 0 },
+    evidenceVerdict: { status: 'outstanding', structuralRequirements: 1, implementedRequirements: 0,
+      requiredChecks: 1, passedRequiredChecks: 1 },
+    results: [{ id: 'intent:objective', status: 'outstanding', reason: 'Needs evidence.' }],
+    executions: [{ id: 'verification:checkout', stale: false }],
+    acceptanceChecks: [{ id: 'acceptance:receipt', requirementId: 'intent:preserve', level: 'required',
+      status: 'implemented', executionId: 'verification:checkout', reason: 'Passed.' }],
+    reproducibility: { scannerVersion: 'workspace-scan-v14' },
+  };
+  design.verification = verificationCheckpoint(design, report);
+  const reopened = validateDesign(design);
+  assert.equal(reopened.verification.verdict.status, 'outstanding');
+  assert.equal(reopened.verification.acceptanceChecks[0].executionId, 'verification:checkout');
+  assert.equal(reopened.verification.reproducibility.scannerVersion, 'workspace-scan-v14');
 });
 
 test('capture keeps selected imports distinct when they share endpoints', () => {
