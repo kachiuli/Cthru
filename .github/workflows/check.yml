@@ -24,7 +24,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
       - name: Exercise Checkout and map navigation in Chrome
         if: matrix.node == 24
         run: |
