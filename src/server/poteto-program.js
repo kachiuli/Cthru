@@ -37,7 +37,7 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
   if (needsLocal && (saved || operation === 'init')) {
     try {
       local = await readWorkspaceRules(path.join(checkoutDirectory(root), 'rules'), snapshot,
-        (saved?.rules ?? []).filter(entry => entry.source !== 'project'));
+        (saved?.rules ?? []).filter(entry => entry.source !== 'project'), portable.profile);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }

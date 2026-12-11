@@ -131,6 +131,30 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
   return same ? 'matched' : 'uncertain';
 }
 
+/** Index the candidates once for all saved investigations in one snapshot.
+ * @template {Reference & {id:string}} T
+ * @param {T[]} records
+ */
+export function indexReferenceIdentities(records) {
+  const byId = new Map(records.map(record => [record.id, record]));
+  /** @type {Map<string | null | undefined, T[]>} */
+  const bySource = new Map();
+  for (const record of records) {
+    const bucket = bySource.get(record.sourceId);
+    if (bucket) bucket.push(record);
+    else bySource.set(record.sourceId, [record]);
+  }
+  /** @param {Reference & {id: string}} saved @param {Set<string>} claimed */
+  function resolve(saved, claimed) {
+    const exact = byId.get(saved.id);
+    if (exact && !claimed.has(exact.id) && referenceIdentityStatus(saved, exact) === 'matched') return exact;
+    const candidates = (bySource.get(saved.sourceId) ?? []).filter(candidate =>
+      !claimed.has(candidate.id) && referenceIdentityStatus(saved, candidate) === 'matched');
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  return {byId, resolve};
+}
+
 /**
  * Compare details which a preservation or redirect requirement captured in
  * addition to the stable relationship identity. Named operations still give

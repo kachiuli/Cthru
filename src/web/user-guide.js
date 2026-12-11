@@ -92,7 +92,8 @@ export function renderUserGuide() {
             <li>Record the objective and behaviour to preserve. Typing updates this tab’s recovery copy. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file, or <strong>Save As</strong> to try an alternative. After a reload, choose your draft in the recovery prompt.</li>
             <li>Use <strong>Browse all endpoints</strong> or search by package, file or function when drawing a connection. <strong>Next</strong> shows later matches. Describe what the dependency should do and any effects the agent should verify.</li>
             <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>
-            <li>After implementation, rescan and verify. Open the source beside a result to see the import or citation that supports it. Save a verification checkpoint to detect later drift, or generate a follow-up prompt.</li>
+            <li>When an import supplies several functions, select the names you want to redirect. Use <strong>Keep selected direct</strong> on any route the design must preserve.</li>
+            <li>After implementation, rescan and verify. Open the source beside a result to inspect its evidence. A <strong>Follow-up</strong> prompt includes failed or missing required checks even when every route matches. Save a checkpoint to detect later drift.</li>
           </ol>
         </section>
         <section>

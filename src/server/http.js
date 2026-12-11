@@ -168,9 +168,12 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
             case '/api/change-review': {
               let design;
               if (data.design) {
-                const catalog = await buildDesignCatalog(workspace.state());
+                const meta = workspace.metadata();
+                const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.stateRevision]);
+                if (designCache?.key !== key)
+                  designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
                 workspace.guard(data);
-                design = designAction(data.design,catalog,null,'',{confirmRepository:data.confirmRepository === true});
+                design = designAction(data.design,designCache.catalog,null,'',{confirmRepository:data.confirmRepository === true});
               }
               return workspace.changeReview(data,design);
             }

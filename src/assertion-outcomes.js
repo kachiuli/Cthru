@@ -1,26 +1,33 @@
+/** @typedef {{id:string, kind:string, stale?:boolean, testCase?:string, snapshotRevision?:string, assertionRef?:{fileId:string, startLine:number, endLine:number}}} AssertionLink */
+/** @typedef {import('./verification-record.js').VerificationCase} NamedCase */
 /**
  * Return only named case outcomes that can be tied to this exact assertion.
  * Aggregate suite status is intentionally excluded.
+ * @param {AssertionLink | null | undefined} link
+ * @param {readonly import('./verification-record.js').VerificationRecord[]} runs
+ * @param {readonly AssertionLink[]} allLinks
  */
 export function matchingCaseResults(link, runs = [], allLinks = []) {
-  if (!link || link.kind !== 'test-assertion') return [];
+  if (!link?.assertionRef || link.kind !== 'test-assertion') return [];
+  const assertion = link.assertionRef;
   const sameAssertions = allLinks.filter(
     (candidate) =>
       candidate.kind === 'test-assertion' &&
       !candidate.stale &&
       candidate.testCase === link.testCase &&
-      candidate.assertionRef?.fileId === link.assertionRef?.fileId
+      candidate.assertionRef?.fileId === assertion.fileId
   );
   const ranges = new Set(
     sameAssertions.map(
-      (candidate) => `${candidate.assertionRef.startLine}:${candidate.assertionRef.endLine}`
+      (candidate) => `${candidate.assertionRef?.startLine}:${candidate.assertionRef?.endLine}`
     )
   );
   const ambiguous = ranges.size > 1;
+  /** @param {NamedCase} item */
   const overlaps = (item) =>
     item.startLine === undefined ||
-    (item.endLine >= link.assertionRef?.startLine &&
-      item.startLine <= link.assertionRef?.endLine);
+    ((item.endLine ?? item.startLine) >= assertion.startLine &&
+      item.startLine <= assertion.endLine);
   return runs.flatMap((run) =>
     link.stale && run.snapshotRevision !== link.snapshotRevision
       ? []

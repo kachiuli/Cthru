@@ -3,8 +3,8 @@
 1. Open the Checkout example with `node src/cli.js viewer examples/checkout/subject`. Search for `submitOrder` and open the declaration in Storage. **Review selection** shows the importers established by its exported name. A file-level reference shows source dependency. An investigated call has its own evidence.
 2. Choose **Mark reviewed** before a batch of work. Cthru keeps one comparison point in its local analysis workspace. It advances when someone explicitly marks another scan. After a source edit, **Rescan source**, then open the review again. Scope and budget changes are reported. An unparsed file leaves its previous routes uncertain.
 3. In **Follow a workflow**, choose the investigated steps you want to remember, then **Save this workflow**. Give it a name and optionally record an open question. See the saved steps and their current evidence in **Review selection** or the repository-wide review. Missing and stale steps stay visible.
-4. To investigate a gap, use **Question for my coding agent** in the review. Copy the handoff under **Investigations** into your usual coding chat. After the agent submits its answer, refresh or use the link in the handoff. A maintainer can endorse or dispute an interpretation and record why. Reviews refer to the version of the evidence the maintainer saw.
-5. In Design, open your portable proposal and choose **Review changes**. Read the requirement results, the acceptance checks, and the evidence verdict. A test file, an agent's assessment and a passing named test are three different pieces of information. An older run stays visible with its freshness status.
+4. To investigate a gap, use **Question for my coding agent**, then **Copy request** under **Investigations**. A question on a bundled connection keeps its selected members. After a rescan, ambiguous or missing members need review. **Archive request** keeps the answer and evidence links. Choose **Show archived investigations** to read or restore one.
+5. In Design, open your portable proposal and choose **Review changes**. Each section pages independently. Inspect the route, its required test, and the overall evidence verdict. For Checkout, matching the direct receipt import establishes the route. A failed receipt assertion still needs repair. Select **Follow-up** in Design to include its case and command in the agent handoff.
 6. Download a Markdown report to share with someone who has no viewer. It includes the selected area, source revision, counts, findings, human reviews, and the current page of results. Turn on **Include source excerpts** only if you want a small set of excerpts in the export. Human-authored notes and local repository-relative names can also be sensitive.
 
 ## Use the same review from the CLI
@@ -15,6 +15,8 @@ Start the viewer first. Use `node src/cli.js` in place of `cthru` when running f
 cthru mark-reviewed
 cthru review --selection 'file:checkout%2Fcheckout.js'
 cthru review --member '<edge ID from the map>' --depth 2
+cthru review --request '<request ID from the handoff>'
+cthru review --archived
 cthru review --design order-service.cthru.json
 cthru review --since HEAD --markdown
 cthru review --markdown > change-review.md

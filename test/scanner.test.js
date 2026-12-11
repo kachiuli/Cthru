@@ -88,7 +88,21 @@ test('parsed-fact cache reuses unchanged files while resolution follows current 
   const fullReconfigured = await scan(root);
   assert.deepEqual(withoutCacheMetric(reconfigured), withoutCacheMetric(fullReconfigured),
     'the conservative configuration path must match an uncached scan');
-  assert.ok(cache.size <= reconfigured.coverage.parsedFiles);
+  assert.ok(cache.size > reconfigured.coverage.parsedFiles,
+    'entries outside the latest scan remain warm until the bounded cache needs to evict them');
+});
+
+test('narrowing scan scope keeps unchanged parse facts warm for a later full scan', async (t) => {
+  const root = await repository(t);
+  await writeFile(path.join(root, 'src', 'one.ts'), 'export const one = 1;\n');
+  await writeFile(path.join(root, 'src', 'two.ts'), 'export const two = 2;\n');
+  const cache = new Map();
+  const first = await scan(root, { parseCache: cache });
+  await scan(root, { parseCache: cache, scope: ['src/one.ts'] });
+  const restored = await scan(root, { parseCache: cache });
+  assert.equal(restored.coverage.parsedFiles, first.coverage.parsedFiles);
+  assert.equal(restored.coverage.reusedParsedFiles, restored.coverage.parsedFiles,
+    'scope tuning must not evict unchanged facts that still fit the bounded cache');
 });
 
 test("resolves tsconfig aliases and labels external and unresolved references", async (t) => {

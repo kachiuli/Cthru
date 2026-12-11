@@ -74,12 +74,17 @@ function selectedDependencies(state, selection, files, depth, filesForNode) {
     direct.add(edge.id);
   }
   for (const edge of snapshot.edges) {
-    let reason;
+    let reason, presented = edge;
     if (exact) {
       if (members.has(edge.id)) reason = 'Selected source reference';
     } else if (selection.symbol) {
-      if (edge.targetId === file.id && dependencyBindingNames(edge).some((name) => exports.has(name)))
+      if (edge.targetId === file.id && dependencyBindingNames(edge).some((name) => exports.has(name))) {
         reason = 'Imports or re-exports the selected declaration';
+        const bindings = (edge.bindings ?? []).filter((binding) =>
+          dependencyBindingNames({ bindings: [binding] }).some((name) => exports.has(name))
+        );
+        if (bindings.length) presented = { ...edge, bindings };
+      }
       else if (
         edge.sourceId === file.id &&
         edge.line >= selection.symbol.startLine &&
@@ -98,7 +103,7 @@ function selectedDependencies(state, selection, files, depth, filesForNode) {
         : 'Direct consumer of the selected area';
     else if (files.has(edge.sourceId)) reason = 'Dependency used by the selected area';
     if (!reason) continue;
-    add(edge, reason, 1);
+    add(presented, reason, 1);
     if (exact || !files.has(edge.sourceId)) firstHop.add(edge.sourceId);
   }
   const related = (record) => recordRelevantToSelection(record, selection, files, filesForNode);
@@ -127,6 +132,8 @@ function noteRow(record, name) {
       reviewRecordId(record),
     description: record.description || record.responsibility || record.reasoning,
     basis: record.basis,
+    assessment: record.assessment,
+    uncertainty: record.uncertainty,
     stale: Boolean(record.stale),
     reasons: record.staleReasons ?? [],
     inputs: record.inputs,
@@ -176,20 +183,30 @@ function baselineDifferences(state) {
 export async function buildChangeReview(state, input, options = {}) {
   const { snapshot, agentAnalysis } = state;
   const { limit = 30, offset = 0, depth = 1 } = input;
+  const sectionNames = [
+    'changes', 'dependencies', 'interpretations', 'rules', 'findings', 'tests',
+    'executions', 'workflows', 'requests', 'endorsements',
+  ];
+  const offsets = input.offsets ?? {};
   if (
     ![1, 2].includes(depth) ||
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
-    limit > 200
+    limit > 200 ||
+    !offsets || typeof offsets !== 'object' || Array.isArray(offsets) ||
+    Object.entries(offsets).some(([name, value]) =>
+      !sectionNames.includes(name) || !Number.isSafeInteger(value) || value < 0)
   )
     throw new AgentAnalysisError('Use depth 1 or 2, a positive limit up to 200 and a nonnegative offset.');
-  const selection = resolveSelection(
-    state,
-    input.selectionId || input.selection || 'repository',
-    input.memberIds
-  );
+  const notes = reviewNotes(state);
+  const savedRequest = input.requestId && notes.requests.find(item => item.id === input.requestId);
+  if (input.requestId && !savedRequest) throw new AgentAnalysisError('This investigation is unavailable in the current workspace.');
+  const uncertainSelection = savedRequest?.selectionStatus === 'needs review';
+  const memberIds = uncertainSelection ? [] : savedRequest?.memberIds ?? input.memberIds;
+  const selection = resolveSelection(state, uncertainSelection ? 'repository' :
+    savedRequest?.selectionId || input.selectionId || input.selection || 'repository', memberIds);
   const membership = createFilesForNode(snapshot, agentAnalysis);
   const files = new Set(
     selection.kind === 'external'
@@ -214,7 +231,6 @@ export async function buildChangeReview(state, input, options = {}) {
   const linked = agentAnalysis.evidenceLinks.filter((link) =>
     evidenceLinkRelevant(link, selection, files, membership)
   );
-  const notes = reviewNotes(state);
   const interpretations = [...agentAnalysis.groups, ...agentAnalysis.roles, ...agentAnalysis.assessments]
     .filter(impact.related)
     .concat(
@@ -247,15 +263,16 @@ export async function buildChangeReview(state, input, options = {}) {
       stale,
       statuses: [...new Set(evaluated.map((e) => e.status))],
       governedFiles: evaluation.included.filter((id) => all || files.has(id)).length,
+      locateId: evaluation.included.find((id) => all || files.has(id)),
     };
   });
   const findings = ruleRows.flatMap((r) =>
     r.evaluation.findings
       .filter((f) => all || files.has(f.fileId))
-      .map((f) => ({ ruleId: r.rule.id, stale: r.stale, ...f }))
+      .map((f) => ({ ruleId: r.rule.id, stale: r.stale, locateId: f.fileId, ...f }))
   );
   const ruleIds = new Set(rules.map((r) => r.id));
-  const selectedIds = new Set([selection.id, ...(input.memberIds ?? [])]);
+  const selectedIds = new Set([selection.id, ...(memberIds ?? [])]);
   const tests = linked.filter((l) => l.kind === 'test-assertion');
   const executions = (state.verificationRuns ?? [])
     .filter(
@@ -281,10 +298,12 @@ export async function buildChangeReview(state, input, options = {}) {
   );
   const requestRows = notes.requests.filter(
     (r) =>
-      all ||
-      selectedIds.has(r.selectionId) ||
-      r.id === input.requestId ||
-      (!exact && membership(r.selectionId).some((id) => files.has(id)))
+      (input.includeArchived === true || !r.archived) &&
+      (all ||
+        selectedIds.has(r.selectionId) ||
+        r.memberIds?.some((id) => selectedIds.has(id)) ||
+        r.id === input.requestId ||
+        (!exact && membership(r.selectionId).some((id) => files.has(id))))
   );
   if (input.requestId)
     requestRows.sort((a, b) => Number(b.id === input.requestId) - Number(a.id === input.requestId));
@@ -301,7 +320,10 @@ export async function buildChangeReview(state, input, options = {}) {
     endorsements: notes.endorsements.filter((e) => all || relevant.has(e.id)),
   };
   const sections = Object.fromEntries(
-    Object.entries(collections).map(([name, items]) => [name, paginate(items, offset, limit)])
+    Object.entries(collections).map(([name, items]) => [
+      name,
+      paginate(items, offsets[name] ?? offset, limit),
+    ])
   );
   const locations = new Map(interpretations.map((item) => [item.id, item.locateId]));
   sections.changes.items = sections.changes.items.map((delta) =>
@@ -332,7 +354,8 @@ export async function buildChangeReview(state, input, options = {}) {
     repositoryName: snapshot.name,
     snapshotRevision: snapshot.revision,
     stateRevision: state.stateRevision,
-    selection: { id: selection.id, title: selection.title },
+    selection: { id: selection.id, title: selection.title, ...(memberIds?.length && { memberIds }),
+      ...(uncertainSelection && { warning: 'The original dependency selection needs review. Showing repository context.' }) },
     depth,
     baseline: base
       ? {

@@ -6,6 +6,7 @@ import os from 'node:os';
 import { createWorkspace } from '../src/server/workspace.js';
 import { reviewMarkdown } from '../src/change-review-text.js';
 import { createApp } from '../src/server/http.js';
+import { reviewNotes } from '../src/server/review-memory.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -150,6 +151,180 @@ test('operation impact stays specific and baseline compares a selective order re
   const limited = await reopened.changeReview({});
   assert.ok(limited.baseline.settingsChanged);
   assert.ok(limited.sections.changes.items.some((r) => r.status === 'unknown' && r.kind === 'dependency'));
+  assert.match(reviewMarkdown(limited), /3 excluded/);
+  await action(reopened, { action: 'mark-reviewed' });
+  await reopened.scan(repo, { scope: ['**'] });
+  const widened = await reopened.changeReview({});
+  assert.ok(widened.baseline.settingsChanged);
+  assert.ok(widened.sections.changes.items.some((r) => r.kind === 'file' && r.status === 'unknown' &&
+    /coverage changed/i.test(r.detail)));
+  assert.ok(!widened.sections.changes.items.some((r) => r.status === 'added'),
+    'newly observable files and dependencies are not presented as source additions');
+});
+
+test('default imports are attributed to the default export rather than a same-named local export', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-default-consumer-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'subject');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'default-consumer', type: 'module' }));
+  await writeFile(path.join(repo, 'storage.js'), [
+    'export default function loadData() { return 1; }',
+    'export function localAlias() { return 2; }',
+  ].join('\n'));
+  await writeFile(path.join(repo, 'app.js'), [
+    "import localAlias from './storage.js';",
+    'export const value = localAlias();',
+  ].join('\n'));
+  const ws = createWorkspace(path.join(dir, 'workspace'));
+  await ws.scan(repo);
+  const storage = ws.state().snapshot.files.find(file => file.path === 'storage.js');
+  const loadData = storage.symbols.find(symbol => symbol.name === 'loadData');
+  const namedAlias = storage.symbols.find(symbol => symbol.name === 'localAlias');
+  const defaultDependencies = (await ws.changeReview({ selectionId: loadData.id })).sections.dependencies.items;
+  const namedDependencies = (await ws.changeReview({ selectionId: namedAlias.id })).sections.dependencies.items;
+  assert.equal(defaultDependencies.filter(item => item.level === 1).length, 1);
+  assert.match(defaultDependencies[0].title, /default as localAlias/);
+  assert.equal(namedDependencies.filter(item => item.level === 1).length, 0);
+});
+
+test('symbol impact labels only its binding from a shared import statement', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-shared-import-impact-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'subject');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'shared-impact', type: 'module' }));
+  await writeFile(path.join(repo, 'storage.js'), [
+    'export function submitOrder(order) { return order; }',
+    'export function readReceipt(id) { return id; }',
+  ].join('\n'));
+  await writeFile(path.join(repo, 'checkout.js'), [
+    "import { submitOrder, readReceipt } from './storage.js';",
+    'export const checkout = order => submitOrder(order);',
+    'export const receipt = id => readReceipt(id);',
+  ].join('\n'));
+  const ws = createWorkspace(path.join(dir, 'workspace'));
+  await ws.scan(repo);
+  const storage = ws.state().snapshot.files.find((file) => file.path === 'storage.js');
+  const submit = storage.symbols.find((symbol) => symbol.name === 'submitOrder');
+  const receipt = storage.symbols.find((symbol) => symbol.name === 'readReceipt');
+  const submitRow = (await ws.changeReview({ selectionId: submit.id })).sections.dependencies.items[0];
+  const receiptRow = (await ws.changeReview({ selectionId: receipt.id })).sections.dependencies.items[0];
+  assert.match(submitRow.title, /submitOrder/);
+  assert.doesNotMatch(submitRow.title, /readReceipt/);
+  assert.match(receiptRow.title, /readReceipt/);
+  assert.doesNotMatch(receiptRow.title, /submitOrder/);
+  assert.equal(submitRow.id, receiptRow.id, 'source navigation retains the shared scanner edge ID');
+});
+
+test('investigations keep dependency identity across import reordering and reject unrelated evidence', async (t) => {
+  const { ws, repo, base } = await createCheckout(t);
+  const snapshot = ws.state().snapshot;
+  const checkout = snapshot.files.find((file) => file.path === 'checkout/checkout.js');
+  const submit = checkout.symbols.find((symbol) => symbol.name === 'checkout');
+  const receipt = checkout.symbols.find((symbol) => symbol.name === 'receipt');
+  await ws.submitAnalysis({ schemaVersion: 1, ...ws.metadata(), roles: [
+    { nodeId: submit.id, title: 'Submit an order', responsibility: 'Send the order to storage.', basis: 'inferred',
+      evidence: [{ fileId: checkout.id, startLine: submit.startLine, endLine: submit.endLine }] },
+    { nodeId: receipt.id, title: 'Retrieve a receipt', responsibility: 'Read one saved receipt.', basis: 'inferred',
+      evidence: [{ fileId: checkout.id, startLine: receipt.startLine, endLine: receipt.endLine }] },
+  ] });
+  const submitEdge = ws.state().snapshot.edges.find((edge) =>
+    edge.bindings.some((binding) => (binding.imported ?? binding.name) === 'submitOrder'));
+  const relevanceRequest = await action(ws, { action: 'ask', selectionId: submit.id,
+    question: 'What does the checkout function establish?' });
+  await assert.rejects(action(ws, { action: 'answer', id: relevanceRequest.requestId,
+    outcome: 'no-supported-connection', answer: 'Only the receipt path was inspected.',
+    recordIds: ['role:' + receipt.id] }), /does not apply/);
+  const request = await action(ws, { action: 'ask', selectionId: submitEdge.id,
+    memberIds: [submitEdge.id], question: 'Where does order submission go?' });
+
+  const source = path.join(repo, 'checkout', 'checkout.js');
+  const lines = (await readFile(source, 'utf8')).split(/\r?\n/);
+  [lines[0], lines[1]] = [lines[1], lines[0]];
+  await writeFile(source, lines.join('\n'));
+  await ws.refresh();
+  const reopened = createWorkspace(base);
+  await reopened.initialize(repo);
+  const currentSubmitEdge = reopened.state().snapshot.edges.find((edge) =>
+    edge.bindings.some((binding) => (binding.imported ?? binding.name) === 'submitOrder'));
+  const followed = await reopened.changeReview({ selectionId: submitEdge.id, requestId: request.requestId });
+  const saved = followed.sections.requests.items[0];
+  assert.deepEqual(followed.sections.dependencies.items.map(item => item.id), [currentSubmitEdge.id]);
+  assert.deepEqual(saved.memberIds, [currentSubmitEdge.id]);
+  assert.equal(saved.selectionStatus, 'current');
+});
+
+test('archived investigations remain retrievable and report sections page independently', async (t) => {
+  const { ws } = await createCheckout(t);
+  const snapshot = ws.state().snapshot;
+  const checkout = snapshot.files.find((file) => file.path === 'checkout/checkout.js');
+  const submit = checkout.symbols.find((symbol) => symbol.name === 'checkout');
+  await ws.submitAnalysis({ schemaVersion: 1, ...ws.metadata(), roles: [{
+    nodeId: submit.id, title: 'Submit an order', responsibility: 'Send the order to storage.', basis: 'inferred',
+    evidence: [{ fileId: checkout.id, startLine: submit.startLine, endLine: submit.endLine }],
+  }] });
+  const request = await action(ws, { action: 'ask', selectionId: submit.id, question: 'What sends the order?' });
+  await action(ws, { action: 'answer', id: request.requestId, outcome: 'supported',
+    answer: 'The checkout function sends it.', recordIds: ['role:' + submit.id] });
+  await action(ws, { action: 'archive-request', id: request.requestId });
+  assert.equal((await ws.changeReview({})).sections.requests.total, 0);
+  const archived = await ws.changeReview({ includeArchived: true, limit: 1, offsets: { dependencies: 1 } });
+  assert.equal(archived.sections.requests.items[0].archived, true);
+  assert.equal(archived.sections.dependencies.offset, 1);
+  assert.equal(archived.sections.requests.offset, 0);
+  await action(ws, { action: 'restore-request', id: request.requestId });
+  assert.equal((await ws.changeReview({})).sections.requests.items[0].archived, false);
+});
+
+test('legacy dependency investigations require review after the source snapshot changes', async (t) => {
+  const { ws } = await createCheckout(t);
+  const edge = ws.state().snapshot.edges[0];
+  const notes = reviewNotes({
+    ...ws.state(),
+    reviewMemory: {
+      baseline: null,
+      workflows: [], endorsements: [],
+      requests: [{
+        id: 'request:legacy', selectionId: edge.id, question: 'Old question',
+        snapshotRevision: 'sha256:older', outcome: 'open', results: [],
+      }],
+    },
+  });
+  assert.equal(notes.requests[0].selectionStatus, 'needs review');
+});
+
+test('change review preserves unresolved assessment status and uncertainty', async (t) => {
+  const { ws } = await createCheckout(t);
+  await ws.saveRule(`
+id: review-evidence
+title: Review checkout evidence
+requirement: Checkout behavior needs supporting evidence.
+categories: [Prose]
+scope:
+  include: [checkout/**]
+rationale: Keep review limits explicit.
+`, null, null, ws.state().stateRevision);
+  const entry = ws.state().rules.find((item) => item.rule.id === 'review-evidence');
+  await ws.submitAnalysis({
+    schemaVersion: 1,
+    ...ws.metadata(),
+    assessments: [{
+      ruleId: entry.rule.id,
+      fileIds: entry.evaluation.included,
+      assessment: 'unresolved',
+      reasoning: 'The source was inspected.',
+      uncertainty: 'No public contract was found.',
+      evidence: [],
+    }],
+  });
+  const report = await ws.changeReview({});
+  const assessment = report.sections.interpretations.items.find((item) =>
+    item.id === 'assessment:review-evidence');
+  assert.equal(assessment.assessment, 'unresolved');
+  assert.equal(assessment.uncertainty, 'No public contract was found.');
+  assert.match(reviewMarkdown(report), /Assessment unresolved/);
+  assert.match(reviewMarkdown(report), /Uncertainty No public contract was found/);
 });
 
 test('a named workflow, investigation reply and human review track their source across sessions', async (t) => {

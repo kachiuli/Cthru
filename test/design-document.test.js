@@ -101,6 +101,73 @@ test('module retirement and combination remain portable planning records', () =>
   assert.throws(() => validateDesign(retiredProposal), /Remove that proposed module instead/);
 });
 
+test('captured semantic modules preserve bounded repository-relative membership', () => {
+  const semantic = {
+    ...catalog,
+    nodes: [
+      ...catalog.nodes,
+      { id: 'file:one', kind: 'file', name: 'one.ts', path: 'src/domain/one.ts' },
+      { id: 'file:two', kind: 'file', name: 'two.ts', path: 'src/domain/two.ts' },
+      { id: 'group:domain', kind: 'group', name: 'Domain',
+        fileIds: ['file:two', 'file:one'], hash: 'sha256:members' },
+    ],
+  };
+  const design = newDesign(semantic, 'Portable domain');
+  captureBaseline(design, semantic, ['group:domain']);
+  const saved = validateDesign(JSON.parse(JSON.stringify(design)));
+  assert.deepEqual(saved.baseline.nodes['group:domain'].memberFileIds, ['file:one', 'file:two']);
+  assert.deepEqual(saved.baseline.nodes['group:domain'].memberPaths,
+    ['src/domain/one.ts', 'src/domain/two.ts']);
+  assert.equal(saved.baseline.nodes['group:domain'].memberCount, 2);
+});
+
+test('older overlapping module combinations reopen with an explicit readiness warning', () => {
+  const overlapping = {
+    ...catalog,
+    nodes: [
+      ...catalog.nodes,
+      { id: 'file:checkout-main', kind: 'file', name: 'main.ts', path: 'src/checkout/main.ts' },
+      { id: 'component:app', kind: 'component', name: 'Application', path: 'src',
+        fileIds: ['file:checkout-main'] },
+      { id: 'directory:checkout', kind: 'directory', name: 'Checkout', path: 'src/checkout',
+        fileIds: ['file:checkout-main'] },
+    ],
+  };
+  const design = newDesign(overlapping, 'Invalid nested combination');
+  design.modules.push({ id: 'proposed:combined', name: 'Combined' });
+  captureBaseline(design, overlapping, ['component:app', 'directory:checkout']);
+  design.changes.push({
+    id: 'change:nested', kind: 'combine-modules', refIds: [],
+    moduleIds: ['component:app', 'directory:checkout'], targetId: 'proposed:combined',
+  });
+  assert.doesNotThrow(() => validateDesign(design));
+  assert.match(designReadinessIssues(design).join(' '), /distinct peer modules/i);
+});
+
+test('semantic membership drift requires review even when the group ID is stable', () => {
+  const semantic = {
+    ...catalog,
+    nodes: [
+      ...catalog.nodes,
+      { id: 'file:one', kind: 'file', name: 'one.ts', path: 'src/domain/one.ts' },
+      { id: 'group:domain', kind: 'group', name: 'Domain',
+        fileIds: ['file:one'], hash: 'sha256:one-member' },
+    ],
+  };
+  const design = newDesign(semantic, 'Watch domain membership');
+  captureBaseline(design, semantic, ['group:domain']);
+  const result = reconcileDesign(design, {
+    ...semantic,
+    snapshotRevision: 'sha256:new-members',
+    nodes: [...semantic.nodes,
+      { id: 'file:two', kind: 'file', name: 'two.ts', path: 'src/domain/two.ts' }]
+      .map(node => node.id === 'group:domain'
+        ? { ...node, fileIds: ['file:one', 'file:two'], hash: 'sha256:two-members' } : node),
+  });
+  assert.equal(result.nodes['group:domain'].status, 'requires-review');
+  assert.match(result.nodes['group:domain'].detail, /changed from 1 to 2 files/i);
+});
+
 test('designs preserve reproducible context, acceptance checks and alternative lineage', () => {
   const design = newDesign({ ...catalog, reproducibility: {
     scannerVersion: 'workspace-scan-v14', scanSettings: { budgetMiB: 96, scope: ['src/**'] },

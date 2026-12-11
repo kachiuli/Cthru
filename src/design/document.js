@@ -146,7 +146,8 @@ function nodeReference(value, path) {
   exactObject(value, path,
     ['id', 'kind', 'name', 'path', 'filePath', 'hash', 'parentId', 'analysisStatus', 'supported',
       'analysisComplete', 'dependenciesConfigComplete', 'incompleteFileCount', 'unsupportedFileCount', 'lineCount',
-      'responsibility', 'roleStale', 'responsibilityEvidence'],
+      'responsibility', 'roleStale', 'responsibilityEvidence', 'memberFileIds', 'memberPaths',
+      'memberCount', 'membersOmitted'],
     ['id', 'kind', 'name']);
   identifier(value.id, `${path}.id`);
   identifier(value.kind, `${path}.kind`);
@@ -159,6 +160,12 @@ function nodeReference(value, path) {
   for (const key of ['incompleteFileCount', 'unsupportedFileCount', 'lineCount']) {
     if (value[key] !== undefined) integer(value[key], `${path}.${key}`);
   }
+  if (value.memberFileIds !== undefined) strings(value.memberFileIds, `${path}.memberFileIds`, 500);
+  if (value.memberPaths !== undefined)
+    array(value.memberPaths, `${path}.memberPaths`,
+      (entry, entryPath) => relativePath(entry, entryPath, { maximum: 4_000 }), 500);
+  if (value.memberCount !== undefined) integer(value.memberCount, `${path}.memberCount`);
+  if (value.membersOmitted !== undefined) integer(value.membersOmitted, `${path}.membersOmitted`);
   text(value.responsibility, `${path}.responsibility`);
   if (value.roleStale !== undefined && typeof value.roleStale !== 'boolean') fail(`${path}.roleStale must be a boolean.`);
   if (value.responsibilityEvidence !== undefined) evidence(value.responsibilityEvidence, `${path}.responsibilityEvidence`);
@@ -230,6 +237,7 @@ function changeRecord(value, path) {
   exactObject(value, path, [
     'id', 'kind', 'sourceId', 'targetId', 'refIds', 'type', 'operation', 'description',
     'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility', 'moduleIds',
+    'generatedTargetId',
   ], ['id', 'kind', 'refIds']);
   identifier(value.id, `${path}.id`);
   if (!CHANGE_KINDS.has(value.kind)) fail(`${path}.kind is not supported.`);
@@ -238,6 +246,8 @@ function changeRecord(value, path) {
   }
   strings(value.refIds, `${path}.refIds`, 10_000);
   if (value.moduleIds !== undefined) strings(value.moduleIds, `${path}.moduleIds`, 10_000);
+  if (value.generatedTargetId !== undefined)
+    identifier(value.generatedTargetId, `${path}.generatedTargetId`);
   if (value.type !== undefined && !REFERENCE_TYPES.has(value.type)) fail(`${path}.type is not supported.`);
   for (const key of [
     'operation', 'description', 'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
@@ -514,6 +524,10 @@ export function validateDesign(value) {
       }
       if ((change.moduleIds?.length ?? 0) > 1 && change.targetId && change.moduleIds.every(id => id === change.targetId))
         fail(`${change.id} must absorb at least one module into its destination.`);
+      if (change.generatedTargetId && change.generatedTargetId !== change.targetId)
+        fail(`${change.id}.generatedTargetId must identify its current destination.`);
+      if (change.generatedTargetId && !moduleIds.has(change.generatedTargetId))
+        fail(`${change.id}.generatedTargetId must identify a proposed module in this design.`);
       if (change.targetId) destinations.set(change.targetId, change.id);
       for (const id of (change.moduleIds ?? []).filter(id => id !== change.targetId)) {
         if (absorbed.has(id)) fail(`${change.id} combines a module already absorbed by ${absorbed.get(id)}.`);
@@ -578,8 +592,44 @@ export function designReadinessIssues(design) {
       issues.push(`Choose the module to retire for ${label}.`);
     if (change.kind === 'combine-modules' && (!(change.moduleIds?.length >= 2) || !change.targetId))
       issues.push(`Choose at least two input modules and a destination for ${label}.`);
+    if (change.kind === 'combine-modules' && overlappingCombinationInputs(design, change).length)
+      issues.push(`Choose distinct peer modules for ${label}; an input contains another selected input.`);
+    if (change.kind === 'responsibility' && !(change.nodeId || change.sourceId))
+      issues.push(`Choose a module for the responsibility change ${label}.`);
   }
   return [...new Set(issues)];
+}
+
+/** Find input pairs that represent the same or nested source boundary. */
+export function overlappingCombinationInputs(design, change, catalog = null) {
+  const catalogById = new Map((catalog?.nodes ?? []).map(node => [node.id, node]));
+  const nodeRecord = id => catalogById.get(id) ?? design.baseline?.nodes?.[id] ??
+    design.modules?.find(module => module.id === id);
+  const parentById = new Map((design.modules ?? []).map(module => [module.id, module.parentId]));
+  const descendsFrom = (id, ancestor) => {
+    const seen = new Set();
+    for (let current = parentById.get(id); current && !seen.has(current); current = parentById.get(current)) {
+      if (current === ancestor) return true;
+      seen.add(current);
+    }
+    return false;
+  };
+  const overlaps = (leftId, rightId) => {
+    const left = nodeRecord(leftId), right = nodeRecord(rightId);
+    if (!left || !right) return false;
+    const leftFiles = new Set(left.fileIds ?? left.memberFileIds ?? []);
+    if ((right.fileIds ?? right.memberFileIds ?? []).some(id => leftFiles.has(id))) return true;
+    const leftPath = left.path, rightPath = right.path;
+    return Boolean(leftPath && rightPath &&
+      (leftPath === rightPath || leftPath.startsWith(rightPath + '/') || rightPath.startsWith(leftPath + '/'))) ||
+      descendsFrom(leftId, rightId) || descendsFrom(rightId, leftId);
+  };
+  const ids = change.moduleIds ?? [];
+  const pairs = [];
+  for (let index = 0; index < ids.length; index += 1)
+    for (let other = index + 1; other < ids.length; other += 1)
+      if (overlaps(ids[index], ids[other])) pairs.push([ids[index], ids[other]]);
+  return pairs;
 }
 
 const id = () => globalThis.crypto?.randomUUID?.() ??
@@ -623,7 +673,11 @@ export function newDesign(catalog, name = 'Untitled architecture design') {
   });
 }
 
-function compactNode(node) {
+function compactNode(node, nodes = new Map()) {
+  const memberFileIds = [...new Set(node.fileIds ?? [])].sort();
+  const shownFileIds = memberFileIds.slice(0, 500);
+  const memberPaths = shownFileIds.map(id => nodes.get(id)?.path ?? nodes.get(id)?.filePath)
+    .filter(Boolean).sort();
   return Object.fromEntries(Object.entries({
     id: node.id,
     kind: node.kind,
@@ -642,6 +696,11 @@ function compactNode(node) {
     responsibility: node.responsibility,
     roleStale: node.roleStale,
     responsibilityEvidence: node.responsibilityEvidence,
+    memberFileIds: shownFileIds.length ? shownFileIds : undefined,
+    memberPaths: memberPaths.length ? memberPaths : undefined,
+    memberCount: memberFileIds.length || undefined,
+    membersOmitted: memberFileIds.length > shownFileIds.length
+      ? memberFileIds.length - shownFileIds.length : undefined,
   }).filter(([, value]) => value !== undefined && value !== null && value !== ''));
 }
 
@@ -729,6 +788,7 @@ export function captureBaseline(design, catalog, ids, { parallel = false } = {})
     // Parallel imports can exchange occurrence IDs after a redirect. Keep the sibling
     // evidence without adding it to the user's selected change.
     for (const ref of refs.values()) {
+      if (ref.aggregateOnly) continue;
       if (routes.has(route(ref)) && !selectedCurrentIds.has(ref.id) && !alreadyCapturedIds.has(ref.id))
         selected.add(ref.id);
     }
@@ -744,13 +804,13 @@ export function captureBaseline(design, catalog, ids, { parallel = false } = {})
       design.baseline.refs[selectedId] ??= compactRef(reference);
       for (const endpointId of [reference.sourceId, reference.targetId]) {
         const endpoint = nodes.get(endpointId);
-        if (endpoint) design.baseline.nodes[endpointId] ??= compactNode(endpoint);
+        if (endpoint) design.baseline.nodes[endpointId] ??= compactNode(endpoint, nodes);
       }
       continue;
     }
     const node = nodes.get(selectedId);
     if (!node) fail(`The current repository catalog does not contain ${selectedId}.`);
-    design.baseline.nodes[selectedId] ??= compactNode(node);
+    design.baseline.nodes[selectedId] ??= compactNode(node, nodes);
   }
   design.baseline.snapshotRevision ||= catalog.snapshotRevision;
   return validateDesign(design);
@@ -837,6 +897,21 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
   const currentNodes = catalog.nodes ?? [];
   const nodesById = new Map(currentNodes.map(node => [node.id, node]));
   const nodeResults = {};
+  const changedMembership = (saved, current) => {
+    if (saved.memberCount === undefined) return null;
+    if (!Array.isArray(current.fileIds))
+      return { status: 'requires-review', id: current.id,
+        detail: 'The saved semantic membership cannot be compared with the current catalog.' };
+    const savedIds = [...(saved.memberFileIds ?? [])].sort();
+    const currentIds = [...new Set(current.fileIds)].sort();
+    const complete = !(saved.membersOmitted ?? 0);
+    const sameMembers = complete && saved.memberCount === currentIds.length &&
+      JSON.stringify(savedIds) === JSON.stringify(currentIds);
+    const sameFingerprint = saved.hash && current.hash && saved.hash === current.hash;
+    if (sameMembers || sameFingerprint) return null;
+    return { status: 'requires-review', id: current.id,
+      detail: `Semantic membership changed from ${saved.memberCount} to ${currentIds.length} files. Review the affected module boundary.` };
+  };
   for (const [savedId, saved] of Object.entries(design.baseline.nodes)) {
     const binding = design.bindings[savedId];
     if (binding && nodesById.has(binding)) {
@@ -845,7 +920,8 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
     }
     const exact = nodesById.get(savedId);
     if (exact) {
-      nodeResults[savedId] = { status: 'matched', id: exact.id, detail: 'Stable ID matched.' };
+      nodeResults[savedId] = changedMembership(saved, exact) ??
+        { status: 'matched', id: exact.id, detail: 'Stable ID matched.' };
       continue;
     }
     let match = saved.path

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -13,6 +13,14 @@ const temp = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-browser-'));
 const subject = path.join(temp, 'subject');
 const downloads = path.join(temp, 'downloads');
 await cp(new URL('../examples/checkout/subject/', import.meta.url), subject, { recursive: true });
+const checkoutPath = path.join(subject, 'checkout/checkout.js');
+const splitCheckout = (await readFile(checkoutPath, 'utf8')).replaceAll('\r\n', '\n');
+const directOrders = "import { submitOrder } from '../storage/storage.js';";
+const directReceipts = "import { readReceipt } from '../storage/storage.js';";
+const sharedImport = "import { submitOrder, readReceipt } from '../storage/storage.js';";
+const sharedCheckout = splitCheckout.replace(directOrders + '\n' + directReceipts, sharedImport + '\n');
+assert.notEqual(sharedCheckout, splitCheckout);
+await writeFile(checkoutPath, sharedCheckout);
 await mkdir(downloads);
 await mkdir(path.join(subject, 'unused'));
 await writeFile(path.join(subject, 'unused/never-opened.js'),
@@ -205,8 +213,9 @@ async function exploreCheckout({ev, click}) {
   await click('[data-action=page][data-id="Static analysis"]');
   await until(() => ev('document.querySelector("main").innerText.includes("readReceipt")'), 'scoped Static analysis');
   const selectedImports = await ev('document.querySelector("[data-lens-list=selected-relations]").innerText');
-  assert.match(selectedImports, /Runtime import · submitOrder · line 1/);
-  assert.match(selectedImports, /Runtime import · readReceipt · line 2/);
+  assert.match(selectedImports, /submitOrder/);
+  assert.match(selectedImports, /readReceipt/);
+  assert.match(selectedImports, /line 1/i);
   assert.doesNotMatch(selectedImports, /check\.mjs/);
   assert.match(await ev('document.querySelector("[data-lens-list=edges]").innerText'), /check\.mjs → checkout\/checkout\.js/);
   await click('[data-action=page][data-id="Architecture map"]');
@@ -321,6 +330,7 @@ try {
       }
     }
     assert.ok(orderRef,'A selectable bundle must distinguish order submission from receipt retrieval');
+    assert.notEqual(orderRef, receiptRef, 'One import declaration offers a separate edit for each operation');
     const sourceTarget=proposed;
     await drag('[data-design-endpoint="source"]','[data-design-node="'+CSSescape(sourceTarget)+'"] .design-node-main');
     const sourceRedirect=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.find(c=>c.kind==="redirect")'),'source endpoint redirect');
@@ -386,9 +396,25 @@ try {
     await screenshot('design-mobile.png');
   }, {prepare:submitCheckoutTrace, explore:exploreCheckout});
   console.log('Saved a selectively redirected import. Restarting both the browser and the local service.');
+  const originalCheckout = sharedCheckout.replace('submitOrder, readReceipt', 'readReceipt, submitOrder');
+  await writeFile(checkoutPath, originalCheckout);
   await session(async({ev,click,action,form,importFile})=>{
     await importFile(draftFile);
     const proposed=await until(()=>ev('document.querySelector(".design-node.proposed")?.dataset.designNode'),'imported module');
+    await click('[data-design-mode="current"]');
+    const currentEdges = await ev('Array.from(document.querySelectorAll("[data-design-select-edge]"), e=>e.dataset.designSelectEdge)');
+    let selectedReceipt;
+    for (const id of currentEdges) {
+      await click('[data-design-select-edge="'+CSSescape(id)+'"]');
+      const refs = await ev('Array.from(document.querySelectorAll("input[name=design-ref]"), x=>({id:x.value,label:x.parentElement.querySelector("strong").textContent}))');
+      selectedReceipt = refs.find(ref => ref.label.includes('readReceipt'))?.id;
+      if (selectedReceipt) break;
+    }
+    assert.ok(selectedReceipt, 'Can keep receipt retrieval direct after reordering the named imports');
+    await ev('for(const x of document.querySelectorAll("input[name=design-ref]"))x.checked=x.value==='+JSON.stringify(selectedReceipt));
+    await action('preserve-references');
+    await form('preserve', {});
+    await click('[data-design-mode="proposed"]');
     await action('add-dependency');
     await form('dependency',{sourceId:proposed,targetId:'file:storage%2Fstorage.js',type:'runtime-import',description:'Submit orders through the storage adapter.'});
     await form('intent',{status:'ready',objective:'keep receipt retrieval direct',preserve:'Keep receipt retrieval direct and run node check.mjs.'});
@@ -400,7 +426,10 @@ try {
     const alternative=path.join(downloads,names.find(n=>path.join(downloads,n)!==draftFile));
     completeFile = alternative;
     const complete=JSON.parse(await readFile(alternative,'utf8'));
-    assert.equal(complete.changes.length,2);
+    assert.equal(complete.changes.length,3);
+    const preserved = complete.changes.find(change => change.kind === 'preserve');
+    assert.deepEqual(preserved.refIds, [selectedReceipt]);
+    assert.equal(complete.baseline.refs[selectedReceipt].bindings[0].name, 'readReceipt');
     assert.equal(complete.status,'ready');
     assert.equal(complete.intent.objective,'keep receipt retrieval direct');
     assert.equal(complete.intent.scope,'Checkout and order submission');
@@ -411,7 +440,7 @@ try {
     await until(()=>ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("submitOrder") && t.value.includes("receipt"))'),'implementation handoff');
     await importFile(draftFile);
     await until(()=>ev('document.querySelector("textarea[name=preserve]")?.value===""'),'independent first draft');
-    assert.equal(JSON.parse(await readFile(alternative,'utf8')).changes.length,2);
+    assert.equal(JSON.parse(await readFile(alternative,'utf8')).changes.length,3);
     await click('[data-design-mode="proposed"]');
     await action('add-dependency');
     await form('dependency',{sourceId:'file:checkout%2Fcheckout.js',targetId:'',type:'unknown',
@@ -427,20 +456,18 @@ try {
     assert.match(continued.preserve,/receipt retrieval/);
     console.log('Restored notes, layout and references. Save As preserved the first draft and the handoff included receipt retrieval.');
   });
-  const checkoutPath = path.join(subject, 'checkout/checkout.js');
-  const originalCheckout = await readFile(checkoutPath, 'utf8');
-  const oldImport = "import { submitOrder } from '../storage/storage.js';";
-  assert.ok(originalCheckout.includes(oldImport));
   await mkdir(path.join(subject, 'services'));
   await writeFile(path.join(subject, 'services/order-service.js'), "export { submitOrder } from '../storage/storage.js';\n");
-  await writeFile(checkoutPath, originalCheckout.replace(oldImport, "import { submitOrder } from '../services/order-service.js';"));
+  const implementedCheckout = splitCheckout.replace(directOrders, "import { submitOrder } from '../services/order-service.js';");
+  await writeFile(checkoutPath, implementedCheckout);
   const receiptsPass = () => assert.match(execFileSync(process.execPath, ['check.mjs'], {cwd:subject,encoding:'utf8'}), /receipt retrieval/);
   receiptsPass();
   const completedDesign = JSON.parse(await readFile(completeFile, 'utf8'));
   const serviceRequirementId = completedDesign.modules.find(module => module.path === 'services/order-service.js')?.id;
   assert.ok(serviceRequirementId, 'The completed design retains its proposed service requirement');
+  const receiptRequirementId = completedDesign.changes.find(change => change.kind === 'preserve').id;
   completedDesign.acceptanceChecks = [{
-    id: 'acceptance:receipt-behavior', requirementId: 'intent:preserve',
+    id: 'acceptance:receipt-behavior', requirementId: receiptRequirementId,
     title: 'Receipt retrieval behavior remains unchanged', level: 'required',
     executionId: 'verification:checkout-browser', testCaseId: 'case:receipt-retrieval',
   }];
@@ -487,7 +514,11 @@ try {
   // actual browser report before and after a passing-but-regressed implementation.
   await session(async({ev, click, action, importFile, workspace}) => {
     await importFile(completeFile);
-    await until(() => ev('document.querySelector(".design-report")?.innerText.includes("100% implemented")'), 'all Checkout requirements, including purpose and objective');
+    await until(async () => {
+      const report = await ev('document.querySelector(".design-report")?.innerText');
+      if (report && !report.includes('100% implemented')) throw Error(report);
+      return report;
+    }, 'all Checkout requirements, including purpose and objective');
     assert.match(await ev('document.querySelector(".design-report").innerText'), /Evidence verdict · Verified/);
     const acceptanceText = await ev('document.querySelector(".design-acceptance").innerText');
     assert.match(acceptanceText, /Receipt retrieval behavior remains unchanged/);
@@ -588,6 +619,46 @@ try {
       }],
     });
   } });
+  // Keep the implemented route but break Storage's receipt result in the disposable checkout.
+  const storagePath = path.join(subject, 'storage/storage.js');
+  const goodStorage = await readFile(storagePath, 'utf8');
+  const brokenStorage = goodStorage.replace('return receipts.get(id) ?? null;', 'return receipts.get(id)?.total ?? null;');
+  assert.notEqual(brokenStorage, goodStorage);
+  await writeFile(checkoutPath, implementedCheckout);
+  await writeFile(storagePath, brokenStorage);
+  const failure = spawnSync(process.execPath, ['check.mjs'], {cwd:subject, encoding:'utf8'});
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /AssertionError/);
+  assert.match(failure.stderr, /check\.mjs:6:/, 'The saved receipt assertion actually failed');
+  const failedFile = path.join(temp, 'failed-receipt.cthru.json');
+  const failedDesign = JSON.parse(await readFile(verifiedFile, 'utf8'));
+  failedDesign.acceptanceChecks[0].executionId = 'verification:failed-receipt';
+  failedDesign.revision++;
+  await writeFile(failedFile, JSON.stringify(failedDesign));
+  await session(async({ev, importFile, action}) => {
+    await importFile(failedFile);
+    await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Evidence verdict · Conflicting")'), 'failed receipt evidence');
+    await ev('(()=>{const p=document.querySelector("[data-design-purpose]");p.value="follow-up";p.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    await action('prompt');
+    const prompt = await until(() => ev('document.querySelector(".design-prompt textarea")?.value'), 'receipt repair prompt');
+    assert.match(prompt, /receipt retrieval behavior.*failed.*case:receipt-retrieval.*node check.mjs/i);
+    assert.match(prompt, /Required acceptance checks passed: 0 of 1/);
+    assert.match(prompt, /Keep these direct dependencies[\s\S]*readReceipt/);
+    assert.doesNotMatch(prompt, /no applicable changes remain/i);
+    console.log('The direct receipt dependency survived. A real failed receipt assertion appeared in the browser follow-up prompt with its case and command.');
+  }, {prepare: async workspace => {
+    const state = workspace.state();
+    await workspace.importVerification({
+      schemaVersion:1, id:'verification:failed-receipt', repositoryId:state.repositoryId,
+      snapshotRevision:state.snapshot.revision, stateRevision:state.stateRevision,
+      scope:{nodeId:'repository'}, command:'node check.mjs', status:'failed', exitCode:failure.status,
+      summary:'The receipt assertion expected the saved order and received only its total.',
+      testCases:[{id:'case:receipt-retrieval', title:'receipt retrieval behavior', fileId:'file:check.mjs',
+        startLine:6, endLine:6, status:'failed'}],
+    });
+  }});
+  await writeFile(storagePath, goodStorage);
+  await writeFile(checkoutPath, originalCheckout);
   await session(async({ev, importFile, expectConfirmation, action}) => {
     const initialStages = await ev('Array.from(document.querySelectorAll("select[name=status] option"), option => option.textContent)');
     assert.deepEqual(initialStages, ['Draft', 'Ready', 'Implementing'],

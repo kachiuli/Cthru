@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import ts from "typescript";
 
 import { scanRepository } from "../src/analysis/scanner.js";
 import { potetoCheck } from "../src/server/poteto-check.js";
 import { parseRule } from "../src/server/rules.js";
+
+const run = promisify(execFile);
 
 async function write(root, relative, contents) {
   const filename = path.join(root, ...relative.split("/"));
@@ -45,6 +49,41 @@ test("case-only relative import mismatches retain the actual source spelling wit
   assert.deepEqual(mismatched.association.candidatePaths, ["src/Foo.ts"]);
   assert.equal(edges.find(edge => edge.specifier === "./absent.js").reason, "relative-target-missing");
   assert.equal(edges.find(edge => edge.specifier === "./Foo.js").to, "src/Foo.ts");
+});
+
+test("package export wildcard precedence matches Node's longest pattern prefix", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-export-pattern-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({
+    name: "@fixture/patterns",
+    type: "module",
+    exports: {
+      "./*longsuffix": "./dist/suffix.js",
+      "./core/*": "./dist/prefix.js",
+      "./empty*.js": "./dist/suffix.js",
+    },
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      module: "NodeNext", moduleResolution: "NodeNext", rootDir: "src", outDir: "dist",
+    },
+  }));
+  await write(root, "src/suffix.ts", "export default 'suffix';\n");
+  await write(root, "src/prefix.ts", "export default 'prefix';\n");
+  await write(root, "src/app.ts", "import value from '@fixture/patterns/core/longsuffix'; export { value };\nimport '@fixture/patterns/empty.js';\n");
+  await write(root, "dist/suffix.js", "export default 'suffix';\n");
+  await write(root, "dist/prefix.js", "export default 'prefix';\n");
+  await write(root, "probe.mjs", "import value from '@fixture/patterns/core/longsuffix'; console.log(value);\n");
+
+  const node = await run(process.execPath, [path.join(root, 'probe.mjs')], { cwd: root, encoding: 'utf8' });
+  assert.equal(node.stdout.trim(), 'prefix');
+  await write(root, "missing.mjs", "import '@fixture/patterns/empty.js';\n");
+  await assert.rejects(run(process.execPath, ['missing.mjs'], {cwd:root}), /ERR_PACKAGE_PATH_NOT_EXPORTED/);
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find(candidate => candidate.specifier === '@fixture/patterns/core/longsuffix');
+  assert.equal(edge.to, 'src/prefix.ts');
+  assert.equal(edge.association.exportTarget, './dist/prefix.js');
+  assert.equal(snapshot.edges.find(candidate => candidate.specifier.endsWith('/empty.js')).targetId, null);
 });
 
 test("runtime relative imports select implementations while erased imports may select declarations", async (t) => {

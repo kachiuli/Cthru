@@ -7,6 +7,9 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import { buildDesignCatalog, sliceDesignCatalog } from '../src/server/design-context.js';
+import { captureBaseline, newDesign, reconcileDesign } from '../src/design/document.js';
+import { verifyDesign } from '../src/design/verify.js';
+import { designProjection } from '../src/web/design-projection.js';
 
 const run = promisify(execFile);
 
@@ -98,6 +101,52 @@ test('observed design catalog is portable and preserves distinct dependency prov
   assert.ok(selectedFunction.nodes.some(node => node.id === 'symbol:checkout'));
   assert.ok(selectedFunction.nodes.length < catalog.nodes.length);
   assert.deepEqual(selectedFunction.refs.map(ref => ref.id), ['relationship:save']);
+});
+
+test('design catalog exposes each binding in a shared import as a selectable reference', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-bindings-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const checkout = { id: 'file:checkout.js', path: 'checkout.js', hash: 'sha256:checkout', symbols: [] };
+  const storage = { id: 'file:storage.js', path: 'storage.js', hash: 'sha256:storage', symbols: [] };
+  const edge = {
+    id: 'edge:shared-import', sourceId: checkout.id, targetId: storage.id,
+    kind: 'import', specifier: './storage.js', line: 1, moduleLoad: 'runtime',
+    typeOnly: false, resolution: 'internal', bindings: [
+      { name: 'submitOrder', imported: 'submitOrder', local: 'submitOrder', typeOnly: false },
+      { name: 'readReceipt', imported: 'readReceipt', local: 'readReceipt', typeOnly: false },
+    ],
+  };
+  const catalog = await buildDesignCatalog({
+    repositoryId: 'repository:fixture', stateRevision: 'state:one',
+    snapshot: {
+      root, name: 'checkout', revision: 'sha256:one', coverage: { parsedFiles: 2 },
+      files: [checkout, storage], packages: [], components: [], edges: [edge],
+    },
+    rules: [], agentAnalysis: { groups: [], roles: [], relationships: [] },
+  });
+  const aggregate = catalog.refs.find(ref => ref.id === edge.id);
+  assert.equal(aggregate.aggregateOnly, true,
+    'the statement identity remains available to reopen older saved designs');
+  const references = catalog.refs.filter(ref => ref.sourceId === checkout.id && !ref.aggregateOnly);
+  assert.equal(references.length, 2);
+  assert.deepEqual(references.map(ref => ref.bindings[0].imported).sort(), ['readReceipt', 'submitOrder']);
+  assert.ok(references.every(ref => ref.id.startsWith(edge.id + ':binding:')));
+  assert.equal(new Set(references.map(ref => ref.id)).size, 2);
+
+  const slice = sliceDesignCatalog(catalog, { nodeIds: [], refIds: [edge.id], exactNodes: true });
+  assert.deepEqual(slice.refs.filter(ref => !ref.aggregateOnly).map(ref => ref.id).sort(), references.map(ref => ref.id).sort(),
+    'loading a structural map edge expands every individually selectable member');
+
+  const legacy = captureBaseline(newDesign(catalog, 'Legacy shared import'), catalog, [edge.id]);
+  legacy.changes.push({ id: 'change:keep-shared-import', kind: 'preserve', refIds: [edge.id] });
+  assert.equal(reconcileDesign(legacy, catalog).refs[edge.id].status, 'matched',
+    'a preexisting statement-level design remains usable after member selection is introduced');
+  assert.equal(verifyDesign(legacy, catalog).results.find(item => item.id === 'change:keep-shared-import').status,
+    'implemented');
+  const legacyRemoval = structuredClone(legacy);
+  legacyRemoval.changes = [{ id: 'change:remove-shared-import', kind: 'remove', refIds: [edge.id] }];
+  assert.equal(designProjection(legacyRemoval, catalog, 'proposed').edges.length, 0,
+    'a legacy whole-statement removal hides every derived binding without duplicate routes');
 });
 
 test('repository catalog omits untrusted git paths and still supplies a location-independent anchor', async (t) => {

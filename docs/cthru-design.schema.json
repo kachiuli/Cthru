@@ -64,7 +64,11 @@
         "incompleteFileCount": { "type": "integer", "minimum": 0 }, "unsupportedFileCount": { "type": "integer", "minimum": 0 },
         "lineCount": { "type": "integer", "minimum": 0 },
         "responsibility": { "$ref": "#/$defs/optionalText" }, "roleStale": { "type": "boolean" },
-        "responsibilityEvidence": { "$ref": "#/$defs/evidence" }
+        "responsibilityEvidence": { "$ref": "#/$defs/evidence" },
+        "memberFileIds": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/id" } },
+        "memberPaths": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/path" } },
+        "memberCount": { "type": "integer", "minimum": 0 },
+        "membersOmitted": { "type": "integer", "minimum": 0 }
       }
     },
     "evidence": {
@@ -117,7 +121,8 @@
         "operation": { "$ref": "#/$defs/optionalText" }, "description": { "$ref": "#/$defs/optionalText" }, "inputs": { "$ref": "#/$defs/optionalText" }, "outputs": { "$ref": "#/$defs/optionalText" },
         "effects": { "$ref": "#/$defs/optionalText" }, "errors": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" },
         "nodeId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" },
-        "moduleIds": { "$ref": "#/$defs/stringList" }
+        "moduleIds": { "$ref": "#/$defs/stringList" },
+        "generatedTargetId": { "$ref": "#/$defs/id" }
       }
     },
     "acceptanceCheck": {

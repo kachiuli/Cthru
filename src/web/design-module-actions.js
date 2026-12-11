@@ -1,5 +1,5 @@
 import { esc } from './items.js';
-import { captureBaseline } from '../design/document.js';
+import { captureBaseline, overlappingCombinationInputs } from '../design/document.js';
 
 const moduleKinds = new Set(['file', 'directory', 'component', 'package', 'group', 'proposed-module']);
 export const isModuleBoundary = (node) => moduleKinds.has(node?.kind);
@@ -23,6 +23,8 @@ export function moduleActionFields(kind, initial, title, design) {
     const id = initial.nodeId;
     const connections = design.changes.filter((c) => c.sourceId === id || c.targetId === id).length;
     const checks = (design.acceptanceChecks ?? []).filter((c) => c.requirementId === id).length;
+    const responsibilities = design.changes.filter((c) =>
+      c.kind === 'responsibility' && (c.sourceId === id || c.nodeId === id)).length;
     return (
       '<input type="hidden" name="nodeId" value="' +
       esc(id) +
@@ -32,7 +34,9 @@ export function moduleActionFields(kind, initial, title, design) {
       connections +
       ' connected changes will need an endpoint and ' +
       checks +
-      ' linked acceptance checks will be removed. Undo restores this edit.</p>'
+      ' linked acceptance checks will be removed. ' +
+      (responsibilities ? responsibilities + ' responsibility change must be reverted before deletion. ' : '') +
+      'Undo restores this edit.</p>'
     );
   }
   const notes =
@@ -55,6 +59,12 @@ export function moduleActionFields(kind, initial, title, design) {
     '<small data-module-count></small> <button type="button" class="subtle-button" data-more-modules>Show more</button></fieldset>' +
     '<button type="button" class="subtle-button" data-search-module-repo hidden>Search entire repository</button><small data-module-coverage role="status"></small>' +
     '<label>Combined module<select name="targetId"></select></label>' +
+    (initial.generatedTargetId
+      ? '<div data-keep-former-target hidden>' + (destinationInUse(design, initial, initial.generatedTargetId)
+        ? '<p>Other design records use ' + esc(title(initial.generatedTargetId)) + '. It will remain in the proposal.</p>'
+        : '<p>This replaces the unused destination ' + esc(title(initial.generatedTargetId)) + '.</p>' +
+          '<label><input type="checkbox" name="keepFormerTarget"> Keep it as a separate proposed module</label>') + '</div>'
+      : '') +
     '<section data-new-destination><label>New module name<input name="name" maxlength="2000"></label>' +
     '<label>Expected repository path<input name="path" placeholder="packages/orders"></label></section>' +
     note('Combined responsibility', 'responsibility', initial.responsibility) +
@@ -79,6 +89,8 @@ export function bindModulePicker(form, nodes, initial, title, lookup) {
     const create = target.value === '__new__';
     form.querySelector('[data-new-destination]').hidden = !create;
     form.elements.namedItem('name').required = create;
+    const keepFormer = form.querySelector('[data-keep-former-target]');
+    if (keepFormer) keepFormer.hidden = target.value === initial.targetId;
   }
   function destinations(preferred = target.value) {
     const ids = new Set(chosen);
@@ -173,6 +185,9 @@ export function discardDraftModule(design, id) {
     throw new Error(
       'Revert the module combination or retirement that uses this module, then delete the draft.'
     );
+  if (design.changes.some(c =>
+    c.kind === 'responsibility' && (c.sourceId === id || c.nodeId === id)))
+    throw new Error('Revert the responsibility change for this module before deleting the draft.');
   const parent = design.modules.find((module) => module.id === id)?.parentId;
   design.modules = design.modules.filter((module) => module.id !== id);
   for (const module of design.modules)
@@ -190,17 +205,51 @@ export function discardDraftModule(design, id) {
   delete design.bindings[id];
 }
 
-export function saveModulePlan(design, catalog, change, created, position) {
+export function saveModulePlan(design, catalog, change, created, position, { keepFormerTarget = false } = {}) {
+  const overlap = change.kind === 'combine-modules'
+    ? overlappingCombinationInputs(design, change, catalog) : [];
+  if (overlap.length)
+    throw new Error('Choose distinct peer modules. A selected module contains another selected module.');
+  const index = design.changes.findIndex((c) => c.id === change.id);
+  const previous = index < 0 ? null : design.changes[index];
   if (created) {
+    change.generatedTargetId = created.id;
     design.modules.push(created);
     design.layout.positions[created.id] = position;
   }
+  if (!created && previous?.generatedTargetId && previous.targetId !== change.targetId)
+    change.generatedTargetId = undefined;
   captureBaseline(
     design,
     catalog,
     [change.nodeId, change.targetId, ...(change.moduleIds ?? [])].filter(Boolean)
   );
-  const index = design.changes.findIndex((c) => c.id === change.id);
   if (index < 0) design.changes.push(change);
   else design.changes[index] = { ...design.changes[index], ...change };
+  const formerTarget = previous?.kind === 'combine-modules' &&
+    previous.generatedTargetId === previous.targetId &&
+    previous.targetId !== change.targetId
+      ? previous.targetId : null;
+  if (!formerTarget || keepFormerTarget || destinationInUse(design, change, formerTarget)) return;
+  design.modules = design.modules.filter(module => module.id !== formerTarget);
+  delete design.layout.positions[formerTarget];
+  delete design.bindings[formerTarget];
+}
+
+function destinationInUse(design, change, formerTarget) {
+  if (change.moduleIds?.includes(formerTarget)) return true;
+  const usedByAnotherChange = design.changes.some(item => item.id !== change.id && (
+    item.sourceId === formerTarget || item.targetId === formerTarget || item.nodeId === formerTarget ||
+    (item.moduleIds ?? []).includes(formerTarget)
+  ));
+  const usedAsParent = design.modules.some(module => module.id !== formerTarget && module.parentId === formerTarget);
+  const hasLinkedEvidence =
+    (design.acceptanceChecks ?? []).some(check => check.requirementId === formerTarget) ||
+    (design.agentResults ?? []).some(result => result.requirementId === formerTarget) ||
+    (design.verification?.implementedIds ?? []).includes(formerTarget) ||
+    (design.verification?.results ?? []).some(result =>
+      result.id === formerTarget || result.changeId === formerTarget) ||
+    Object.entries(design.bindings ?? {}).some(([saved, current]) =>
+      saved === formerTarget || current === formerTarget);
+  return usedByAnotherChange || usedAsParent || hasLinkedEvidence;
 }

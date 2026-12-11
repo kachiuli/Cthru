@@ -1,5 +1,6 @@
 import { dependencyBindingLabel } from '../dependency-description.js';
 import { designReadinessIssues } from './document.js';
+import { describeAcceptanceResult } from './acceptance.js';
 
 const PURPOSES = new Set(['investigation', 'implementation', 'follow-up']);
 const MAX_PROMPT_CHARS = 28_000;
@@ -116,14 +117,25 @@ function resultLines(report, purpose) {
   return purpose === 'follow-up' ? values.filter(item => item.status !== 'implemented') : values;
 }
 
+function acceptanceLines(design, report) {
+  if (report?.acceptanceChecks) return report.acceptanceChecks.map(describeAcceptanceResult);
+  return (design.acceptanceChecks ?? []).map(check => {
+    const evidence = check.testCaseId ? `named case ${check.testCaseId} in ${check.executionId}`
+      : check.executionId ? `execution ${check.executionId}` : 'execution evidence not selected';
+    return `${check.requirementId}: ${check.title} (${check.level}), ${evidence}`;
+  });
+}
+
 function statusSummary(report) {
   if (!report?.summary)
     return 'No fresh verification report was supplied. Rescan and verify before treating any requirement as complete.';
   const value = report.summary;
   return [
-    `Observed snapshot: ${report.observedRevision ?? 'unknown'}`,
-    `Implemented: ${value.implemented ?? value.verified ?? 0} of ${value.total ?? 0} (${value.percent ?? 0}%)`,
-    `Partial: ${value.partial ?? 0}; outstanding: ${value.outstanding ?? 0}; conflicting: ${value.conflicting ?? 0}; requires review: ${value['requires-review'] ?? 0}; unable to verify automatically: ${value.unverifiable ?? 0}.`,
+    `Observed snapshot: ${report.snapshotRevision ?? report.observedRevision ?? 'unknown'}`,
+    `Architecture requirements implemented: ${value.implemented ?? value.verified ?? 0} of ${value.total ?? 0} (${value.percent ?? 0}%).`,
+    ...(report.evidenceVerdict ? [
+      `Overall evidence verdict: ${report.evidenceVerdict.status}. Required acceptance checks passed: ${report.evidenceVerdict.passedRequiredChecks} of ${report.evidenceVerdict.requiredChecks}.`,
+    ] : []),
   ].join('\n');
 }
 
@@ -149,7 +161,7 @@ function purposeTask(purpose) {
   if (purpose === 'investigation')
     return 'Investigate this design against the current repository. Resolve feasibility and open decisions with source evidence. Return recommendations associated with this design revision. Source modification requires separate user authorization.';
   if (purpose === 'follow-up')
-    return 'Implement only the outstanding, partial, conflicting or regressed requirements below. Preserve verified requirements and unaffected functionality. Re-run focused checks and compare the result with this design again.';
+    return 'Address the outstanding requirements and required acceptance checks below. Investigate failures, repair affected behavior, and record fresh results. Preserve verified routes and unaffected functionality. Compare the result with this design again.';
   return 'Implement this architecture design in the current repository. Inspect the actual source before editing, preserve unaffected functionality, run appropriate tests, rescan, and verify every requirement against the design.';
 }
 
@@ -170,6 +182,16 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
   const modules = modulesFor(design, report, purpose);
   const designFile = /^[\w .-]+\.cthru\.json$/i.test(filename) ? filename : safeFileName(design.name || design.id);
   const readiness = designReadinessIssues(design);
+  const openChecks = (report?.acceptanceChecks ?? []).filter(check =>
+    check.level === 'required' && check.status !== 'implemented'
+  ).sort((a, b) => Number(b.status === 'conflicting') - Number(a.status === 'conflicting'));
+  const checkedRequirements = new Set(openChecks.map(check => check.requirementId));
+  const advisoryChecks = (report?.acceptanceChecks ?? []).filter(check =>
+    check.level === 'advisory' && check.status !== 'implemented');
+  const preservedRoutes = (design.changes ?? [])
+    .filter(change => change.kind === 'preserve' &&
+      (checkedRequirements.has(change.id) || checkedRequirements.has('intent:preserve')))
+    .flatMap(change => (change.refIds ?? []).map(id => referenceSummary(id, design)));
   const prompt = [
     `# Cthru architecture ${purpose} request`,
     '',
@@ -190,6 +212,12 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
     '',
     '## Task',
     purposeTask(purpose),
+    ...(purpose === 'follow-up' ? [
+      statusSummary(report),
+      ...(openChecks.length ? ['Required acceptance checks needing work:', bullets(openChecks.map(describeAcceptanceResult))] : []),
+      ...(preservedRoutes.length ? ['Keep these direct dependencies while investigating the linked checks:', bullets(preservedRoutes)] : []),
+      ...(advisoryChecks.length ? ['Advisory acceptance evidence (non-blocking):', bullets(advisoryChecks.map(describeAcceptanceResult))] : []),
+    ] : []),
     '',
     '## User intent',
     `Objective: ${text(design.intent?.objective) || 'No objective recorded.'}`,
@@ -208,20 +236,14 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
     bullets(modules.map(module => moduleSummary(module, design))),
     '',
     '## Requested architecture changes',
-    changes.length ? changes.map(change => changeSummary(change, design)).join('\n\n') : 'No applicable changes remain in this prompt.',
+    changes.length ? changes.map(change => changeSummary(change, design)).join('\n\n') : 'No individual architecture edits listed.',
     '',
-    '## Current verification',
-    statusSummary(report),
+    ...(purpose !== 'follow-up' ? ['## Current verification', statusSummary(report)] : []),
     ...(resultLines(report, purpose).length ? [
       '',
       bullets(resultLines(report, purpose).map(item => `${item.id}: ${item.status}. ${item.reason}`)),
     ] : []),
-    'Requirement-specific acceptance checks:',
-    bullets((design.acceptanceChecks ?? []).map(check =>
-      `${check.requirementId}: ${check.title} (${check.level})` +
-      (check.testCaseId ? `; named case ${check.testCaseId} in ${check.executionId}`
-        : check.executionId ? `; execution ${check.executionId}` : '; execution evidence not selected')
-    )),
+    ...(purpose === 'follow-up' ? [] : ['Requirement-specific acceptance checks:', bullets(acceptanceLines(design, report))]),
     '',
     '## Governance',
     governanceSummary(design, report),

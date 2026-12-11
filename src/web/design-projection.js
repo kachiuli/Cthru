@@ -61,7 +61,11 @@ function moduleBoundaryProjection(design, catalog, changes, mappedNode) {
     const node = nodeById.get(direct);
     const fileId = node?.kind === 'file' ? node.id : node?.fileId ?? (direct?.startsWith('file:') ? direct : null);
     const owners = unique(boundariesByFile.get(fileId) ?? []);
-    return owners.length === 1 ? owners[0] : null;
+    if (owners.length === 1) return owners[0];
+    // Preserve older saved drafts when overlapping inputs all resolve to the
+    // same combined destination. New drafts reject overlapping inputs.
+    const destinations = unique(owners.map(combinedTarget));
+    return destinations.length === 1 ? owners[0] : null;
   };
   const anchorId = id => `design-impact:${encodeURIComponent(retired.get(id).id)}:${encodeURIComponent(id)}`;
   const endpoint = id => {
@@ -121,7 +125,8 @@ export function catalogIndex(catalog) {
     refById: new Map((catalog.refs ?? []).map(ref => [ref.id, ref])),
     nodeAtPath: new Map(),
     existingNodes: (catalog.nodes ?? []).map(node => ({ ...node, state: 'existing' })),
-    currentEdges: (catalog.refs ?? []).map(ref => projectedEdge(ref, 'unchanged')),
+    currentEdges: (catalog.refs ?? []).filter(ref => !ref.aggregateOnly)
+      .map(ref => projectedEdge(ref, 'unchanged')),
     searchableNodes: (catalog.nodes ?? []).map(node => ({
       node,
       text: [node.name, node.path, node.id].map(value => String(value ?? '').toLowerCase()).join('\n'),
@@ -186,6 +191,11 @@ export function designProjection(design, catalog, mode = 'proposed') {
     : null;
   const hidden = new Set(changes.filter(change => ['remove', 'redirect'].includes(change.kind))
     .flatMap(change => change.refIds ?? []).map(matchedRef).filter(Boolean));
+  for (const id of [...hidden]) {
+    const matched = catalogIndex(catalog).refById.get(id);
+    if (!matched?.aggregateOnly) continue;
+    for (const ref of catalog.refs ?? []) if (!ref.aggregateOnly && ref.id.startsWith(id + ':binding:')) hidden.add(ref.id);
+  }
   const current = catalogIndex(catalog).currentEdges;
   const removed = [];
   const added = [];

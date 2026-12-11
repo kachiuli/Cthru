@@ -12,6 +12,10 @@
   "include": [
     "src/dependency-description.js",
     "src/design/reference-identity.js",
+    "src/design/acceptance.js",
+    "src/analysis/package-pattern.js",
+    "src/resolution-status.js",
+    "src/assertion-outcomes.js",
     "src/scan-progress.js",
     "src/web/**/*.ts",
     "src/verification-record.js",

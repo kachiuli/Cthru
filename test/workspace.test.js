@@ -7,8 +7,34 @@ import { fileURLToPath } from 'node:url';
 
 import { createApp } from '../src/server/http.js';
 import { createWorkspace } from '../src/server/workspace.js';
+import { authorityPassageFingerprint } from '../src/server/poteto-project.js';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
+
+test('local rule authority tracks the cited passage across save, refresh and reopen', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-workspace-authority-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'subject'), store = path.join(dir, 'workspace');
+  await mkdir(path.join(repo, '.poteto'), { recursive: true });
+  await writeFile(path.join(repo, '.poteto/project.yaml'), 'schemaVersion: 1\nprojectId: checkout\nauthority: [README.md]\n');
+  const guidance = 'Checkout keeps receipts direct.\nOther guidance.\n';
+  await writeFile(path.join(repo, 'README.md'), guidance);
+  const workspace = createWorkspace(store);
+  await workspace.initialize(repo);
+  const rule = boundaryRule + `authority:\n  - path: README.md\n    startLine: 1\n    endLine: 1\n    fingerprint: ${authorityPassageFingerprint(guidance, 1)}\n`;
+  const saved = await workspace.saveRule(rule, null, null, workspace.state().stateRevision);
+  assert.equal(saved.rules[0].authorityReview[0].status, 'current');
+  const fingerprint = saved.verificationRuleFingerprints['server-boundary'];
+  await writeFile(path.join(repo, 'README.md'), guidance + 'More unrelated guidance.\n');
+  assert.equal((await workspace.refresh()).verificationRuleFingerprints['server-boundary'], fingerprint);
+  await writeFile(path.join(repo, 'README.md'), 'Changed receipt policy.\n');
+  const changed = await workspace.refresh();
+  assert.equal(changed.rules[0].authorityReview[0].status, 'changed');
+  assert.notEqual(changed.verificationRuleFingerprints['server-boundary'], fingerprint);
+  const reopened = createWorkspace(store);
+  await reopened.initialize(repo);
+  assert.equal(reopened.state().rules[0].authorityReview[0].status, 'changed');
+});
 
 test('scan settings retain inventory, distinguish parse limits, and survive refresh and reopen', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-scan-settings-'));

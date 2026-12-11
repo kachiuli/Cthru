@@ -1,4 +1,10 @@
-/** Use the same scope and resolution wording in the viewer and bounded CLI metadata. */
+/** Use the same scope and resolution wording in the viewer and bounded CLI metadata.
+ * @param {{analysisComplete?:boolean, warnings?:{code:string}[], coverage?:{
+ *   unresolvedInternal?:number, unresolvedConfig?:number, uncertainConditionalReferences?:number,
+ *   uncertainModuleLoads?:number, computedReferences?:number, inventoryTruncated?:boolean,
+ *   partialParsedFiles?:number, skippedByLimit?:number, skippedByError?:number, excludedFiles?:number
+ * }}} snapshot
+ */
 export function resolutionSummary(snapshot) {
   const coverage = snapshot.coverage;
   if (!coverage) return 'Detailed resolution coverage unavailable for this snapshot.';

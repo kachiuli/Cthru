@@ -238,6 +238,38 @@ test('author stage stays separate from requirement-linked acceptance evidence', 
   assert.notEqual(stale.evidenceVerdict.status, 'verified');
 });
 
+test('follow-up distinguishes a failed or missing required receipt check from a fully implemented direct route', () => {
+  const doc = design(), observed = catalog([receipt]);
+  doc.modules = [];
+  doc.changes = [{id:'change:preserve-receipt', kind:'preserve', refIds:[receipt.id]}];
+  for (const key of Object.keys(doc.intent)) doc.intent[key] = '';
+  doc.governance = {ruleIds: [], exceptions: []};
+  doc.acceptanceChecks = [{
+    id:'acceptance:receipt', title:'Retrieve a stored receipt', level:'required',
+    requirementId:'change:preserve-receipt', executionId:'verification:checkout', testCaseId:'case:receipt',
+  }];
+  observed.executions = [{
+    id:'verification:checkout', scope:{kind:'repository', fileIds:[], ruleIds:[]},
+    command:'node check.mjs', status:'failed', snapshotRevision:observed.snapshotRevision,
+    testCases:[{id:'case:receipt', title:'receipt retrieval', fileId:'file:check', status:'failed'}],
+  }];
+  const report = designAction(doc, observed);
+  assert.equal(report.summary.percent, 100);
+  assert.equal(report.evidenceVerdict.status, 'conflicting');
+  const failed = designAction(doc, observed, 'follow-up');
+  assert.match(failed.prompt, /0 of 1/);
+  assert.match(failed.prompt, /receipt retrieval.*failed.*case:receipt.*node check.mjs/i);
+  assert.match(failed.prompt, /Keep these direct dependencies[\s\S]*getReceipt/);
+  assert.doesNotMatch(failed.prompt, /no applicable changes remain/i);
+  observed.executions = [];
+  const missing = designAction(doc, observed, 'follow-up');
+  assert.match(missing.prompt, /outstanding.*execution.*unavailable/i);
+  doc.acceptanceChecks[0].level = 'advisory';
+  const advisory = designAction(doc, observed, 'follow-up');
+  assert.match(advisory.prompt, /Advisory acceptance evidence \(non-blocking\):[\s\S]*unavailable/);
+  assert.doesNotMatch(advisory.prompt, /Required acceptance checks needing work/);
+});
+
 test('verifies selected redirects and preserves the parallel receipt dependency', () => {
   const current = verifyDesign(design(), catalog([submit, receipt]));
   assert.deepEqual(current.results.map(item => item.status), [
@@ -776,6 +808,12 @@ test('Poteto boundary assessments expose potential, current and exception states
   current.refs = [edge];
   current.rules[0].evaluation.findings = [{ status: 'violation-found', edgeId: edge.id }];
   assert.equal(verifyDesign(value, current).governance.assessments[0].status, 'current-violation');
+
+  const memberCurrent = structuredClone(base);
+  memberCurrent.refs = [{ ...edge, id: edge.id + ':binding:submitOrder', bindings: ['submitOrder'] }];
+  memberCurrent.rules[0].evaluation.findings = [{ status: 'violation-found', edgeId: edge.id }];
+  assert.equal(verifyDesign(value, memberCurrent).governance.assessments[0].status, 'current-violation',
+    'a binding-level reference still links to the deterministic finding for its source statement');
 });
 
 test('Poteto rules preview their scope on a proposed module path', () => {

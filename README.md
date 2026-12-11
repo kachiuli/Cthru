@@ -47,7 +47,7 @@ In **Architecture design**, use **Add module** to sketch a boundary or **Combine
 
 Choose **Review my changes** on the map, or select a connection and choose **Review**. Pick an individual reference to focus on just that operation. **Mark reviewed** sets a local comparison point. Rescan after editing to see changed routes, rule coverage and interpretations that need attention. A second dependency hop shows files that import a direct participant. Its label explains how much that tells you about behavior.
 
-In **Architecture design**, **Review changes** adds the proposal's requirements and linked acceptance checks to the same report. Checkout's order redirect, its direct receipt import, and a recorded passing receipt test have separate results. **Download Markdown** exports the displayed page with its revision and counts. Source excerpts are optional. [Change review walkthrough](docs/change-review.md)
+In **Architecture design**, an import such as `import { submitOrder, readReceipt } from './storage.js'` offers two selections. Choose **Redirect selected** for `submitOrder`. Choose **Keep selected direct** for `readReceipt` to make its original route an explicit requirement. **Review changes** shows the route and its linked receipt test separately. If a required test fails, generate a **Follow-up** prompt to give the agent the failed case and its recorded command. **Download Markdown** exports the displayed review with its revision and counts. [Change review walkthrough](docs/change-review.md)
 
 ## Ask your coding agent
 

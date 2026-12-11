@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { validateDesign, reconcileDesign } from '../design/document.js';
 import { exactCitation, verifyDesign } from '../design/verify.js';
 import { designPrompt } from '../design/prompt.js';
+import { acceptanceCheckResults, evidenceVerdict } from '../design/acceptance.js';
 import { verificationRecordApplies } from '../verification-record.js';
 
 function canonical(value) {
@@ -109,7 +110,7 @@ function assessmentCatalogContext(catalog) {
   }
   const outgoing = new Map();
   for (const ref of catalog.refs ?? []) {
-    if (ref.basis !== 'extracted') continue;
+    if (ref.basis !== 'extracted' || ref.aggregateOnly) continue;
     const fileId = sourceFiles.get(ref.sourceId);
     if (!fileId) continue;
     const dependency = {
@@ -181,64 +182,6 @@ function hasExactCurrentCitations(result, catalog) {
   if (result.kind !== 'assessment') return true;
   if (!Array.isArray(result.evidence) || !result.evidence.length) return false;
   return result.evidence.every(citation => exactCitation(catalog, citation));
-}
-
-function acceptanceCheckResults(design, catalog, requirementIds) {
-  const executions = new Map((catalog.executions ?? []).map(run => [run.id, run]));
-  return (design.acceptanceChecks ?? []).map(check => {
-    if (!requirementIds.has(check.requirementId)) return { ...check, status: 'requires-review',
-      reason: 'The linked architectural requirement is no longer active in this design revision.' };
-    const run = executions.get(check.executionId);
-    if (!check.executionId) return { ...check, status: 'outstanding',
-      reason: 'Choose a recorded execution or named test case for this acceptance check.' };
-    if (!run) return { ...check, status: 'outstanding',
-      reason: `Recorded execution ${check.executionId} is unavailable.` };
-    if (run.stale || run.snapshotRevision !== catalog.snapshotRevision)
-      return { ...check, status: 'requires-review', execution: run,
-        reason: 'The selected execution belongs to older source or rule evidence.' };
-    if (check.testCaseId) {
-      const testCase = (run.testCases ?? []).find(item => item.id === check.testCaseId);
-      if (!testCase) return { ...check, status: 'outstanding', execution: run,
-        reason: `Named test case ${check.testCaseId} is unavailable in this execution.` };
-      const status = testCase.status === 'passed' ? 'implemented'
-        : testCase.status === 'failed' ? 'conflicting' : 'outstanding';
-      return { ...check, status, execution: run, testCase,
-        reason: testCase.status === 'passed'
-          ? `Named test case “${testCase.title}” passed on the current source.`
-          : `Named test case “${testCase.title}” is ${testCase.status}.` };
-    }
-    const status = run.status === 'passed' ? 'implemented'
-      : ['failed', 'errored'].includes(run.status) ? 'conflicting' : 'outstanding';
-    return { ...check, status, execution: run,
-      reason: run.status === 'passed'
-        ? 'The selected execution passed on the current source.'
-        : `The selected execution is ${run.status}.` };
-  });
-}
-
-function evidenceVerdict(report, acceptanceChecks) {
-  const required = acceptanceChecks.filter(item => item.level === 'required');
-  const statuses = [...report.results.map(item => item.status), ...required.map(item => item.status)];
-  const ruleStatuses = (report.governance?.rules ?? []).map(rule => rule.status);
-  const governanceAssessments = report.governance?.assessments ?? [];
-  let status = 'verified';
-  if (report.reconciliation?.compatible === false) status = 'requires-review';
-  else if (statuses.includes('conflicting') || ruleStatuses.includes('violation-found') ||
-      governanceAssessments.some(item => item.status === 'current-violation' && !item.exception)) status = 'conflicting';
-  else if (statuses.some(value => ['requires-review', 'unverifiable'].includes(value)) ||
-      ruleStatuses.some(value => ['missing', 'requires-review', 'unresolved', 'not-evaluated'].includes(value)) ||
-      governanceAssessments.some(item => ['requires-review', 'potential-violation', 'current-violation'].includes(item.status)))
-    status = 'requires-review';
-  else if (statuses.includes('partial')) status = 'partial';
-  else if (!statuses.length || statuses.includes('outstanding')) status = 'outstanding';
-  return {
-    status,
-    structuralRequirements: report.results.length,
-    implementedRequirements: report.results.filter(item => item.status === 'implemented').length,
-    requiredChecks: required.length,
-    passedRequiredChecks: required.filter(item => item.status === 'implemented').length,
-    governanceRules: ruleStatuses.length,
-  };
 }
 
 export function designAction(input, catalog, purpose = null, filename = '', options = {}) {

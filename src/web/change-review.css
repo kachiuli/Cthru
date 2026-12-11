@@ -21,12 +21,19 @@
   color: #4c586b;
 }
 .review-actions,
+.review-section-pager,
 .change-review form {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: 0.55rem;
   margin-block: 0.75rem;
+}
+.review-section-pager {
+  justify-content: flex-end;
+}
+.review-section-pager small {
+  margin-inline-end: auto;
 }
 .change-review label {
   display: grid;

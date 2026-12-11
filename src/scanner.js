@@ -13,6 +13,7 @@ import picomatch from "picomatch";
 import ts from "typescript";
 import YAML from "yaml";
 import { SCANNER_VERSION } from "./scanner-version.js";
+import { matchPackageKey } from "./analysis/package-pattern.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SOURCE_BYTES = MAX_ANALYZED_FILE_BYTES;
@@ -93,7 +94,6 @@ export async function scan(requestedRoot, options = {}) {
   const configuredConditions = normalizeCustomConditions(options.conditions);
   const parseCache = options.parseCache instanceof Map ? options.parseCache : null;
   const parseCacheLimit = positiveLimit(options.parseCacheLimit, 20_000);
-  const usedParseCacheKeys = new Set();
   const inScope = picomatch(options.scope ?? ["**"], { dot: true });
   const { root, warnings, discovered, collection, inventoryState } = await inventory(requestedRoot, options);
 
@@ -156,7 +156,6 @@ export async function scan(requestedRoot, options = {}) {
             },
           ]);
           const cached = cacheKey ? parseCache.get(cacheKey) : null;
-          if (cacheKey) usedParseCacheKeys.add(cacheKey);
           if (cached) reusedParsedFiles++;
           const sourceFile = cached ? null : ts.createSourceFile(
             entry.relative, source, ts.ScriptTarget.Latest, true, supportedType[1],
@@ -383,9 +382,6 @@ export async function scan(requestedRoot, options = {}) {
       "workspace-config-error",
     ].includes(warning.code));
 
-  if (parseCache) {
-    for (const key of parseCache.keys()) if (!usedParseCacheKeys.has(key)) parseCache.delete(key);
-  }
   return {
     root,
     name: packageDirectories.get(".")?.name ?? path.basename(root),
@@ -2792,34 +2788,11 @@ function packageNameFromSpecifier(specifier) {
 }
 
 function matchPublicExport(publicExports, subpath) {
-  const requested = subpath ? `./${subpath}` : ".";
-  const exact = publicExports.find((entry) => entry.key === requested);
-  if (exact) return { ...exact, wildcard: null };
-  const patterns = publicExports
-    .filter((entry) => entry.key.includes("*"))
-    .map((entry) => ({ entry, wildcard: aliasWildcard(entry.key, requested) }))
-    .filter((match) => match.wildcard !== null)
-    .sort((left, right) => right.entry.key.replace("*", "").length - left.entry.key.replace("*", "").length);
-  return patterns.length > 0 ? { ...patterns[0].entry, wildcard: patterns[0].wildcard } : null;
+  return matchPackageKey(publicExports, subpath ? `./${subpath}` : ".");
 }
 
 function matchPackageImport(packageImports, specifier) {
-  if (!Array.isArray(packageImports)) return null;
-  const exact = packageImports.find((entry) => entry.key === specifier);
-  if (exact) return { ...exact, wildcard: null };
-  const patterns = packageImports
-    .filter((entry) => entry.key.split("*").length === 2)
-    .map((entry) => ({ entry, wildcard: aliasWildcard(entry.key, specifier) }))
-    .filter((match) => match.wildcard !== null && match.wildcard.length > 0)
-    .sort((left, right) => comparePatternKeys(left.entry.key, right.entry.key));
-  return patterns.length > 0 ? { ...patterns[0].entry, wildcard: patterns[0].wildcard } : null;
-}
-
-function comparePatternKeys(left, right) {
-  const leftBaseLength = left.indexOf("*");
-  const rightBaseLength = right.indexOf("*");
-  if (leftBaseLength !== rightBaseLength) return rightBaseLength - leftBaseLength;
-  return right.length - left.length;
+  return matchPackageKey(packageImports, specifier);
 }
 
 function conditionalResolutionContext(
@@ -3521,24 +3494,25 @@ function aliasCandidates(specifier, config, root) {
   return { matched: true, candidates };
 }
 
-function aliasWildcard(pattern, specifier) {
-  if (!pattern.includes("*")) return pattern === specifier ? "" : null;
-  const [prefix, suffix] = pattern.split("*");
-  if (!specifier.startsWith(prefix) || !specifier.endsWith(suffix)) return null;
-  return specifier.slice(prefix.length, specifier.length - suffix.length);
-}
-
 function importBindingGroups(importClause) {
   if (!importClause) return [{ typeOnly: false, bindings: [] }];
   if (importClause.isTypeOnly) {
     const bindings = [];
     if (importClause.name) {
-      bindings.push({ name: importClause.name.text, typeOnly: true, explicitTypeOnly: true });
+      bindings.push({
+        name: importClause.name.text,
+        imported: "default",
+        local: importClause.name.text,
+        typeOnly: true,
+        explicitTypeOnly: true,
+      });
     }
     if (importClause.namedBindings) {
       if (ts.isNamespaceImport(importClause.namedBindings)) {
         bindings.push({
           name: importClause.namedBindings.name.text,
+          imported: "*",
+          local: importClause.namedBindings.name.text,
           typeOnly: true,
           explicitTypeOnly: true,
         });
@@ -3555,13 +3529,21 @@ function importBindingGroups(importClause) {
   }
 
   const valueBindings = importClause.name
-    ? [{ name: importClause.name.text, typeOnly: false, explicitTypeOnly: false }]
+    ? [{
+        name: importClause.name.text,
+        imported: "default",
+        local: importClause.name.text,
+        typeOnly: false,
+        explicitTypeOnly: false,
+      }]
     : [];
   const typeBindings = [];
   if (importClause.namedBindings) {
     if (ts.isNamespaceImport(importClause.namedBindings)) {
       valueBindings.push({
         name: importClause.namedBindings.name.text,
+        imported: "*",
+        local: importClause.namedBindings.name.text,
         typeOnly: false,
         explicitTypeOnly: false,
       });

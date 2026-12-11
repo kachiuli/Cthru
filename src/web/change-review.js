@@ -1,5 +1,5 @@
 import { esc } from './items.js';
-import { reviewMarkdown, reviewRow, reviewSectionTitles } from '../change-review-text.js';
+import { reviewCoverageSummary, reviewMarkdown, reviewRow, reviewSectionTitles } from '../change-review-text.js';
 import { selectionFragment } from '../viewer-link.js';
 import { agentWorkspaceInstructions, isWindowsRepository, shellLiteral } from './agent-request.js';
 import './change-review.css';
@@ -26,19 +26,22 @@ export async function openChangeReview({
   confirmRepository = false,
   requestId,
 }) {
-  let offset = 0,
-    depth = 1,
+  let depth = 1,
     excerpts = false,
+    includeArchived = false,
+    designOffset = 0,
+    draftQuestion = '',
     report,
     sequence = 0,
     message = '';
+  const offsets = {};
+  const openSections = new Map();
   showDialog(
     'Review change',
     '<div class="dialog-pad change-review" aria-busy="true">Loading the current evidence…</div>',
     true,
   );
   const host = dialog.querySelector('.change-review');
-  const anchor = memberIds?.length ? memberIds[0] : selectionId;
   function link(id, title) {
     return (
       '<button type="button" class="subtle-button" data-review-locate="' +
@@ -50,17 +53,20 @@ export async function openChangeReview({
   }
   function requestText(item) {
     const quote = (v) => shellLiteral(v, isWindowsRepository(view.snapshot.root));
-    const fragment = selectionFragment(report.repositoryId, item.selectionId, {
+    const fragment = selectionFragment(report.repositoryId, 'repository', {
       view: 'review',
       request: item.id,
     });
+    const selectedMembers = item.memberIds?.length
+      ? '\nInvestigate these selected connection members specifically: ' + item.memberIds.join(', ') + '. '
+      : '\n';
     return (
       'Investigate ' +
       item.question +
-      '\n' +
+      selectedMembers +
       agentWorkspaceInstructions(view.snapshot.root, viewer ?? view) +
-      '\nRead cthru context ' +
-      quote(item.selectionId) +
+      '\nRead cthru review --request ' +
+      quote(item.id) +
       '. Submit any supported interpretations through cthru submit. ' +
       'Read cthru review for current repositoryId, snapshotRevision and stateRevision. Include those fields in an action JSON file alongside ' +
       JSON.stringify({
@@ -87,8 +93,10 @@ export async function openChangeReview({
 
   function row(item, section) {
     const {title, detail} = reviewRow(item);
-    const locate = ['dependencies','changes','interpretations','tests'].includes(section) && item.id && item.status !== 'retracted';
-    let html = `<strong>${locate ? link(item.locateId || item.id,title) : esc(title)}</strong><div>${esc(detail)}</div>`;
+    const locateId = item.locateId || item.fileId ||
+      (['dependencies','changes','interpretations','tests'].includes(section) ? item.id : null);
+    const locate = locateId && item.status !== 'retracted';
+    let html = `<strong>${locate ? link(locateId,title) : esc(title)}</strong><div>${esc(detail)}</div>`;
     for (const key of ['inputs','outputs','effects','errors']) {
       if (item[key]?.length) html += `<p>${key} · ${esc([item[key]].flat().join(', '))}</p>`;
     }
@@ -113,33 +121,66 @@ export async function openChangeReview({
       ${item.gaps.map(g => `<div>Open question · ${esc(g)}</div>`).join('')}
       <button class="subtle-button" data-remove-workflow="${esc(item.id)}">Remove saved workflow</button>`;
     if (section === 'requests') html += `<details ${item.id===requestId?'open':''}><summary>Agent handoff and results</summary>
+      ${item.archived ? '<p><strong>Archived</strong></p>' : ''}
+      ${item.selectionStatus === 'needs review' ? '<p>Original selection needs review. Select a current dependency and open a new investigation.</p>' : ''}
       <textarea aria-label="Request for coding agent" readonly>${esc(requestText(item))}</textarea>
+      <button type="button" class="subtle-button" data-copy-request="${esc(item.id)}">Copy request</button>
       ${item.results.map(r => `<div>${esc(r.title)} · ${esc(r.status)}</div>`).join('')}
-      ${item.outcome==='open'?'':`<button class="subtle-button" data-archive="${esc(item.id)}">Archive request</button>`}</details>`;
+      ${item.archived ? `<button class="subtle-button" data-restore="${esc(item.id)}">Restore request</button>` :
+        item.outcome==='open'?'':`<button class="subtle-button" data-archive="${esc(item.id)}">Archive request</button>`}</details>`;
     return `<li>${html}</li>`;
   }
 
   function section(name) {
     const p = report.sections[name];
-    const open = (['changes','findings'].includes(name) && p.total) || (name==='dependencies' && selectionId!=='repository') ||
+    const defaultOpen = (['changes','findings'].includes(name) && p.total) || (name==='dependencies' && selectionId!=='repository') ||
       (name==='requests' && requestId);
-    return `<details ${open?'open':''}><summary>${esc(reviewSectionTitles[name])} · ${p.total}</summary>
+    const open = openSections.has(name) ? openSections.get(name) : defaultOpen;
+    const currentOffset = p.offset ?? offsets[name] ?? 0;
+    return `<details data-review-section="${esc(name)}" ${open?'open':''}><summary>${esc(reviewSectionTitles[name])} · ${p.total}</summary>
       ${p.items.length ? `<ul>${p.items.map(item=>row(item,name)).join('')}</ul>` :
         `<p>${p.total?'No items on this page.':'No matching records.'}</p>`}
-      ${p.total>p.items.length ? `<small>${p.items.length} displayed · ${p.total} total</small>` : ''}</details>`;
+      ${p.total>p.items.length ? `<div class="review-section-pager"><small>${currentOffset + 1}–${Math.min(currentOffset + p.items.length,p.total)} displayed · ${p.total} total</small>
+      <button type="button" class="subtle-button" data-page-section="${esc(name)}" data-page-direction="previous" ${currentOffset?'':'disabled'}>Previous</button>
+      <button type="button" class="subtle-button" data-page-section="${esc(name)}" data-page-direction="next" ${p.nextOffset===null?'disabled':''}>Next</button></div>` : ''}</details>`;
   }
 
   function designResults(design) {
     if (!design) return '';
+    const results = [...design.results,...(design.acceptanceChecks ?? [])],
+      shown = results.slice(designOffset,designOffset + 100);
     return `<section><h3>Design verification</h3><strong>${esc(design.evidenceVerdict?.status || 'Needs review')}</strong>
       · ${design.summary.implemented} of ${design.summary.total} requirements implemented
-      <ul>${[...design.results,...(design.acceptanceChecks ?? [])].map(r =>
+      <ul>${shown.map(r =>
         `<li>${esc(r.title||r.id)} · ${esc(r.status)}<div>${esc(r.reason)}</div>
-        ${citations(r.evidence?.citations ?? r.assessment?.evidence)}</li>`).join('')}</ul></section>`;
+        ${citations(r.evidence?.citations ?? r.assessment?.evidence)}</li>`).join('')}</ul>
+      ${results.length > 100 ? `<div class="review-section-pager"><small>${designOffset + 1}–${Math.min(designOffset + shown.length,results.length)} displayed · ${results.length} total</small>
+      <button type="button" class="subtle-button" data-design-page="previous" ${designOffset?'':'disabled'}>Previous</button>
+      <button type="button" class="subtle-button" data-design-page="next" ${designOffset + shown.length < results.length?'':'disabled'}>Next</button></div>` : ''}</section>`;
+  }
+
+  function activeControl() {
+    const active = document.activeElement;
+    if (!active || !host.contains(active)) return null;
+    if (active.dataset.pageSection) return {
+      selector: `[data-page-section="${CSS.escape(active.dataset.pageSection)}"][data-page-direction="${CSS.escape(active.dataset.pageDirection)}"]`,
+      fallback: `[data-page-section="${CSS.escape(active.dataset.pageSection)}"]:not([disabled])`,
+    };
+    if (active.dataset.designPage) return {
+      selector: `[data-design-page="${CSS.escape(active.dataset.designPage)}"]`,
+      fallback: '[data-design-page]:not([disabled])',
+    };
+    if (active.dataset.copyRequest)
+      return { selector: `[data-copy-request="${CSS.escape(active.dataset.copyRequest)}"]` };
+    for (const attribute of ['mark','depth','download','excerpts','archived'])
+      if (active.hasAttribute('data-' + attribute)) return { selector: `[data-${attribute}]` };
+    if (active.name) return { selector: `[name="${CSS.escape(active.name)}"]` };
+    return null;
   }
 
   function render() {
     const coverage = report.coverage;
+    const focusSelector = activeControl();
     host.removeAttribute('aria-busy');
     host.innerHTML = `<h3>${esc(report.selection.title)}</h3><p>${esc(report.repositoryName)} · ${esc(report.snapshotRevision.slice(0,20))}</p>
       <p>${report.baseline ? 'Compared with the scan marked reviewed on '+esc(new Date(report.baseline.at).toLocaleString())+'.'
@@ -148,16 +189,18 @@ export async function openChangeReview({
       <div class="review-actions"><button class="button" data-mark>Mark reviewed</button>
       <button class="button" data-depth>${depth===1?'Include one more dependency hop':'Show direct impact'}</button>
       <button class="button" data-download>Download Markdown</button>
-      <label><input type="checkbox" data-excerpts ${excerpts?'checked':''}> Include source excerpts</label></div>
-      <p role="status" data-review-status>${esc(message)}</p>
+      <label><input type="checkbox" data-excerpts ${excerpts?'checked':''}> Include source excerpts</label>
+      <label><input type="checkbox" data-archived ${includeArchived?'checked':''}> Show archived investigations</label></div>
+      <p role="status" data-review-status>${esc(report.selection.warning || message)}</p>
       ${designResults(report.design)}${Object.keys(reviewSectionTitles).map(section).join('')}
-      <div class="review-actions"><button class="button" data-prev ${offset?'':'disabled'}>Previous page</button>
-      <button class="button" data-next ${Object.values(report.sections).some(p=>p.nextOffset!==null)?'':'disabled'}>Next page</button></div>
-      <details><summary>Coverage and evidence limits</summary><p>${coverage.parsedFiles} files parsed · ${coverage.unresolvedInternal}
-      unresolved internal references · ${coverage.unresolvedConfig} with incomplete configuration · ${coverage.computedReferences} computed.
+      <details><summary>Coverage and evidence limits</summary><p>${esc(reviewCoverageSummary(coverage))}.
       A dependency or a nearby test alone does not establish behavior.</p></details>
-      <form data-ask><label>Question for my coding agent<input name="question" required maxlength="2000" placeholder="What could change for receipt retrieval?"></label>
+      <form data-ask><label>Question for my coding agent<input name="question" value="${esc(draftQuestion)}" required maxlength="2000" placeholder="What could change for receipt retrieval?"></label>
       <button class="button">Prepare investigation</button></form>`;
+    if (focusSelector) {
+      const preferred = host.querySelector(focusSelector.selector);
+      (preferred?.disabled ? host.querySelector(focusSelector.fallback) : preferred)?.focus();
+    }
   }
   async function load() {
     const token = ++sequence;
@@ -169,8 +212,10 @@ export async function openChangeReview({
         confirmRepository,
         requestId,
         depth,
-        offset,
+        offset: 0,
+        offsets,
         excerpts,
+        includeArchived,
       });
       if (token === sequence && host.isConnected) {
         report = result;
@@ -189,7 +234,8 @@ export async function openChangeReview({
     });
     await refresh?.();
     requestId = result.requestId || requestId;
-    offset = 0;
+    if (result.requestId) draftQuestion = '';
+    for (const name of Object.keys(offsets)) offsets[name] = 0;
     message = result.requestId
       ? 'Investigation saved. Copy the request under Investigations.'
       : 'Saved to this checkout.';
@@ -210,15 +256,35 @@ export async function openChangeReview({
         await mutate({ action: 'mark-reviewed' });
       else if (b.hasAttribute('data-depth')) {
         depth = depth === 1 ? 2 : 1;
-        offset = 0;
+        for (const name of Object.keys(offsets)) offsets[name] = 0;
         await load();
-      } else if (b.hasAttribute('data-next') || b.hasAttribute('data-prev')) {
-        offset += b.hasAttribute('data-next') ? 30 : -30;
+      } else if (b.dataset.pageSection) {
+        const p = report.sections[b.dataset.pageSection];
+        offsets[b.dataset.pageSection] = b.dataset.pageDirection === 'next'
+          ? p.nextOffset
+          : Math.max(0,(p.offset ?? offsets[b.dataset.pageSection] ?? 0) - 30);
         await load();
+      } else if (b.dataset.designPage) {
+        const count = report.design.results.length + (report.design.acceptanceChecks?.length ?? 0);
+        designOffset = b.dataset.designPage === 'next'
+          ? Math.min(designOffset + 100,Math.max(0,count - 1))
+          : Math.max(0,designOffset - 100);
+        render();
       } else if (b.hasAttribute('data-download')) saveReport(report);
+      else if (b.dataset.copyRequest) {
+        const item = Object.values(report.sections).flatMap((p) => p.items)
+          .find((candidate) => candidate.id === b.dataset.copyRequest);
+        if (item) {
+          await navigator.clipboard.writeText(requestText(item));
+          message = 'Coding-agent request copied.';
+          const status = host.querySelector('[data-review-status]');
+          if (status) status.textContent = message;
+        }
+      }
       else if (b.dataset.removeWorkflow && confirm('Remove this saved workflow?'))
         await mutate({ action: 'remove-workflow', id: b.dataset.removeWorkflow });
       else if (b.dataset.archive) await mutate({ action: 'archive-request', id: b.dataset.archive });
+      else if (b.dataset.restore) await mutate({ action: 'restore-request', id: b.dataset.restore });
       else if (b.dataset.reviewSource) {
         const src = await request('source', {
           fileId: b.dataset.reviewSource,
@@ -240,14 +306,26 @@ export async function openChangeReview({
     if (e.target.hasAttribute('data-excerpts')) {
       excerpts = e.target.checked;
       await load();
+    } else if (e.target.hasAttribute('data-archived')) {
+      includeArchived = e.target.checked;
+      offsets.requests = 0;
+      await load();
     }
   });
+  host.addEventListener('input', (e) => {
+    if (e.target.name === 'question') draftQuestion = e.target.value;
+  });
+  host.addEventListener('toggle', (e) => {
+    const section = e.target.dataset.reviewSection;
+    if (section) openSections.set(section,e.target.open);
+  }, true);
   host.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target,
       fields = Object.fromEntries(new FormData(form));
     try {
-      if (form.hasAttribute('data-ask')) await mutate({ action: 'ask', selectionId: anchor, ...fields });
+      if (form.hasAttribute('data-ask')) await mutate({ action: 'ask', selectionId: report.selection.id,
+        memberIds: report.selection.memberIds, ...fields });
       else if (form.dataset.endorse) await mutate({ action: 'endorse', id: form.dataset.endorse, ...fields });
     } catch (err) {
       error(err);

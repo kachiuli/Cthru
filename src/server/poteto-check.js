@@ -162,7 +162,16 @@ function evaluatePoteto(context, options) {
   const rolloutOrder = ['candidate', 'advisory', 'new', 'all'];
   const rolloutStage = profileId ? policy : 'candidate';
   const rolloutIndex = rolloutOrder.indexOf(rolloutStage);
-  const promotionReady = !policyConflict && !incomplete;
+  const next = rolloutOrder[rolloutIndex + 1] ?? null;
+  const blockingFindings = next === 'all' ? confirmed.length : next === 'new' ? introduced.length : 0;
+  const promotionReasons = [
+    ...(policyConflict ? ['Resolve contradictory rules.'] : []),
+    ...(incomplete ? ['Complete unresolved or missing structural evaluation.'] : []),
+    ...(!checkedEntries.length ? ['Configure a deterministic rule before evaluating readiness.'] : []),
+    ...(blockingFindings ? [
+      `The proposed gate would fail on ${blockingFindings} ${next === 'new' ? 'new' : 'confirmed'} ${blockingFindings === 1 ? 'finding' : 'findings'}.`
+    ] : []),
+  ];
   return {
     schemaVersion: 1,
     profileId,
@@ -175,12 +184,9 @@ function evaluatePoteto(context, options) {
     policyValid: !policyConflict,
     rollout: {
       stage: rolloutStage,
-      promotionReady,
-      next: rolloutIndex < rolloutOrder.length - 1 ? rolloutOrder[rolloutIndex + 1] : null,
-      reasons: [
-        ...(policyConflict ? ['Resolve contradictory rules.'] : []),
-        ...(incomplete ? ['Complete unresolved or missing structural evaluation.'] : []),
-      ],
+      promotionReady: Boolean(next) && !promotionReasons.length,
+      next,
+      reasons: next ? promotionReasons : [],
       steps: rolloutOrder.map((step, index) => ({
         id: step,
         status: index < rolloutIndex ? 'complete' : index === rolloutIndex ? 'current' : 'future',

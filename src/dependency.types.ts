@@ -20,6 +20,8 @@ export interface ContractSide {
 
 /** Shared fields used to describe observed dependencies and verify a portable design. */
 export interface DependencyReference {
+  id?: string;
+  aggregateOnly?: boolean;
   type?: string;
   kind?: string;
   sourceId?: string | null;

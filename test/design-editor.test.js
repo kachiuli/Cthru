@@ -15,7 +15,7 @@ import {
   findInternalReferenceEdge,
 } from '../src/web/design-editor.js';
 import { renderDesignEdge, renderDesignNode } from '../src/web/design-canvas.js';
-import { discardDraftModule } from '../src/web/design-module-actions.js';
+import { discardDraftModule, saveModulePlan } from '../src/web/design-module-actions.js';
 
 const checkout = { id: 'module:checkout', name: 'Checkout', kind: 'component', fileIds: ['file:checkout'] };
 test('deleting a draft module retains child modules and leaves its proposed connection open for repair', () => {
@@ -31,6 +31,135 @@ test('deleting a draft module retains child modules and leaves its proposed conn
   assert.equal(restored.changes[0].targetId,null);
   assert.equal(restored.changes[0].description,'Receipt support');
   assert.equal(restored.acceptanceChecks.length,0);
+});
+
+test('a draft module with a responsibility change must be repaired before deletion', () => {
+  const design = newDesign(catalog);
+  design.modules.push({ id: 'proposed:service', name: 'Service' });
+  design.changes.push({
+    id: 'change:service-responsibility', kind: 'responsibility', refIds: [],
+    sourceId: 'proposed:service', description: 'Own order submission.',
+  });
+  assert.throws(() => discardDraftModule(design, 'proposed:service'), /responsibility change/i);
+  assert.equal(design.modules[0].id, 'proposed:service');
+  assert.equal(design.changes[0].sourceId, 'proposed:service');
+});
+
+test('retargeting a combination retires only its unused generated destination', () => {
+  const design = newDesign(catalog);
+  const old = { id: 'proposed:old-platform', name: 'Old Platform' };
+  design.modules.push(old);
+  design.layout.positions[old.id] = { x: 10, y: 20 };
+  design.changes.push({
+    id: 'change:combine', kind: 'combine-modules', refIds: [],
+    moduleIds: [checkout.id, storage.id], targetId: old.id, generatedTargetId: old.id,
+  });
+  const fresh = { id: 'proposed:new-platform', name: 'New Platform' };
+  saveModulePlan(design, catalog, {
+    ...design.changes[0], targetId: fresh.id,
+  }, fresh, { x: 40, y: 60 });
+  assert.deepEqual(design.modules.map(module => module.id), [fresh.id]);
+  assert.equal(design.layout.positions[old.id], undefined);
+  assert.equal(design.changes[0].generatedTargetId, fresh.id);
+  assert.doesNotThrow(() => validateDesign(JSON.parse(JSON.stringify(design))));
+
+  const reused = newDesign(catalog);
+  reused.modules.push(old);
+  reused.changes.push({
+    id: 'change:combine', kind: 'combine-modules', refIds: [],
+    moduleIds: [checkout.id, storage.id], targetId: old.id, generatedTargetId: old.id,
+  }, {
+    id: 'change:public-contract', kind: 'add', refIds: [],
+    sourceId: old.id, targetId: storage.id, type: 'api',
+  });
+  saveModulePlan(reused, catalog, {
+    ...reused.changes[0], targetId: fresh.id,
+  }, fresh, { x: 40, y: 60 });
+  assert.ok(reused.modules.some(module => module.id === old.id),
+    'a former destination referenced by another change stays explicit');
+
+  const evidenced = newDesign(catalog);
+  evidenced.modules.push(old);
+  evidenced.changes.push({
+    id: 'change:combine', kind: 'combine-modules', refIds: [],
+    moduleIds: [checkout.id, storage.id], targetId: old.id, generatedTargetId: old.id,
+  });
+  evidenced.acceptanceChecks.push({
+    id: 'acceptance:old-platform', requirementId: old.id,
+    title: 'Old platform behavior', level: 'required',
+  });
+  saveModulePlan(evidenced, catalog, {
+    ...evidenced.changes[0], targetId: fresh.id,
+  }, fresh, { x: 40, y: 60 });
+  assert.ok(evidenced.modules.some(module => module.id === old.id),
+    'a generated destination with linked evidence is not silently deleted');
+
+  const legacy = newDesign(catalog);
+  legacy.modules.push(old);
+  legacy.changes.push({
+    id: 'change:legacy-combine', kind: 'combine-modules', refIds: [],
+    moduleIds: [checkout.id, storage.id], targetId: old.id,
+  });
+  saveModulePlan(legacy, catalog, {
+    ...legacy.changes[0], targetId: fresh.id,
+  }, fresh, { x: 40, y: 60 });
+  assert.ok(legacy.modules.some(module => module.id === old.id),
+    'an independently authored or legacy destination has no inferred ownership and stays');
+
+  const kept = newDesign(catalog);
+  kept.modules.push(old);
+  kept.changes.push({
+    id: 'change:generated-combine', kind: 'combine-modules', refIds: [],
+    moduleIds: [checkout.id, storage.id], targetId: old.id, generatedTargetId: old.id,
+  });
+  saveModulePlan(kept, catalog, {
+    ...kept.changes[0], targetId: fresh.id,
+  }, fresh, { x: 40, y: 60 }, { keepFormerTarget: true });
+  assert.ok(kept.modules.some(module => module.id === old.id),
+    'the explicit keep choice preserves a generated former destination');
+});
+
+test('new combinations reject overlapping parent and child boundaries before mutation', () => {
+  const app = { id: 'component:app', kind: 'component', name: 'Application',
+    path: 'src', fileIds: ['file:checkout'] };
+  const directory = { id: 'directory:checkout', kind: 'directory', name: 'Checkout directory',
+    path: 'src/checkout', fileIds: ['file:checkout'] };
+  const subject = { ...catalog, nodes: [...catalog.nodes, app, directory] };
+  const design = newDesign(subject);
+  const target = { id: 'proposed:combined', name: 'Combined' };
+  assert.throws(() => saveModulePlan(design, subject, {
+    id: 'change:overlap', kind: 'combine-modules', refIds: [],
+    moduleIds: [app.id, directory.id], targetId: target.id,
+  }, target, { x: 20, y: 20 }), /distinct peer modules/i);
+  assert.equal(design.modules.length, 0);
+  assert.equal(design.changes.length, 0);
+});
+
+test('an older overlapping combination keeps its cross-boundary dependencies visible', () => {
+  const app = { id: 'component:app', kind: 'component', name: 'Application',
+    path: 'src', fileIds: ['file:checkout'] };
+  const directory = { id: 'directory:checkout', kind: 'directory', name: 'Checkout directory',
+    path: 'src/checkout', fileIds: ['file:checkout'] };
+  const source = { id: 'file:checkout', kind: 'file', name: 'checkout.ts',
+    path: 'src/checkout/checkout.ts', fileId: 'file:checkout' };
+  const target = { id: 'file:external', kind: 'file', name: 'external.ts',
+    path: 'lib/external.ts', fileId: 'file:external' };
+  const ref = { id: 'edge:cross-boundary', sourceId: source.id, targetId: target.id,
+    type: 'runtime-import', kind: 'import' };
+  const subject = { ...catalog, nodes: [...catalog.nodes, app, directory, source, target], refs: [ref] };
+  const design = newDesign(subject);
+  const combined = { id: 'proposed:combined', name: 'Combined' };
+  design.modules.push(combined);
+  captureBaseline(design, subject, [app.id, directory.id]);
+  design.changes.push({
+    id: 'change:legacy-overlap', kind: 'combine-modules', refIds: [],
+    moduleIds: [app.id, directory.id], targetId: combined.id,
+  });
+  const projected = designProjection(design, subject, 'proposed');
+  const edge = projected.edges.find(item => item.refIds.includes(ref.id));
+  assert.ok(edge);
+  assert.equal(edge.sourceId, combined.id);
+  assert.equal(edge.targetId, target.id);
 });
 test('Design groups external entry points on the map and retains the exact import targets', () => {
   const root = { id: 'external:@scope/pkg', name: '@scope/pkg', kind: 'external' };

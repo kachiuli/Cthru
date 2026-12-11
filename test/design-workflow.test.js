@@ -9,6 +9,7 @@ import { runDesignCli } from '../src/design-cli.js';
 import { scanRepository } from '../src/analysis/scanner.js';
 import { buildDesignCatalog } from '../src/server/design-context.js';
 import { captureBaseline, newDesign } from '../src/design/document.js';
+import { verifyDesign } from '../src/design/verify.js';
 
 const run = promisify(execFile);
 const example = new URL('../examples/checkout/', import.meta.url);
@@ -101,6 +102,48 @@ test('a changed imported function cannot pass preservation by keeping the same l
   const changed = await runDesignCli(['verify', spec, '--repo', repo]);
   assert.equal(changed.results[0].status, 'requires-review');
   assert.match(changed.results[0].reason, /could not be identified reliably/i);
+});
+
+test('a shared import redirects one binding while its reordered receipt companion remains direct', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'cthru-shared-binding-flow-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = path.join(base, 'subject');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'shared-binding', type: 'module' }));
+  await writeFile(path.join(repo, 'storage.js'), [
+    'export const submitOrder = order => order;',
+    'export const readReceipt = id => id;',
+  ].join('\n'));
+  await writeFile(path.join(repo, 'checkout.js'), [
+    "import { submitOrder, readReceipt } from './storage.js';",
+    'export { submitOrder, readReceipt };',
+  ].join('\n'));
+  const before = await scanRepository(repo);
+  const catalog = await buildDesignCatalog({ repositoryId: 'repository:fixture', snapshot: before, rules: [] });
+  const imported = catalog.refs.filter(ref => !ref.aggregateOnly && ref.sourcePath === 'checkout.js');
+  const submit = imported.find(ref => ref.bindings[0].name === 'submitOrder');
+  const receipt = imported.find(ref => ref.bindings[0].name === 'readReceipt');
+  const design = newDesign(catalog, 'Route only submission');
+  design.modules.push({ id: 'proposed:order-service', name: 'Order Service', path: 'order-service.js' });
+  captureBaseline(design, catalog, [submit.id], { parallel: true });
+  assert.deepEqual(Object.keys(design.baseline.refs).sort(), [receipt.id, submit.id].sort(),
+    'parallel capture keeps the sibling binding without a duplicate statement aggregate');
+  design.changes.push(
+    { id: 'change:route-submit', kind: 'redirect', refIds: [submit.id], targetId: 'proposed:order-service' },
+    { id: 'change:keep-receipt', kind: 'preserve', refIds: [receipt.id] },
+  );
+  await writeFile(path.join(repo, 'checkout.js'), [
+    "import { readReceipt } from './storage.js';",
+    "import { submitOrder } from './order-service.js';",
+    'export { submitOrder, readReceipt };',
+  ].join('\n'));
+  await writeFile(path.join(repo, 'order-service.js'), "export { submitOrder } from './storage.js';\n");
+  const after = await scanRepository(repo);
+  const implemented = await buildDesignCatalog({ repositoryId: 'repository:fixture', snapshot: after, rules: [] });
+  design.bindings['proposed:order-service'] = implemented.nodes.find(node => node.path === 'order-service.js').id;
+  const report = verifyDesign(design, implemented);
+  assert.equal(report.results.find(item => item.id === 'change:route-submit').status, 'implemented');
+  assert.equal(report.results.find(item => item.id === 'change:keep-receipt').status, 'implemented');
 });
 
 test('a portable Checkout design finds a selective redirect, preserves receipts and detects its return', async t => {

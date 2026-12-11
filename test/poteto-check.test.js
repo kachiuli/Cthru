@@ -59,6 +59,7 @@ test('check separates accepted debt, newly introduced findings, unresolved evide
   assert.equal(advisory.confirmed.items[0].selectionKind, 'edge');
   assert.equal(advisory.rollout.stage, 'advisory');
   assert.equal(advisory.rollout.next, 'new');
+  assert.equal(advisory.rollout.promotionReady, false);
 
   const baseline = capturePotetoBaseline(base);
   const accepted = potetoCheck({ ...base, baseline, project: { projectId: 'demo', ci: 'new' } });
@@ -66,6 +67,13 @@ test('check separates accepted debt, newly introduced findings, unresolved evide
   assert.equal(accepted.introduced.total, 0);
   assert.equal(accepted.gateFailed, false);
   assert.equal(accepted.rollout.stage, 'new');
+  assert.equal(accepted.rollout.promotionReady, false);
+  assert.match(accepted.rollout.reasons.join(' '), /1 confirmed finding/);
+  assert.equal(potetoCheck({ ...base, baseline }, { failOn: 'all' }).gateFailed, true);
+  assert.equal(potetoCheck({ ...base, baseline }).rollout.promotionReady, true);
+  const noChecks = potetoCheck({ ...base, rules: [] });
+  assert.equal(noChecks.rollout.promotionReady, false);
+  assert.match(noChecks.rollout.reasons.join(' '), /deterministic rule/);
 
   const another = { ...violation, id: 'edge:other-target', sourceId: 'file:other', line: 2 };
   const changed = potetoCheck({ ...base, snapshot: subject([violation, another]), baseline, project: { projectId: 'demo', ci: 'new' } });

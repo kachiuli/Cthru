@@ -35,6 +35,42 @@ export function dependencyBindingLabel(binding) {
   return name;
 }
 
+/** A portable identity for one imported or exported member. The identity keeps
+ * the source name separate from its local alias so a design can select one
+ * member from a shared import statement without depending on source order.
+ * @param {string | Binding} binding */
+export function dependencyBindingIdentity(binding) {
+  if (typeof binding === 'string') return `name:${binding}`;
+  return JSON.stringify({
+    imported: binding?.imported ?? binding?.name ?? binding?.exported ?? '',
+    local: binding?.local ?? binding?.name ?? binding?.exported ?? '',
+    exported: binding?.exported ?? '',
+    typeOnly: Boolean(binding?.typeOnly),
+  });
+}
+
+/** Return the scanner statement behind an individually selectable binding.
+ * @param {string | DependencyReference} reference */
+export function dependencySourceReferenceId(reference) {
+  return String(typeof reference === 'string' ? reference : reference?.id ?? '').split(':binding:', 1)[0];
+}
+
+/** Split one source statement into individually selectable design references.
+ * The scanner keeps the statement as one structural fact. Design documents use
+ * these derived IDs to preserve a deliberate choice of one imported member.
+ * @template {DependencyReference & {id?: string}} T
+ * @param {T} reference
+ * @returns {T[]} */
+export function splitDependencyReferenceBindings(reference) {
+  const bindings = reference?.bindings ?? [];
+  if (!reference?.id || bindings.length <= 1) return [reference];
+  return bindings.map(binding => ({
+    ...reference,
+    id: `${reference.id}:binding:${encodeURIComponent(dependencyBindingIdentity(binding))}`,
+    bindings: [binding],
+  }));
+}
+
 /** @param {DependencyReference} reference */
 export function dependencyTypeLabel(reference = {}) {
   const type = reference.type;
@@ -126,10 +162,13 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
   if (count === 1) return operations[0] ?? dependencyTypeLabel(references[0] ?? fallback);
   if (importRecords.length === count && count) {
     const members = [...new Set(importRecords.flatMap(dependencyBindingNames))];
+    const statements = new Set(importRecords.map((reference, index) =>
+      dependencySourceReferenceId(reference) || `reference:${index}`));
     const suffix = members.length === 0 ? ''
       : members.length <= 2 && members.join(', ').length <= 25 ? ` · ${members.join(', ')}`
         : ` · ${members.length} members`;
-    return `${count} imports${suffix}`;
+    const statementCount = statements.size || count;
+    return `${statementCount} import${statementCount === 1 ? '' : 's'}${suffix}`;
   }
   if (operations.length === 2 && operations.join(', ').length <= 30) return `${count} relationships · ${operations.join(', ')}`;
   const kinds = [...new Set(references.map(dependencyTypeLabel))];

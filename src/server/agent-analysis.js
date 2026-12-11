@@ -458,7 +458,8 @@ function relationshipSemanticFingerprint(record) {
 }
 
 function ruleFingerprint(entry) {
-  return hash([entry.rule, entry.evaluation.included, entry.evaluation.excluded]);
+  return hash([entry.rule, entry.evaluation.included, entry.evaluation.excluded,
+    ...(entry.authorityReview?.length ? [entry.authorityReview] : [])]);
 }
 
 function normalizeAssessment(value, index, snapshot, rules) {

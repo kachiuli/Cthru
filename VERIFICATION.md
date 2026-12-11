@@ -1,5 +1,21 @@
 # Cthru verification
 
+## Selective Checkout dependencies and failed acceptance checks
+
+Tested local changes based on `31c387b314ea69b89cd120f8ed90a3b72a29c847` with Node 24.18.1 on Windows. The Checkout browser walkthrough uses a disposable copy of the example and a separate analysis workspace.
+
+| Step | Observed result |
+|---|---|
+| Import order submission and receipt retrieval in one declaration | Chrome offered two independently selectable bindings. The draft redirected only `submitOrder`. |
+| Reorder the imported names, restart, and reopen | The saved order reference still selected order submission. **Keep selected direct** saved a separate requirement for `readReceipt`. Save As kept the earlier draft available. |
+| Implement the service and run `node check.mjs` | Checkout imported order submission from Order Service and receipt retrieval directly from Storage. The browser and CLI verified the design with the recorded passing receipt case. An unrelated rule edit preserved the assessment. |
+| Reintroduce direct order submission | The receipt test still passed. The architectural result detected drift and generated a follow-up for the order route. |
+| Restore the desired routes and break the stored receipt result | The receipt assertion on line 6 of `check.mjs` failed. The browser displayed **Conflicting**. Its follow-up named `case:receipt-retrieval`, gave the recorded command, and identified the direct receipt dependency to preserve. |
+
+`npm test` passed 428 tests with one Windows symlink-permission skip. The production build and `npm run typecheck` passed. Both real Chrome walkthroughs passed (`node scripts/check-design-browser.mjs` and `node scripts/check-map-history-browser.mjs`). An additional Chrome check exercised a two-operation investigation, archive and restore, and independent paging through 32 investigations. The tests also cover legacy design reconciliation, module membership drift, shared-import selection, stale investigation evidence, workspace rule authority passages and the candidate Poteto gate.
+
+A separate read-only scan of the clean Shello checkout at `bf1f67d462702e6178d5928a4e19798ceb494672` used scanner v15 with scope `**` and a 96 MiB budget. It inventoried 4,157 files, parsed 2,292 (61,783,338 bytes), and classified 1,865 as unsupported. Zero files were excluded, partially parsed or skipped. The scan resolved 13,046 internal references and reported 26 unresolved internal references (including two workspace targets), 550 unresolved configuration-context references, 84 computed references, 18 uncertain runtime loads and 3,941 external references. The cold parse-cache scan took 31.2 seconds. Building the design catalog took 0.4 seconds. Selecting 100 internal statements returned 341 statement and binding records and 163 nodes in 38 ms on this machine. The checkout was clean afterward. Shello application behavior was outside this check.
+
 ## Change review and planning module boundaries
 
 Tested the working changes on Windows with Node 24.18.1, starting at `a0fd6efd3a5f81c634d008ef57a53774a01c9fe3`. The Checkout walkthrough used independent disposable checkouts, an external analysis workspace and the existing coding-agent CLI.

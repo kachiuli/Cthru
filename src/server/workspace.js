@@ -15,7 +15,7 @@ import { parseRule, evaluateRule, analyzeRuleRelationships, validateRuleSelector
 import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
-import { loadPotetoProject, readProjectProfile } from './poteto-project.js';
+import { loadPotetoProject, readProjectProfile, workspaceAuthorityReview } from './poteto-project.js';
 import { readPotetoBaseline, safeGit } from './poteto-check.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { updateReviewMemory } from './review-memory.js';
@@ -97,7 +97,9 @@ function interpretationFingerprint(snapshot, rules, selection, result) {
       (result.ruleIds ?? result.metadata?.ruleIds ?? []).includes(item.rule.id) ||
       item.evaluation.included.some((id) => ids.has(id))
   );
-  return digest([selection, documents, edges, relevant.map((item) => [item.rule, item.stale])]);
+  return digest([selection, documents, edges, relevant.map((item) => [
+    item.rule, item.stale, ...(item.authorityReview?.length ? [item.authorityReview] : []),
+  ])]);
 }
 
 function materializeRules(entries, snapshot) {
@@ -111,9 +113,10 @@ function materializeRules(entries, snapshot) {
   });
 }
 
-export async function readWorkspaceRules(dir, snapshot, previous = []) {
+export async function readWorkspaceRules(dir, snapshot, previous = [], profile = null) {
   const entries = [];
   const errors = [];
+  const authorityTexts = new Map();
   for (const name of (await readdir(dir)).filter((name) => /\.ya?ml$/i.test(name)).sort()) {
     let diskRaw;
     try {
@@ -122,6 +125,8 @@ export async function readWorkspaceRules(dir, snapshot, previous = []) {
         throw new Error('Rule must be a local YAML file under 64 KiB.');
       const raw = await readFile(filename, 'utf8');
       diskRaw = raw;
+      const rule = parseRule(raw);
+      const authorityReview = await workspaceAuthorityReview(snapshot.root, rule, profile, authorityTexts);
       const reusable = previous.find(
         (item) =>
           item.name === name &&
@@ -133,10 +138,9 @@ export async function readWorkspaceRules(dir, snapshot, previous = []) {
         if (entries.some((item) => item.rule.id === reusable.rule.id)) {
           throw new Error('Duplicate rule ID ' + reusable.rule.id);
         }
-        entries.push({ ...reusable, diskRaw, source: 'workspace', readOnly: false, filename });
+        entries.push({ ...reusable, authorityReview, diskRaw, source: 'workspace', readOnly: false, filename });
         continue;
       }
-      const rule = parseRule(raw);
       validateRuleSelectors(snapshot, rule);
       if (entries.some((item) => item.rule.id === rule.id)) throw new Error('Duplicate rule ID ' + rule.id);
       entries.push({
@@ -144,6 +148,7 @@ export async function readWorkspaceRules(dir, snapshot, previous = []) {
         raw,
         diskRaw,
         rule,
+        authorityReview,
         stale: false,
         source: 'workspace',
         readOnly: false,
@@ -230,15 +235,14 @@ export function createWorkspace(
   }
 
   async function readActiveRules(root, workspaceFolder, snapshot, previousRules = [], previousProject = null) {
-    const workspaceResult = await readWorkspaceRules(
-      path.join(workspaceFolder, 'rules'),
-      snapshot,
-      previousRules.filter((entry) => entry.source !== 'project')
-    );
     const project = await loadPotetoProject(root, snapshot, {
       profile: previousProject?.profile ?? null,
       rules: previousRules.filter((entry) => entry.source === 'project'),
     });
+    const workspaceResult = await readWorkspaceRules(
+      path.join(workspaceFolder, 'rules'), snapshot,
+      previousRules.filter((entry) => entry.source !== 'project'), project.profile
+    );
     const authoritativeIds = new Set(project.rules.map((entry) => entry.rule.id));
     const authoritativeNames = new Set(project.rules.map((entry) => entry.name));
     const duplicates = workspaceResult.rules.filter((entry) => {
@@ -405,7 +409,8 @@ export function createWorkspace(
       current.rules,
       current.potetoProject
     );
-    const definitions = entries => entries.map(({ name, raw, diskRaw, stale, source }) => [name, raw, diskRaw, stale, source]);
+    const definitions = entries => entries.map(({ name, raw, diskRaw, stale, source, authorityReview }) =>
+      [name, raw, diskRaw, stale, source, authorityReview ?? []]);
     const projectDefinitions = entries => definitions(entries.filter((entry) => entry.source === 'project'));
     if (
       digest(projectDefinitions(rules)) !== digest(projectDefinitions(current.rules)) ||
@@ -484,7 +489,7 @@ export function createWorkspace(
 
   function ruleStateIdentity(rules, ruleErrors) {
     return digest({
-      rules: rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.source]),
+      rules: rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.source, entry.authorityReview ?? []]),
       errors: ruleErrors ?? [],
     });
   }
@@ -549,6 +554,7 @@ export function createWorkspace(
           raw,
           diskRaw: raw,
           rule,
+          authorityReview: await workspaceAuthorityReview(current.snapshot.root, rule, current.potetoProject?.profile),
           stale: false,
           source: 'workspace',
           readOnly: false,

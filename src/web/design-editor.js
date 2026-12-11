@@ -180,6 +180,7 @@ export function designReferenceInspector(item, catalog, design) {
     (item.changes ?? []).map(change => designContractDetails(change, catalog)).join('') + observedContext +
     '<div class="design-actions">' + (refs.length
       ? '<button type="button" class="button" data-design-action="redirect">Redirect selected</button>' +
+        '<button type="button" class="button" data-design-action="preserve-references">Keep selected direct</button>' +
         '<button type="button" class="button danger" data-design-action="remove-references">Remove selected</button>'
       : '') + (item.changes ?? []).map(change => '<button type="button" class="subtle-button" data-design-revert="' +
         esc(change.id) + '">Revert ' + esc(words(change.kind)) + '</button>').join('') +
@@ -758,7 +759,7 @@ export async function mountDesignEditor(host, options) {
       return '[data-design-select-change="' + CSS.escape(initial.id) + '"]';
     const actionName = ({
       module: 'add-module', dependency: 'add-dependency', redirect: 'redirect',
-      remove: 'remove-references', responsibility: 'change-responsibility',
+      remove: 'remove-references', preserve: 'preserve-references', responsibility: 'change-responsibility',
     })[kind];
     return actionName ? '[data-design-action="' + actionName + '"]' : '';
   }
@@ -818,7 +819,7 @@ export async function mountDesignEditor(host, options) {
       '<button type="button" class="subtle-button" data-endpoint-page="previous" hidden>Previous</button>' +
       '<button type="button" class="subtle-button" data-endpoint-page="next">Browse all endpoints</button></div>';
     const referenceChoices = (initial.refIds ?? []).length
-      ? '<fieldset class="design-reference-list"><legend>Underlying references to change</legend>' +
+      ? '<fieldset class="design-reference-list"><legend>Selected underlying references</legend>' +
         initial.refIds.map(id => {
           const ref = originalRef(catalog, session.doc, id);
           return '<label><input type="checkbox" name="refId" value="' + esc(id) + '" checked><span><strong>' +
@@ -842,12 +843,18 @@ export async function mountDesignEditor(host, options) {
         '<label>Responsibility<textarea name="responsibility" rows="3"></textarea></label>' +
         '<label>Notes<textarea name="notes" rows="2"></textarea></label>';
     } else if (kind === 'responsibility' || kind === 'edit-responsibility') {
+      const proposed = session.doc.modules.map(node => ({ ...node, kind: 'proposed-module' }));
+      const eligibleKinds = new Set(['repository','package','component','directory','group','file','symbol','proposed-module']);
+      const owners = [...new Map([...proposed, ...model().nodes, ...catalog.nodes]
+        .filter(node => eligibleKinds.has(node.kind)).map(node => [node.id, node])).values()];
       content = (kind === 'edit-responsibility' ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') +
-        '<input type="hidden" name="sourceId" value="' + esc(initial.sourceId) +
-        '"><label>Responsibility<textarea name="description" rows="4" required>' + esc(initial.description ?? '') + '</textarea></label>';
-    } else if (kind === 'remove' || kind === 'edit-remove') {
-      content = (kind === 'edit-remove' ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') + referenceChoices +
-        '<p class="design-help">Remove ' + (initial.refIds?.length ?? 0) + ' selected underlying reference' +
+        '<label>Responsible module<select name="sourceId">' +
+        designEndpointOptions(owners, initial.sourceId ?? initial.nodeId ?? '') +
+        '</select></label><label>Responsibility<textarea name="description" rows="4" required>' +
+        esc(initial.description ?? '') + '</textarea></label>';
+    } else if (['remove', 'edit-remove', 'preserve', 'edit-preserve'].includes(kind)) {
+      content = (kind.startsWith('edit-') ? '<input type="hidden" name="id" value="' + esc(initial.id) + '">' : '') + referenceChoices +
+        '<p class="design-help">' + (kind.endsWith('preserve') ? 'Keep the direct route for ' : 'Remove ') + (initial.refIds?.length ?? 0) + ' selected underlying reference' +
         (initial.refIds?.length === 1 ? '' : 's') + '.</p>' +
         '<label>Reason<textarea name="description" rows="3">' + esc(initial.description ?? '') + '</textarea></label>' +
         '<label>Constraints<textarea name="constraints" rows="2">' + esc(initial.constraints ?? '') + '</textarea></label>' +
@@ -874,6 +881,7 @@ export async function mountDesignEditor(host, options) {
     const moduleTitles = {'retire-module':'Plan module removal','discard-module':'Delete draft module','combine-modules':'Combine modules'};
     const title = moduleTitles[kind] || (kind === 'module' ? 'Proposed module' : kind === 'redirect' ? 'Redirect references' :
       kind === 'remove' || kind === 'edit-remove' ? 'Remove selected references' :
+      kind === 'preserve' || kind === 'edit-preserve' ? 'Keep selected dependencies direct' :
       kind === 'responsibility' || kind === 'edit-responsibility' ? 'Change responsibility' :
       kind === 'edit-change' ? 'Edit architectural change' : 'Proposed dependency');
     const titleId = uid('design-dialog-title');
@@ -881,7 +889,7 @@ export async function mountDesignEditor(host, options) {
       '<form class="design-popover" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" data-design-form="' +
       (kind === 'module' ? 'new-module' : kind) + '"><h3 id="' + esc(titleId) + '">' + esc(title) + '</h3>' +
       '<p class="design-help">Choose Add or Update to include these fields in the design. Cancel leaves the saved design unchanged.</p>' +
-      content + '<div><button class="button primary">' + (moduleAction ? moduleTitles[kind] : kind === 'edit-change' || kind === 'edit-remove' || kind === 'edit-responsibility' ? 'Update change' :
+      content + '<div><button class="button primary">' + (moduleAction ? moduleTitles[kind] : kind.startsWith('edit-') ? 'Update change' :
         kind === 'redirect' ? 'Redirect' : kind === 'remove' ? 'Remove references' : 'Add change') +
       '</button><button type="button" class="button" data-design-action="cancel-form">Cancel</button></div></form>');
     const dialog = host.querySelector('.design-popover');
@@ -1075,6 +1083,7 @@ export async function mountDesignEditor(host, options) {
     else if (name === 'redirect') {
       const item = model().edges.find(edge => edge.id === selectedEdgeId);
       const selectedRefIds = checkedRefs();
+      if (!selectedRefIds.length) return options.onNotice?.('Select at least one reference to redirect.');
       const refs = selectedRefIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
       const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
       showForm('redirect', {
@@ -1082,6 +1091,9 @@ export async function mountDesignEditor(host, options) {
         refIds: selectedRefIds,
         operation: operations.length === 1 ? operations[0] : '',
       });
+    } else if (name === 'preserve-references') {
+      const refIds = checkedRefs();
+      if (refIds.length) showForm('preserve', {refIds});
     } else if (name === 'remove-references') {
       const item = model().edges.find(edge => edge.id === selectedEdgeId);
       const refIds = checkedRefs();
@@ -1257,7 +1269,7 @@ export async function mountDesignEditor(host, options) {
       selectedNodeId = selectedEdgeId ? '' : change?.nodeId ?? change?.sourceId ?? change?.targetId ?? '';
       render();
       if (isModuleChange(change)) showForm(change.kind,change);
-      else if (change?.kind === 'remove') showForm('edit-remove', change);
+      else if (change?.kind === 'remove' || change?.kind === 'preserve') showForm('edit-' + change.kind, change);
       else if (change?.kind === 'responsibility') showForm('edit-responsibility', change);
       else if (change) showForm('edit-change', change);
       return;
@@ -1331,6 +1343,8 @@ export async function mountDesignEditor(host, options) {
     try {
       const kind = form.dataset.designForm;
       const formRefIds = () => [...form.querySelectorAll('[name="refId"]:checked')].map(input => input.value);
+      if (form.querySelector('[name="refId"]') && !formRefIds().length)
+        throw new Error('Select at least one reference.');
       if (kind === 'governance') {
       mutate(design => applyDesignGovernance(design, form, catalog));
     } else if (kind === 'intent') {
@@ -1383,7 +1397,8 @@ export async function mountDesignEditor(host, options) {
         }
       } else change.nodeId = value(form,'nodeId');
       const position = created ? nextDesignPosition(model().nodes,session.doc.layout.positions) : undefined;
-      mutate(design=>saveModulePlan(design,catalog,change,created,position));
+      const keepFormerTarget = Boolean(form.elements.namedItem('keepFormerTarget')?.checked);
+      mutate(design=>saveModulePlan(design,catalog,change,created,position,{keepFormerTarget}));
       selectedNodeId = change.targetId || '';
       mode = 'proposed';
       render();
@@ -1421,12 +1436,15 @@ export async function mountDesignEditor(host, options) {
       mutate(design => {
         const change = design.changes.find(item => item.id === value(form, 'id'));
         if (!change) throw new Error('This architectural change no longer exists.');
+        change.sourceId = value(form, 'sourceId') || null;
+        delete change.nodeId;
         change.description = value(form, 'description');
+        if (change.sourceId) captureBaseline(design, catalog, [change.sourceId]);
       });
     } else if (kind === 'responsibility') {
       addChange({ kind, sourceId: value(form, 'sourceId'), refIds: [], description: value(form, 'description') });
       form.remove();
-    } else if (kind === 'edit-remove') {
+    } else if (kind === 'edit-remove' || kind === 'edit-preserve') {
       mutate(design => {
         const change = design.changes.find(item => item.id === value(form, 'id'));
         if (!change) throw new Error('This architectural change no longer exists.');
@@ -1436,10 +1454,10 @@ export async function mountDesignEditor(host, options) {
         change.preserve = value(form, 'preserve');
         captureBaseline(design, catalog, change.refIds);
       });
-    } else if (kind === 'remove') {
+    } else if (kind === 'remove' || kind === 'preserve') {
       const refIds = formRefIds();
       addChange({
-        kind: 'remove', refIds,
+        kind, refIds,
         description: value(form, 'description'),
         constraints: value(form, 'constraints'),
         preserve: value(form, 'preserve'),
@@ -1482,7 +1500,7 @@ export async function mountDesignEditor(host, options) {
         errors: value(form, 'errors'),
         constraints: value(form, 'constraints'),
         preserve: value(form, 'preserve'),
-        refIds: kind === 'redirect' ? (formRefIds().length ? formRefIds() : checkedRefs()) : [],
+        refIds: kind === 'redirect' ? formRefIds() : [],
       };
       if (kind !== 'redirect' || source !== '__keep__') change.sourceId = source || null;
       if (kind !== 'redirect' || target !== '__keep__') change.targetId = target || null;
@@ -1629,10 +1647,12 @@ export async function mountDesignEditor(host, options) {
     const endpoint = event.target.closest('[data-design-endpoint]');
     const port = event.target.closest('[data-design-port]');
     if (endpoint) {
+      const refIds = checkedRefs();
+      if (!refIds.length) return options.onNotice?.('Select at least one reference to redirect.');
       connector = {
         kind: 'redirect', end: endpoint.dataset.designEndpoint,
         item: model().edges.find(edge => edge.id === endpoint.dataset.edgeId),
-        refIds: checkedRefs(),
+        refIds,
       };
       return;
     }

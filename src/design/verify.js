@@ -1,6 +1,6 @@
 import { designReadinessIssues, reconcileDesign } from './document.js';
 import { referenceIdentityLabel, referenceIdentityStatus } from './reference-identity.js';
-import { dependencyBindingNames } from '../dependency-description.js';
+import { dependencyBindingNames, dependencySourceReferenceId } from '../dependency-description.js';
 import { ruleScopeForPath } from '../server/rules.js';
 
 const IMPLEMENTED = 'implemented';
@@ -71,7 +71,8 @@ function referenceMatches(reference, refs, endpoints = null, reconciliation = nu
   }
   const sameId = refs.get(reference?.id);
   if (sameId && referenceEquivalent(reference, sameId, endpoints)) return [sameId];
-  return [...refs.values()].filter(candidate => referenceEquivalent(reference, candidate, endpoints));
+  return [...refs.values()].filter(candidate => !candidate.aggregateOnly &&
+    referenceEquivalent(reference, candidate, endpoints));
 }
 
 const usableReference = reference => !reference?.stale && reference?.basis !== 'unresolved';
@@ -178,7 +179,8 @@ function governanceAssessment(design, catalog, nodes, reconciliation, results) {
         });
         if (applicable) {
           const currentId = reconciliation.refs?.[change.reviewedRefId]?.id;
-          const affected = findings.filter(finding => finding.edgeId === currentId);
+          const affected = findings.filter(finding =>
+            finding.edgeId === dependencySourceReferenceId(currentId));
           assessments.push({
             ruleId: rule.id,
             changeId: change.id, refId: change.reviewedRefId,
@@ -203,7 +205,8 @@ function governanceAssessment(design, catalog, nodes, reconciliation, results) {
             rulePathStatus(snapshot, targetRule, endpointPaths(oldTarget.node, nodes)) === 'applies') {
           const verification = resultById.get(change.id);
           const detail = verification?.details?.find(item => item.refId === original.id);
-          const confirmed = findings.some(finding => detail?.originalIds?.includes(finding.edgeId));
+          const confirmed = findings.some(finding => detail?.originalIds?.some(id =>
+            dependencySourceReferenceId(id) === finding.edgeId));
           assessments.push({
             ruleId: rule.id, changeId: change.id, refId: original.id, phase: 'removed-route',
             status: !ruleEvidenceCurrent || importCertainty === 'uncertain'
@@ -237,7 +240,8 @@ function governanceAssessment(design, catalog, nodes, reconciliation, results) {
         const evidenceIds = result?.evidence?.referenceIds ??
           result?.details?.find(detail => detail.refId === change.reviewedRefId)?.expectedIds ?? [];
         if (!ruleEvidenceCurrent || importCertainty === 'uncertain') status = REVIEW;
-        else status = findings.some(finding => evidenceIds.includes(finding.edgeId))
+        else status = findings.some(finding => evidenceIds.some(id =>
+          dependencySourceReferenceId(id) === finding.edgeId))
             ? 'current-violation'
             : 'potential-violation';
       }

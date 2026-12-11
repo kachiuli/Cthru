@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { verificationRecordValidity } from '../verification-record.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { portableDependencyBindings } from '../design/document.js';
-import { packageSpecifier } from '../dependency-description.js';
+import { dependencySourceReferenceId, packageSpecifier, splitDependencyReferenceBindings } from '../dependency-description.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { safeGit } from './poteto-check.js';
 
@@ -226,20 +226,26 @@ function referencePaths(reference, nodesById) {
 
 function catalogReferences(snapshot, analysis, nodes) {
   const nodesById = new Map(nodes.map(node => [node.id, node]));
-  const extracted = (snapshot.edges ?? []).map(edge => ({
-    id: edge.id,
-    sourceId: edge.sourceId,
-    targetId: edge.targetId ?? (edge.resolution === 'external' && edge.specifier ? 'external:' + edge.specifier : null),
-    type: dependencyType(edge),
-    kind: edge.kind,
-    specifier: edge.specifier,
-    line: edge.line,
-    bindings: portableDependencyBindings(edge.bindings ?? []),
-    basis: 'extracted',
-    resolution: edge.resolution,
-    moduleLoad: edge.moduleLoad,
-    ...referencePaths(edge, nodesById),
-  }));
+  const extracted = (snapshot.edges ?? []).flatMap(edge => {
+    const reference = {
+      id: edge.id,
+      sourceId: edge.sourceId,
+      targetId: edge.targetId ?? (edge.resolution === 'external' && edge.specifier ? 'external:' + edge.specifier : null),
+      type: dependencyType(edge),
+      kind: edge.kind,
+      specifier: edge.specifier,
+      line: edge.line,
+      bindings: portableDependencyBindings(edge.bindings ?? []),
+      basis: 'extracted',
+      resolution: edge.resolution,
+      moduleLoad: edge.moduleLoad,
+      ...referencePaths(edge, nodesById),
+    };
+    const members = splitDependencyReferenceBindings(reference);
+    // Retain the old statement-level identity for designs saved before member
+    // selection existed. It is never rendered as an additional dependency.
+    return members.length > 1 ? [{ ...reference, aggregateOnly: true }, ...members] : members;
+  });
   const interpreted = (analysis.relationships ?? []).map(relationship => ({
     id: relationship.id,
     sourceId: relationship.sourceId,
@@ -277,7 +283,7 @@ function catalogRules(entries) {
     const findings = (evaluation.findings ?? []).slice(0, 500).map(compactFinding);
     return {
       id: rule.id,
-      fingerprint: hash(rule),
+      fingerprint: entry.authorityReview?.length ? hash([rule, entry.authorityReview]) : hash(rule),
       title: rule.title,
       requirement: rule.requirement,
       categories: rule.categories,
@@ -377,7 +383,8 @@ export function sliceDesignCatalog(catalog, scope) {
   const requestedNodes = new Set(scope.nodeIds ?? []);
   const requestedRefs = new Set(scope.refIds ?? []);
   const requestedFiles = new Set(scope.fileIds ?? []);
-  const refs = (catalog.refs ?? []).filter(ref => requestedRefs.has(ref.id));
+  const refs = (catalog.refs ?? []).filter(ref =>
+    requestedRefs.has(ref.id) || requestedRefs.has(dependencySourceReferenceId(ref)));
   for (const ref of refs) {
     requestedNodes.add(ref.sourceId);
     if (ref.targetId) requestedNodes.add(ref.targetId);
@@ -395,6 +402,9 @@ export function sliceDesignCatalog(catalog, scope) {
     nodes,
     refs,
     partial: true,
-    totals: { nodes: catalog.nodes?.length ?? 0, refs: catalog.refs?.length ?? 0 },
+    totals: {
+      nodes: catalog.nodes?.length ?? 0,
+      refs: (catalog.refs ?? []).filter(ref => !ref.aggregateOnly).length,
+    },
   };
 }

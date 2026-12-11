@@ -321,13 +321,28 @@ function reviewRuleAuthority(rule, profile, texts) {
   return (rule.authority ?? []).map(citation => {
     const declared = profile.authority.includes(citation.path);
     const text = texts.get(citation.path);
-    const currentFingerprint = text
+    const currentFingerprint = typeof text === 'string'
       ? authorityPassageFingerprint(text, citation.startLine, citation.endLine)
       : null;
     const status = !declared ? 'undeclared' : !currentFingerprint ? 'missing' :
       currentFingerprint === citation.fingerprint ? 'current' : 'changed';
     return { ...citation, currentFingerprint, status };
   });
+}
+
+// Use the same declared documents and passage statuses for local and project rules.
+export async function workspaceAuthorityReview(root, rule, profile, texts = new Map()) {
+  const declared = profile ?? { authority: [] };
+  for (const citation of rule.authority ?? []) {
+    if (texts.has(citation.path) || !declared.authority.includes(citation.path)) continue;
+    const filename = path.join(root, ...citation.path.split('/'));
+    try {
+      texts.set(citation.path, await readAuthorityFile(root, filename, citation.path));
+    } catch {
+      texts.set(citation.path, null);
+    }
+  }
+  return reviewRuleAuthority(rule, declared, texts);
 }
 
 function sameAuthorityReview(left = [], right = []) {

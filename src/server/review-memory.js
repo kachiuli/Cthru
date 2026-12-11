@@ -3,12 +3,14 @@ import {
   dependencyBindingLabel,
   dependencyBindingNames,
   dependencyTypeLabel,
+  packageSpecifier,
 } from '../dependency-description.js';
 import { communicationTypes } from '../contract.js';
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
-import { createFilesForNode } from '../selection.js';
+import { createFilesForNode, recordRelevantToSelection, selectionFiles } from '../selection.js';
 import { governanceRuleFingerprint } from './rule-fingerprint.js';
+import { indexReferenceIdentities } from '../design/reference-identity.js';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const invalid = (message) => {
@@ -52,6 +54,87 @@ function edgeRow(edge) {
     resolution: edge.resolution,
     line: edge.line,
     bindingsKey: JSON.stringify([edge.kind, edge.typeOnly, edge.moduleLoad, names]),
+  };
+}
+
+function reviewReference(record) {
+  if (!record?.id || (!record.sourceId && !record.from)) return null;
+  return {
+    id: record.id,
+    sourceId: record.sourceId ?? 'file:' + encodeURIComponent(record.from),
+    targetId: record.targetId ??
+      (record.resolution === 'internal' && record.to ? 'file:' + encodeURIComponent(record.to) : null),
+    type: record.type ?? (record.typeOnly ? 'type-import' : 'runtime-import'),
+    kind: record.kind,
+    operation: record.operation,
+    specifier: record.specifier ?? record.via,
+    bindings: record.bindings ?? record.names,
+    basis: record.basis,
+    description: record.description,
+    inputs: record.inputs,
+    outputs: record.outputs,
+    effects: record.effects,
+    errors: record.errors,
+    evidence: record.evidence,
+  };
+}
+
+const identityCache = new WeakMap();
+function currentReferences(state) {
+  const relationships = state.agentAnalysis.relationships;
+  const cached = identityCache.get(state.snapshot);
+  if (cached && cached.relationships === relationships) return cached.index;
+  const records = [...state.snapshot.edges, ...relationships]
+    .map(reviewReference)
+    .filter(Boolean);
+  const index = indexReferenceIdentities(records);
+  identityCache.set(state.snapshot, {relationships, index});
+  return index;
+}
+
+function selectionExists(state, id) {
+  if (id === 'repository') return true;
+  if (id?.startsWith('external:')) {
+    const name = id.slice('external:'.length);
+    return state.snapshot.edges.some((edge) => edge.resolution === 'external' &&
+      [edge.specifier, packageSpecifier(edge.specifier)].includes(name));
+  }
+  try {
+    resolveAgentSelection(state.snapshot, state.agentAnalysis, { kind: 'auto', id });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function reconcileSelection(state, request, available = currentReferences(state)) {
+  if (!request.selectionRefs?.length) {
+    const missing = !selectionExists(state, request.selectionId);
+    const legacyDependency = request.snapshotRevision !== state.snapshot.revision &&
+      (request.selectionId?.startsWith('edge:') || request.selectionId?.startsWith('connection:') ||
+        request.memberIds?.length);
+    return {
+      ...request,
+      memberIds: request.memberIds ?? [],
+      selectionStatus: missing || legacyDependency ? 'needs review' : 'current',
+    };
+  }
+  const claimed = new Set(), memberIds = [];
+  let uncertain = false;
+  for (const saved of request.selectionRefs) {
+    const match = available.resolve(saved, claimed);
+    if (!match) {
+      uncertain = true;
+      continue;
+    }
+    claimed.add(match.id);
+    memberIds.push(match.id);
+  }
+  return {
+    ...request,
+    memberIds,
+    selectionId: memberIds.length === 1 ? memberIds[0] : request.selectionId,
+    selectionStatus: uncertain ? 'needs review' : 'current',
   };
 }
 
@@ -101,19 +184,32 @@ export function compareReviews(base, current) {
   const fileId = (path) => 'file:' + encodeURIComponent(path);
   const currentFiles = new Map(current.files.map((f) => [f.path, f]));
   const oldFiles = new Map(base.files.map((f) => [f.path, f]));
-  const limited = current.coverage.inventoryTruncated || Boolean(current.coverage.skippedByError);
+  const limited = current.coverage.inventoryTruncated || Boolean(current.coverage.skippedByError) ||
+    Boolean(current.coverage.skippedByLimit) || Boolean(current.coverage.partialParsedFiles);
+  const baseLimited = base.coverage.inventoryTruncated || Boolean(base.coverage.skippedByError) ||
+    Boolean(base.coverage.skippedByLimit) || Boolean(base.coverage.partialParsedFiles);
+  const settingsChanged = JSON.stringify(base.settings) !== JSON.stringify(current.settings);
   for (const path of new Set([...oldFiles.keys(), ...currentFiles.keys()])) {
     const before = oldFiles.get(path),
       after = currentFiles.get(path);
     if (!after || !before || before.hash !== after.hash || before.status !== after.status) {
-      const status = !before ? 'added' : !after ? (limited ? 'unknown' : 'removed') : 'changed';
+      const coverageTransition = before && after && before.status !== after.status &&
+        (before.status !== 'parsed' || after.status !== 'parsed');
+      let status = 'changed';
+      if (!before) status = settingsChanged || baseLimited ? 'unknown' : 'added';
+      else if (!after) status = limited || settingsChanged ? 'unknown' : 'removed';
+      else if (coverageTransition) status = 'unknown';
       add(
         'file',
         status,
         path,
-        before && after && before.status !== after.status
-          ? before.status + ' → ' + after.status
-          : 'File ' + status,
+        coverageTransition
+          ? before.status + ' → ' + after.status + '; coverage changed, so no source edit is established.'
+          : before && after && before.status !== after.status
+            ? before.status + ' → ' + after.status
+            : settingsChanged && status === 'unknown'
+              ? 'Coverage changed; the source change is not established.'
+              : 'File ' + status,
         [fileId(path)],
         after?.id
       );
@@ -184,7 +280,10 @@ export function compareReviews(base, current) {
           null
         );
       }
-      for (const edge of added) change('added', null, edge);
+      for (const edge of added) {
+        const sourceCoveredBefore = oldFiles.get(edge.from)?.status === 'parsed';
+        change((settingsChanged || baseLimited) && !sourceCoveredBefore ? 'unknown' : 'added', null, edge);
+      }
     }
   }
   const oldRules = new Map(base.rules.map((r) => [r.id, r]));
@@ -202,7 +301,8 @@ export function compareReviews(base, current) {
       if (old.has(file) !== next.has(file))
         add(
           'applicability',
-          b?.stale || limited ? 'unknown' : next.has(file) ? 'added' : 'removed',
+          b?.stale || limited || baseLimited || settingsChanged
+            ? 'unknown' : next.has(file) ? 'added' : 'removed',
           (b ?? a).title,
           (next.has(file) ? 'Now applies to ' : 'Previously applied to ') + decodeURIComponent(file.slice(5)),
           [file],
@@ -229,7 +329,8 @@ export function compareReviews(base, current) {
 
 export function reviewNotes(state) {
   const memory = state.reviewMemory ?? empty,
-    byId = new Map(records(state).map((record) => [reviewRecordId(record), record]));
+    byId = new Map(records(state).map((record) => [reviewRecordId(record), record])),
+    available = currentReferences(state);
   const validity = (step) => {
     const current = byId.get(step.id);
     return !current
@@ -243,10 +344,13 @@ export function reviewNotes(state) {
       ...flow,
       steps: flow.steps.map((step) => ({ ...step, status: validity(step) })),
     })),
-    requests: memory.requests.map((item) => ({
-      ...item,
-      results: (item.results ?? []).map((r) => ({ ...r, status: validity(r) })),
-    })),
+    requests: memory.requests.map((saved) => {
+      const item = reconcileSelection(state, saved, available);
+      return {
+        ...item,
+        results: (item.results ?? []).map((r) => ({ ...r, status: validity(r) })),
+      };
+    }),
     endorsements: memory.endorsements.map((item) => ({ ...item, status: validity(item) })),
   };
 }
@@ -254,7 +358,16 @@ export function reviewNotes(state) {
 // All mutations return a replacement value. The workspace checks revisions and writes it atomically.
 export function updateReviewMemory(state, input, gitCommit = null) {
   const memory = state.reviewMemory ?? empty;
-  const select = (id) => resolveAgentSelection(state.snapshot, state.agentAnalysis, { kind: 'auto', id });
+  const select = (id) => {
+    if (id.startsWith('external:')) {
+      const name = id.slice('external:'.length);
+      const fileIds = state.snapshot.edges.filter((edge) => edge.resolution === 'external' &&
+        [edge.specifier, packageSpecifier(edge.specifier)].includes(name)).map((edge) => edge.sourceId);
+      if (fileIds.length) return { kind: 'external', id, title: name, fileIds };
+      invalid('Unknown external dependency ' + name);
+    }
+    return resolveAgentSelection(state.snapshot, state.agentAnalysis, { kind: 'auto', id });
+  };
   const byId = new Map(records(state).map((record) => [reviewRecordId(record), record]));
   const recordRef = (id) => {
     const record = byId.get(id);
@@ -266,6 +379,22 @@ export function updateReviewMemory(state, input, gitCommit = null) {
     };
   };
   const at = now();
+  const availableReferences = currentReferences(state);
+  const referenceById = availableReferences.byId;
+  const resolveRequestSelection = (request) => {
+    const current = reconcileSelection(state, request, availableReferences);
+    if (current.selectionStatus !== 'current')
+      invalid('The investigated dependency changed. Reopen the current map and create a new request.');
+    if (current.memberIds.length) {
+      return {
+        kind: 'connection',
+        id: current.selectionId,
+        title: 'Selected connection',
+        record: { members: current.memberIds },
+      };
+    }
+    return select(current.selectionId);
+  };
   switch (input.action) {
     case 'mark-reviewed':
       return { ...memory, baseline: captureReview(state, gitCommit) };
@@ -299,12 +428,22 @@ export function updateReviewMemory(state, input, gitCommit = null) {
       if (!memory.workflows.some((w) => w.id === input.id)) invalid('Unknown saved workflow.');
       return { ...memory, workflows: memory.workflows.filter((w) => w.id !== input.id) };
     case 'ask': {
-      const selection = select(input.selectionId || 'repository');
-      if (memory.requests.length >= 500)
+      const memberIds = strings(input.memberIds ?? [], 'selected connection members');
+      if (new Set(memberIds).size !== memberIds.length)
+        invalid('Choose each selected connection member once.');
+      const selection = memberIds.length
+        ? { id: input.selectionId || memberIds[0] }
+        : select(input.selectionId || 'repository');
+      const selectionRefs = memberIds.length
+        ? memberIds.map((id) => referenceById.get(id) ?? invalid('Unknown selected connection member ' + id))
+        : [referenceById.get(selection.id)].filter(Boolean);
+      if (memory.requests.filter((request) => !request.archived).length >= 500)
         invalid('Archive a completed investigation before creating another.');
       const item = {
         id: 'request:' + randomUUID(),
         selectionId: selection.id,
+        memberIds,
+        selectionRefs,
         question: label(input.question, 'question', 2000),
         at,
         snapshotRevision: state.snapshot.revision,
@@ -316,9 +455,24 @@ export function updateReviewMemory(state, input, gitCommit = null) {
     case 'archive-request':
       if (!memory.requests.some((r) => r.id === input.id && r.outcome !== 'open'))
         invalid('Choose a completed investigation.');
-      return { ...memory, requests: memory.requests.filter((r) => r.id !== input.id) };
+      return {
+        ...memory,
+        requests: memory.requests.map((r) => r.id === input.id ? { ...r, archived: true, archivedAt: at } : r),
+      };
+    case 'restore-request':
+      if (!memory.requests.some((r) => r.id === input.id && r.archived))
+        invalid('Choose an archived investigation.');
+      if (memory.requests.filter((request) => !request.archived).length >= 500)
+        invalid('Archive an active investigation before restoring another (500 maximum).');
+      return {
+        ...memory,
+        requests: memory.requests.map((r) => r.id === input.id
+          ? { ...r, archived: false, restoredAt: at }
+          : r),
+      };
     case 'answer': {
-      if (!memory.requests.some((r) => r.id === input.id)) invalid('Unknown investigation request.');
+      const request = memory.requests.find((r) => r.id === input.id);
+      if (!request) invalid('Unknown investigation request.');
       if (!['supported', 'partial', 'no-supported-connection'].includes(input.outcome))
         invalid('Choose a supported investigation outcome.');
       const results = strings(input.recordIds ?? [], 'submitted records').map(recordRef);
@@ -327,6 +481,19 @@ export function updateReviewMemory(state, input, gitCommit = null) {
       if (input.outcome === 'no-supported-connection' && !results.length)
         invalid('Link the unresolved role or another source-backed record documenting what you inspected.');
       const answer = label(input.answer, 'answer or evidence limit', 4000);
+      const selection = resolveRequestSelection(request);
+      const filesForNode = createFilesForNode(state.snapshot, state.agentAnalysis);
+      const selectedFiles = new Set(
+        selectionFiles(selection, filesForNode, state.snapshot, state.agentAnalysis).subjectFileIds
+      );
+      for (const ref of results) {
+        const record = byId.get(ref.id);
+        if (record.stale) invalid('Refresh stale supporting analysis before closing this investigation.');
+        const relevant = record.id === selection.id ||
+          recordRelevantToSelection(record, selection, selectedFiles, filesForNode);
+        if (!relevant)
+          invalid('Supporting analysis ' + ref.id + ' does not apply to the investigated selection.');
+      }
       return {
         ...memory,
         requests: memory.requests.map((r) =>
@@ -338,6 +505,7 @@ export function updateReviewMemory(state, input, gitCommit = null) {
                 answer,
                 answeredAt: at,
                 answeredRevision: state.snapshot.revision,
+                archived: false,
               }
             : r
         ),

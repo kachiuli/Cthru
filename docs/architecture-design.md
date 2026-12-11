@@ -11,7 +11,7 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 | `baseline.repository` | The normalized Git remote when available, an opaque local checkout identifier and an optional package-layout fingerprint. The fingerprint helps identify a possible match for manual confirmation. |
 | `baseline.snapshotRevision` | Source fingerprint when the design baseline was captured. |
 | `baseline.reproducibility` | Scanner version, effective scan settings, optional Git commit and dirty state, and linked rule fingerprints used for the baseline. |
-| `baseline.nodes` | Observed modules, files or declarations referenced by the design. |
+| `baseline.nodes` | Observed modules, files or declarations referenced by the design. A captured semantic group includes a bounded, repository-relative membership manifest, member count and membership fingerprint. |
 | `baseline.refs` | Individually selected imports, calls, API operations, events or data-access records. Bindings and operation names keep parallel references distinguishable. |
 | `intent` | Objective, reasoning, constraints, preserved behaviour, scope, notes and open questions. |
 | `modules` | User-created proposed modules. Their IDs start with `proposed:`. |
@@ -33,8 +33,9 @@ The Design editor supports a small module lifecycle alongside individual depende
 
 - **Add module** creates a proposed boundary with an expected path, responsibility and working notes.
 - **Combine modules** selects two or more proposed or observed boundaries and names the boundary that should own their combined responsibility. The destination can be an existing selected module or a newly proposed module. Record the reason, behaviour to preserve and intended responsibility in the same change.
+- Combination inputs must be distinct peer boundaries. Cthru blocks a new edit that selects an area together with one of its child areas because the same source and dependencies would otherwise have two owners. An older draft with this overlap still opens, keeps its affected connections visible and presents a readiness warning so the author can repair it.
 - **Plan module removal** records that an observed module should stop existing as an independent boundary. Retirement is an architectural requirement. It does not instruct an agent to delete source blindly. The generated prompt asks the agent to inspect responsibilities, public interfaces, dependants and preserved behaviour before moving or removing code.
-- **Delete draft module** removes a draft-only module after confirmation. References to that draft must remain valid, so the editor also updates or rejects dependent draft changes rather than leaving hidden broken IDs.
+- **Delete draft module** removes a draft-only module after confirmation. References to that draft must remain valid, so the editor also updates or rejects dependent draft changes rather than leaving hidden broken IDs. A responsibility change must be reverted before its module can be deleted.
 
 Use **Current** to confirm the observed module still exists. **Proposed** hides a retired or absorbed boundary and shows its destination. **Changes** keeps the original and intended states distinguishable. Undo and redo include lifecycle edits. Saving and reopening the design preserves the selected modules, destination, explanation and layout.
 
@@ -53,6 +54,8 @@ When you record a verification checkpoint, Cthru saves the computed verdict and 
 Save As and Duplicate record the original design ID and revision in `lineage`. The alternative keeps an optional rationale and displays its parent in the design brief. This is ordinary provenance, not a merge or branching system; each `.cthru.json` remains independent.
 
 Module lifecycle intentions use two additive change records. `retire-module` identifies an observed module that should stop existing as an independent boundary. `combine-modules` records at least two observed or proposed input IDs and a destination ID; the destination can be an existing survivor or a distinct proposed module. Absorbed proposed definitions remain in `modules` so undo, history and generated prompts retain their responsibilities and notes, but they are no longer counted as independent implementation requirements. An unfinished combination can still be saved as a draft and appears in readiness warnings.
+
+When a combination creates its destination, the change records its ID in `generatedTargetId`. Replacing an unused destination removes it from the proposal unless you choose **Keep it as a separate proposed module**. A destination used by another change, child, acceptance check, assessment, verification record or binding stays in the design. Older files without creation information retain their proposed modules.
 
 Cthru never treats “missing from the map” as proof of retirement when scan coverage is incomplete. Retracting an agent-created semantic group is not physical retirement either, so that case requires a current source-backed assessment. A proposed-only module is deleted from the draft rather than recorded as retired. A combination is structurally plausible only when the destination is matched and absorbed boundaries are gone; responsibility and behavior transfer still require a current source-backed assessment. If another planned connection still names an absorbed module, verification leaves it outstanding and asks the author to refine it to the combined destination. Hand-edited documents that retire and absorb the same module, retire a combination destination, reuse one input in competing combinations or duplicate a combination input are rejected rather than silently choosing one instruction.
 

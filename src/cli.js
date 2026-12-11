@@ -22,7 +22,7 @@ const usage = {
   design: 'design show|validate|compare|diff|verify|prompt|attach|remove-result <file>  Portable architecture proposals. Use design help for options.',
   poteto: 'poteto init|instructions|check|review|baseline|sync --repo <path>  Use poteto help for options',
   viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations|design|review]     Open the local viewer',
-  review: 'review [--selection ID] [--member REF ...] [--depth 2] [--design FILE] [--since COMMIT] [--markdown] [--excerpts] [--offset N]   Review the active checkout',
+  review: 'review [--selection ID] [--member REF ...] [--request ID] [--archived] [--depth 2] [--design FILE] [--since COMMIT] [--markdown] [--excerpts] [--offset N]   Review the active checkout',
   'mark-reviewed': 'mark-reviewed                 Pin the active scan as the comparison baseline',
   'review-save': 'review-save <action.json|->    Save a versioned workflow, investigation response, or maintainer decision',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
@@ -308,6 +308,7 @@ async function main() {
       scope: { type: 'string', multiple: true },
       stale: { type: 'boolean' },
       member: { type:'string', multiple:true },
+      archived: { type:'boolean' },
       depth: { type:'string' }, design:{type:'string'}, since:{type:'string'}, markdown:{type:'boolean'},
       excerpts:{type:'boolean'}, request:{type:'string'}, 'confirm-repository':{type:'boolean'},
     },
@@ -397,6 +398,7 @@ async function main() {
       const report = await call('change-review',{selectionId:values.selection,memberIds:values.member,
         depth:integer(values.depth,1,1,2),offset:integer(values.offset,0,0,Number.MAX_SAFE_INTEGER),
         limit:integer(values.limit,30,1,200),since:values.since,excerpts:values.excerpts,requestId:values.request,
+        includeArchived:values.archived,
         ...(values.design && {design:JSON.parse(await input(values.design)),confirmRepository:values['confirm-repository']}),
         revision:values.snapshot || info.snapshotRevision,stateRevision:values.state || info.stateRevision});
       return values.markdown ? reviewMarkdown(report) : report;

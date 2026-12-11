@@ -16,6 +16,23 @@ export const reviewSectionTitles = {
   requests: 'Investigations',
   endorsements: 'Maintainer reviews',
 };
+export function reviewCoverageSummary(coverage = {}) {
+  const parts = [
+    `${coverage.inventoriedFiles ?? coverage.parsedFiles ?? 0} inventoried files`,
+    `${coverage.parsedFiles ?? 0} parsed`,
+    `${coverage.excludedFiles ?? 0} excluded`,
+    `${coverage.unsupportedFiles ?? 0} unsupported`,
+    `${(coverage.skippedByLimit ?? 0) + (coverage.skippedByError ?? 0)} skipped`,
+    `${coverage.partialParsedFiles ?? 0} partially parsed`,
+    `${coverage.unresolvedInternal ?? 0} unresolved internal references`,
+    `${coverage.unresolvedConfig ?? 0} with incomplete compiler context`,
+    `${coverage.uncertainConditionalReferences ?? 0} with uncertain export conditions`,
+    `${coverage.uncertainModuleLoads ?? 0} with uncertain runtime loading`,
+    `${coverage.computedReferences ?? 0} computed references`,
+  ];
+  if (coverage.inventoryTruncated) parts.push('inventory truncated');
+  return parts.join(' · ');
+}
 function sourceLine(ref) {
   return (
     literal(decodeURIComponent(ref.fileId.replace(/^file:/, ''))) +
@@ -33,10 +50,14 @@ export function reviewRow(row) {
     row.requirement,
     row.description,
     row.basis,
+    row.assessment && 'Assessment ' + row.assessment,
+    row.uncertainty && 'Uncertainty ' + row.uncertainty,
     row.reason,
     row.decision,
     row.outcome,
     row.answer,
+    row.archived && 'Archived',
+    row.selectionStatus === 'needs review' && 'Original selection needs review',
     row.status,
     row.stale && 'Needs refresh',
     row.statuses?.join(', '),
@@ -57,6 +78,7 @@ export function reviewMarkdown(report) {
     'Comparison baseline: ' + literal(report.baseline?.revision ?? 'Not marked yet'),
   ];
   if (report.baseline?.settingsChanged) lines.push('Scan settings changed between these observations.');
+  if (report.selection.warning) lines.push(literal(report.selection.warning));
   if (report.git) {
     lines.push(
       'Git comparison: ' + literal(report.git.baseCommit) + ' (' + report.git.total + ' changed paths)'
@@ -70,17 +92,9 @@ export function reviewMarkdown(report) {
       );
   }
   const coverage = report.coverage;
-  lines.push(
-    'Coverage: ' +
-      coverage.parsedFiles +
-      ' parsed files, ' +
-      coverage.unresolvedInternal +
-      ' unresolved internal references, ' +
-      coverage.unresolvedConfig +
-      ' with incomplete compiler context, ' +
-      coverage.computedReferences +
-      ' computed references.'
-  );
+  lines.push('Coverage: ' + reviewCoverageSummary(coverage) + '.');
+  if (coverage.inventoryTruncated)
+    lines.push('The repository inventory was truncated; absent files or dependencies are not proof of removal.');
   if (report.design) {
     lines.push(
       '',
