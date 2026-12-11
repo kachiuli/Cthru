@@ -3,6 +3,10 @@ export const SEARCH_MATCH_LIMIT = 80;
 export const SEARCH_MATCH_TEXT_BYTE_LIMIT = 512;
 export const SEARCH_MATCHES_BYTE_LIMIT = 48 * 1024;
 
+export function encodeCursor(value) {
+  return Buffer.from(JSON.stringify({ version: 1, ...value })).toString('base64url');
+}
+
 function bytePrefix(buffer, start, maximumBytes) {
   let end = Math.min(buffer.length, start + maximumBytes);
   while (end > start && end < buffer.length && (buffer[end] & 0xc0) === 0x80) end -= 1;

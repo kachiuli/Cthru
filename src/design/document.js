@@ -279,7 +279,7 @@ function verificationRecord(value, path) {
 function agentResult(value, path) {
   exactObject(value, path, [
     'id', 'kind', 'purpose', 'requirementId', 'text', 'designRevision', 'snapshotRevision',
-    'stateRevision', 'designFingerprint', 'evidence', 'createdAt', 'stale', 'source', 'author', 'summary', 'outcome',
+    'stateRevision', 'designFingerprint', 'assessmentFingerprint', 'evidence', 'createdAt', 'stale', 'source', 'author', 'summary', 'outcome',
   ], ['id', 'kind', 'text', 'designRevision', 'snapshotRevision', 'createdAt']);
   identifier(value.id, `${path}.id`);
   if (!['prompt', 'assessment'].includes(value.kind)) fail(`${path}.kind is not supported.`);
@@ -294,6 +294,7 @@ function agentResult(value, path) {
   integer(value.designRevision, `${path}.designRevision`, { minimum: 1 });
   identifier(value.snapshotRevision, `${path}.snapshotRevision`);
   text(value.designFingerprint, `${path}.designFingerprint`, { maximum: 200 });
+  text(value.assessmentFingerprint, `${path}.assessmentFingerprint`, { maximum: 200 });
   timestamp(value.createdAt, `${path}.createdAt`);
   if (value.evidence !== undefined) evidence(value.evidence, `${path}.evidence`);
   if (value.stale !== undefined && typeof value.stale !== 'boolean') fail(`${path}.stale must be a boolean.`);

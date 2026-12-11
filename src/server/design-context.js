@@ -317,3 +317,35 @@ export async function buildDesignCatalog(state) {
       ({ id, command, status, scope, snapshotRevision })),
   };
 }
+
+/**
+ * Return the portable identities needed by the design canvas without sending
+ * every declaration and dependency in a large repository. Verification and
+ * prompt generation continue to use the complete server-side catalog.
+ */
+export function sliceDesignCatalog(catalog, scope) {
+  if (!scope) return catalog;
+  const requestedNodes = new Set(scope.nodeIds ?? []);
+  const requestedRefs = new Set(scope.refIds ?? []);
+  const requestedFiles = new Set(scope.fileIds ?? []);
+  const refs = (catalog.refs ?? []).filter(ref => requestedRefs.has(ref.id));
+  for (const ref of refs) {
+    requestedNodes.add(ref.sourceId);
+    if (ref.targetId) requestedNodes.add(ref.targetId);
+    for (const evidence of ref.evidence ?? []) requestedFiles.add(evidence.fileId);
+  }
+  const exactNodes = Boolean(scope.exactNodes);
+  const nodes = (catalog.nodes ?? []).filter(node =>
+    (!exactNodes && node.kind !== 'symbol') || requestedNodes.has(node.id) || requestedFiles.has(node.fileId)
+  );
+  // All structural node identities remain available for endpoint search,
+  // reconciliation and saved designs. Declaration nodes are the expensive part
+  // and are loaded only for a selected file or an explicit saved reference.
+  return {
+    ...catalog,
+    nodes,
+    refs,
+    partial: true,
+    totals: { nodes: catalog.nodes?.length ?? 0, refs: catalog.refs?.length ?? 0 },
+  };
+}

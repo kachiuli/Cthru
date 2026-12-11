@@ -1,12 +1,23 @@
 {
   "name": "cthru",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "bin": { "cthru": "./src/cli.js" },
-  "files": ["src", "dist", "examples", "docs", "AGENT-GUIDE.md", "README.md"],
+  "bin": {
+    "cthru": "./src/cli.js"
+  },
+  "files": [
+    "src",
+    "dist",
+    "examples",
+    "docs",
+    "AGENT-GUIDE.md",
+    "README.md"
+  ],
   "description": "A local, source-linked architecture map for JavaScript and TypeScript repositories.",
-  "engines": { "node": "^22.18.0 || >=24.0.0" },
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  },
   "scripts": {
     "build": "esbuild src/web/app.js --bundle --minify --outdir=dist --entry-names=app --loader:.woff2=file --asset-names=fonts/[name]",
     "test:browser-navigation": "npm run build && node scripts/check-map-history-browser.mjs",

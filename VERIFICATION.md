@@ -1,5 +1,24 @@
 # Cthru verification
 
+## Keeping receipt retrieval direct
+
+Tested the working changes on top of `be063bd169d3ffb96548a35363c20d622f1264f3` with Node 24.18.1 on Windows. Cthru itself supplied the structural evidence. The host coding agent supplied the receipt-behaviour assessment without a model key.
+
+| Action | Observed result |
+|---|---|
+| Type and navigate | In Chrome, entered **keep receipt retrieval direct**, switched from Proposed to Current, returned to Proposed, and opened the architecture map. Returning to Design restored the exact text. |
+| Inspect the dependency | From the Checkout → Storage bundle, selected `readReceipt`. Its source link opened `checkout/checkout.js` at line 2, the direct import from Storage. The adjacent `submitOrder` import was independently selectable. |
+| Save and reopen | Downloaded a portable design containing the direct receipt import and a requirement to preserve receipt behaviour. Reopened it in a fresh Chrome session and rescanned. The structural import and the source-backed assessment both verified. |
+| Edit an unrelated rule | Changed the prose requirement scoped only to `check.mjs`, saved it, and verified again. The result stayed **2 of 2**. The saved verification named the import and retained the assessment’s Checkout and Storage source lines. Running `node examples/checkout/subject/check.mjs` also passed. |
+| Change relevant evidence | A regression test redirected a cited helper’s alias without changing its source text. The assessment became stale. The Chrome design test also implemented the proposed Order Service in a disposable copy, preserved receipt lookup, reintroduced the forbidden order import and produced a follow-up for the order route. |
+| Explore a larger map | Explore and Design used the same 14-node limit on the Cthru overview. A previously unopened function was found from the Design endpoint picker. Navigation in Chrome also restored focus, pan and zoom and opened the source of a deferred declaration. |
+
+The read-only Shello checkout was clean at `bf1f67d462702e6178d5928a4e19798ceb494672`. A full-scope (`**`) scan with a 96 MiB budget took 35.386 seconds. It inventoried 4,157 files, parsed 2,292 and classified 1,865 as unsupported. No files were excluded or skipped. Of 17,647 references, 13,044 resolved internally and 4,480 were external. There were 28 unresolved internal references, 11 with incomplete compiler context and 84 computed references. The opening browser response was 11,052,683 bytes decoded and 1,463,388 bytes compressed. A scoped 30-area Design catalog measured 7,013,383 bytes decoded versus 31,725,944 bytes for the complete catalog. No Shello application or test ran.
+
+The Windows run of `npm test` recorded 331 passes, zero failures and one skipped symbolic-link test. Type checking, the production build and both Chrome walkthroughs passed. The package dry run produced a 491 kB tarball manifest for Cthru 0.3.0.
+
+Reproduce locally with `npm test`, `npm run typecheck`, `npm run build`, `node scripts/check-map-history-browser.mjs` and `node scripts/check-design-browser.mjs --keep`. The last command prints the location of the downloaded design. To try the interaction yourself, open the [Checkout walkthrough](docs/design-workflow.md).
+
 ## Reading and changing Checkout dependencies
 
 Tested on Windows with Node 24.18.1, based on `bc8be793b5e9c153b309614952994571cfc30e7d`. The acceptance subject was the public Checkout example. Every implementation and drift edit took place in a disposable copy.

@@ -142,6 +142,10 @@
 .connections .edge-rows .edge-row { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 10px; }
 .edge-row .edge-sentence, .edge-row .edge-sentence span { white-space: normal; overflow-wrap: anywhere; }
 .edge-row .edge-verb { color: var(--muted); font-weight: 400; }
+.graph-viewport .arch-edge text.collision-hidden { opacity: 0; }
+.graph-viewport .arch-edge:hover text.collision-hidden,
+.graph-viewport .arch-edge.selected text.collision-hidden,
+.graph-viewport .arch-edge.focus-related text.collision-hidden { opacity: 1; }
 @media (max-width: 740px) {
   .map-toolbar .map-hint { display: block; width: 100%; padding-block: 4px; }
 }

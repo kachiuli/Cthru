@@ -245,6 +245,32 @@ function governanceAssessment(design, catalog, nodes, reconciliation, results) {
   return assessments;
 }
 
+function plannedRuleScopes(design, catalog, nodes) {
+  const snapshot = catalogSnapshot(catalog, nodes);
+  const priority = new Map([['applies', 4], ['uncertain', 3], ['excluded', 2], ['not-applicable', 1]]);
+  return (design.modules ?? []).flatMap(module => {
+    if (!module.path) return [];
+    const filePath = /\.[^/]+$/.test(module.path);
+    const paths = filePath ? [module.path] : [module.path.replace(/\/$/, '') + '/index.ts'];
+    return (catalog.rules ?? []).filter(rule => Array.isArray(rule.include) && Array.isArray(rule.exclude)).map(rule => {
+      const outcomes = paths.map(path => ({ ...ruleScopeForPath(snapshot, rule, path), probePath: path }));
+      const outcome = outcomes.sort((left, right) =>
+        (priority.get(right.status) ?? 0) - (priority.get(left.status) ?? 0))[0];
+      return {
+        moduleId: module.id,
+        path: module.path,
+        ruleId: rule.id,
+        status: outcome.status,
+        reason: outcome.reason,
+        probePath: outcome.probePath,
+        scopeKind: outcome.probePath === module.path ? 'exact-path' : 'prospective-file',
+        matchedBy: outcome.matchedBy ?? [],
+        excludedBy: outcome.excludedBy ?? [],
+      };
+    }).filter(item => item.status !== 'not-applicable');
+  });
+}
+
 function designWarnings(design, catalog) {
   const warnings = [];
   const owners = new Map();
@@ -619,10 +645,12 @@ function currentAssessments(options, design, catalog, requirementId) {
     assessment?.kind === 'assessment' &&
     assessment.requirementId === requirementId &&
     assessment.stale !== true &&
-    assessment.designRevision === design.revision &&
-    assessment.snapshotRevision === catalog.snapshotRevision &&
-    (catalog.stateRevision == null || assessment.stateRevision === catalog.stateRevision) &&
-    (!options.designFingerprint || assessment.designFingerprint === options.designFingerprint) &&
+    (assessment.assessmentFingerprint || (
+      assessment.designRevision === design.revision &&
+      assessment.snapshotRevision === catalog.snapshotRevision &&
+      (catalog.stateRevision == null || assessment.stateRevision === catalog.stateRevision) &&
+      (!options.designFingerprint || assessment.designFingerprint === options.designFingerprint)
+    )) &&
     ['supported', 'contradicted', 'inconclusive'].includes(assessment.outcome) &&
     Array.isArray(assessment.evidence) && assessment.evidence.length &&
     assessment.evidence.every(citation => exactCitation(catalog, citation))
@@ -800,6 +828,7 @@ export function verifyDesign(design, catalog, options = {}) {
       warnings.push(`Referenced Poteto rule ${id} has additional findings outside this bounded report.`);
   }
   const assessments = governanceAssessment(design, catalog, nodes, reconciliation, results);
+  const plannedScopes = plannedRuleScopes(design, catalog, nodes);
   return {
     designId: design?.id,
     designRevision: design?.revision,
@@ -821,6 +850,7 @@ export function verifyDesign(design, catalog, options = {}) {
           : { id, status: 'missing', findings: [] };
       }),
       assessments,
+      plannedScopes,
     },
     warnings,
     generatedAt: new Date().toISOString(),

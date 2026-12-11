@@ -131,6 +131,20 @@ function symbolItems(snapshot, fileIds, preferredSymbolId = null) {
   }));
 }
 
+function previewBindings(values = []) {
+  let truncated = values.length > 30;
+  function label(value) {
+    if (value.length > 256) truncated = true;
+    return clipped(value, 256);
+  }
+  const bindings = values.slice(0, 30).map(value => {
+    if (typeof value === 'string') return label(value);
+    return Object.fromEntries(Object.entries(value).map(([key, field]) =>
+      [key, typeof field === 'string' ? label(field) : field]));
+  });
+  return { bindings, bindingCount: values.length, bindingsTruncated: truncated };
+}
+
 const edgeItem = (edge) => ({
   kind: 'edge',
   id: edge.id,
@@ -150,6 +164,8 @@ const edgeItem = (edge) => ({
   configContext: edge.configContext,
   workspaceDeclaration: edge.workspaceDeclaration,
   dependencyDeclaration: edge.dependencyDeclaration,
+  dependencyDeclarations: edge.dependencyDeclarations ?? (edge.dependencyDeclaration ? [edge.dependencyDeclaration] : []),
+  ...previewBindings(edge.bindings),
 });
 
 const groupItem = (group) => ({

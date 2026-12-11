@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { designPrompt } from '../src/design/prompt.js';
 import { verifyDesign } from '../src/design/verify.js';
-import { designAction, designFingerprint } from '../src/server/design-review.js';
+import { assessmentContextFingerprint, designAction, designFingerprint } from '../src/server/design-review.js';
 
 const checkout = { id: 'component:checkout', kind: 'component', name: 'Checkout', path: 'src/checkout' };
 const storage = { id: 'component:storage', kind: 'component', name: 'Storage', path: 'src/storage' };
@@ -447,6 +447,23 @@ test('Poteto boundary assessments expose potential, current and exception states
   assert.equal(verifyDesign(value, current).governance.assessments[0].status, 'current-violation');
 });
 
+test('Poteto rules preview their scope on a proposed module path', () => {
+  const value = design();
+  value.changes = [];
+  const current = catalog([]);
+  current.rules = [{
+    id: 'service-layer', title: 'Service layer', requirement: 'Services must keep transport separate.',
+    include: ['src/order-service/**'], exclude: ['src/order-service/generated/**'],
+    evaluation: { status: 'not-evaluated', includedFileIds: [], findings: [] },
+  }];
+  const report = verifyDesign(value, current);
+  assert.deepEqual(report.governance.plannedScopes.map(item => [item.moduleId, item.ruleId, item.status]), [
+    ['proposed:order-service', 'service-layer', 'applies'],
+  ]);
+  assert.equal(report.governance.plannedScopes[0].scopeKind, 'prospective-file');
+  assert.equal(report.governance.plannedScopes[0].probePath, 'src/order-service/index.ts');
+});
+
 test('stale Poteto rules and uncertain import intent remain advisory', () => {
   const value = design();
   value.modules = [];
@@ -566,6 +583,72 @@ test('imported assessment citations must resolve to exact current source ranges'
   const report = designAction(value, catalog([]));
   assert.equal(report.results[0].status, 'unverifiable');
   assert.equal(report.agentResults[0].stale, true);
+});
+
+test('assessment freshness follows its requirement, cited files and linked rules', () => {
+  const value = design();
+  value.modules = [];
+  value.changes = [{
+    id: 'change:responsibility', kind: 'responsibility', refIds: [], nodeId: checkout.id,
+    responsibility: 'Collects payment details.',
+  }];
+  const current = catalog([]);
+  value.governance.ruleIds = ['rule:linked'];
+  value.governance.ruleFingerprints = { 'rule:linked': 'sha256:rule' };
+  current.rules = [{
+    id: 'rule:linked', fingerprint: 'sha256:rule', title: 'Checkout responsibility',
+    requirement: 'Checkout owns payment collection.', include: ['src/checkout/**'], exclude: [],
+    evaluation: { status: 'not-evaluated', includedFileIds: [], findings: [] },
+  }];
+  current.nodes.push({
+    id: 'file:checkout.ts', kind: 'file', name: 'checkout.ts', path: 'src/checkout.ts', hash: 'hash:one',
+    lineCount: 20, analysisStatus: 'parsed', supported: true, analysisComplete: true,
+    dependenciesConfigComplete: true,
+  }, {
+    id: 'file:helper.ts', kind: 'file', name: 'helper.ts', path: 'src/helper.ts', hash: 'hash:helper',
+    lineCount: 20, analysisStatus: 'parsed', supported: true, analysisComplete: true,
+    dependenciesConfigComplete: true,
+  }, {
+    id: 'file:a.ts', kind: 'file', name: 'a.ts', path: 'src/a.ts', hash: 'hash:a', lineCount: 5,
+  }, {
+    id: 'file:b.ts', kind: 'file', name: 'b.ts', path: 'src/b.ts', hash: 'hash:b', lineCount: 5,
+  });
+  current.refs = [{
+    id: 'edge:helper-data', sourceId: 'file:helper.ts', targetId: 'file:a.ts', basis: 'extracted',
+    type: 'runtime-import', kind: 'import', specifier: '@data', bindings: ['value'],
+    resolution: 'internal', moduleLoad: 'runtime',
+  }];
+  const assessment = {
+    id: 'assessment:responsibility', kind: 'assessment', requirementId: 'change:responsibility',
+    outcome: 'supported', text: 'The implementation has this responsibility.', designRevision: value.revision,
+    snapshotRevision: current.snapshotRevision, stateRevision: current.stateRevision,
+    designFingerprint: designFingerprint(value), evidence: [
+      { fileId: 'file:checkout.ts', startLine: 1, endLine: 8 },
+      { fileId: 'file:helper.ts', startLine: 1, endLine: 8 },
+    ],
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  assessment.assessmentFingerprint = assessmentContextFingerprint(value, assessment, current);
+  value.agentResults = [assessment];
+
+  const unrelatedWorkspaceChange = { ...current, stateRevision: 'state:unrelated', snapshotRevision: 'snapshot:unrelated' };
+  const stillCurrent = designAction(value, unrelatedWorkspaceChange);
+  assert.equal(stillCurrent.agentResults[0].stale, false);
+  assert.equal(stillCurrent.results[0].status, 'implemented');
+
+  const linkedRuleRemoved = { ...unrelatedWorkspaceChange, rules: [] };
+  assert.equal(designAction(value, linkedRuleRemoved).agentResults[0].stale, true);
+
+  const citedDependencyChanged = structuredClone(unrelatedWorkspaceChange);
+  citedDependencyChanged.refs[0].targetId = 'file:b.ts';
+  assert.equal(designAction(value, citedDependencyChanged).agentResults[0].stale, true,
+    'Changing the resolved target of a dependency from a cited helper invalidates its assessment');
+
+  const citedSourceChanged = structuredClone(unrelatedWorkspaceChange);
+  citedSourceChanged.nodes.find(node => node.id === 'file:checkout.ts').hash = 'hash:two';
+  const stale = designAction(value, citedSourceChanged);
+  assert.equal(stale.agentResults[0].stale, true);
+  assert.equal(stale.results[0].status, 'unverifiable');
 });
 
 test('persisted checkpoints detect proposed-module drift as a regression', () => {

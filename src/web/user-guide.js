@@ -72,7 +72,7 @@ export function renderUserGuide() {
           <ol>
             <li>Explore the affected area, then open <strong>Architecture design</strong>. Compare Current, Proposed and Changes.</li>
             <li>Add a module. Select a connection and choose the individual imports or operations you want to redirect. Dragging a module only changes its position.</li>
-            <li>Record the objective and behaviour to preserve. Save the draft as a <strong>.cthru.json</strong> file. Open it again later, or use Save As to try another design.</li>
+            <li>Record the objective and behaviour to preserve. You can switch views to check a source line and return to your draft. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file. Open it again later, or use Save As to try another design.</li>
             <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>
             <li>After implementation, rescan and verify. Inspect outstanding requirements and their evidence. Save a verification checkpoint to detect later drift, or generate a follow-up prompt.</li>
           </ol>

@@ -1,24 +1,32 @@
+/** @typedef {import('./dependency.types.js').DependencyReference} DependencyReference */
+/** @typedef {import('./dependency.types.js').Binding} Binding */
 const IMPORT_TYPES = new Set(['import', 'runtime-import', 'type-import']);
 
+/** @param {unknown} value */
 const capital = value => {
   const text = String(value ?? '').trim();
   return text ? text[0].toUpperCase() + text.slice(1) : '';
 };
 
+/** @param {DependencyReference} reference */
 export function dependencyBindingNames(reference = {}) {
   const values = reference.bindingNames ?? reference.bindings ?? [];
   return [...new Set(values.map(binding => typeof binding === 'string'
     ? binding
-    : binding?.imported || binding?.name || binding?.local || binding?.exported).filter(Boolean))];
+    : binding?.imported || binding?.name || binding?.local || binding?.exported).filter(value => typeof value === 'string' && value.length > 0))];
 }
 
+/** @param {string | Binding} binding */
 export function dependencyBindingLabel(binding) {
   if (typeof binding === 'string') return binding;
-  const name = binding?.imported || binding?.name || binding?.local || binding?.exported || 'binding';
+  const name = binding?.imported && binding.local && binding.local !== binding.imported
+    ? `${binding.imported} as ${binding.local}`
+    : binding?.imported || binding?.name || binding?.local || binding?.exported || 'binding';
   if (binding?.typeOnly) return `${name} (${binding.explicitTypeOnly ? 'explicit type' : 'type only'})`;
   return name;
 }
 
+/** @param {DependencyReference} reference */
 export function dependencyTypeLabel(reference = {}) {
   const type = reference.type;
   if (type === 'api') return 'API request';
@@ -32,10 +40,11 @@ export function dependencyTypeLabel(reference = {}) {
   if (reference.kind === 'reexport' || reference.kind === 're-export') return 'Re-export';
   if (reference.kind === 'require') return 'Require';
   if (type === 'runtime-import' || reference.moduleLoad === 'runtime') return 'Runtime import';
-  if (IMPORT_TYPES.has(type) || reference.kind === 'import') return 'Import';
+  if (IMPORT_TYPES.has(type ?? '') || reference.kind === 'import') return 'Import';
   return capital(String(type || reference.kind || 'dependency').replace(/[-_]/g, ' '));
 }
 
+/** @param {DependencyReference} reference */
 export function dependencyVerb(reference = {}) {
   const type = reference.type;
   if (type === 'api') return 'sends a request to';
@@ -49,6 +58,7 @@ export function dependencyVerb(reference = {}) {
   return 'imports from';
 }
 
+/** @param {DependencyReference} reference */
 export function dependencyOperation(reference = {}) {
   const bindings = dependencyBindingNames(reference);
   if (bindings.length && (!reference.operation || reference.operation === reference.specifier)) return bindings.join(', ');
@@ -58,12 +68,14 @@ export function dependencyOperation(reference = {}) {
   return dependencyTypeLabel(reference);
 }
 
+/** @param {DependencyReference} reference @param {{source?: string, target?: string}} names */
 export function dependencyRoute(reference = {}, names = {}) {
   const source = names.source ?? reference.sourcePath ?? reference.path ?? reference.sourceId ?? 'Unknown source';
   const target = names.target ?? reference.targetPath ?? reference.specifier ?? reference.targetId ?? 'Unresolved target';
   return `${source} → ${target}`;
 }
 
+/** @param {DependencyReference} reference @param {{includeSpecifier?: boolean}} names */
 export function dependencyDetail(reference = {}, names = {}) {
   const parts = [dependencyTypeLabel(reference), dependencyOperation(reference)];
   const line = reference.line ? `line ${reference.line}` : '';
@@ -75,11 +87,12 @@ export function dependencyDetail(reference = {}, names = {}) {
   return [...new Set(parts.filter(Boolean))].join(' · ');
 }
 
+/** @param {DependencyReference[]} references @param {DependencyReference & {count?: number}} fallback */
 export function dependencyBundleLabel(references = [], fallback = {}) {
   const operations = [...new Set(references.map(dependencyOperation).filter(Boolean))];
   const count = references.length || Number(fallback.count) || 0;
-  const importRecords = references.filter(reference => IMPORT_TYPES.has(reference.type) ||
-    ['import', 'require', 'reexport', 're-export', 'dynamic-import'].includes(reference.kind));
+  const importRecords = references.filter(reference => IMPORT_TYPES.has(reference.type ?? '') ||
+    ['import', 'require', 'reexport', 're-export', 'dynamic-import'].includes(reference.kind ?? ''));
   if (count === 1) return operations[0] ?? dependencyTypeLabel(references[0] ?? fallback);
   if (importRecords.length === count && count) {
     const members = [...new Set(importRecords.flatMap(dependencyBindingNames))];
@@ -102,6 +115,7 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
   return count ? `${count} dependencies` : dependencyTypeLabel(fallback);
 }
 
+/** @param {DependencyReference} reference @param {{source?: string, target?: string}} names */
 export function dependencySentence(reference = {}, names = {}) {
   const source = names.source ?? reference.sourcePath ?? reference.sourceId ?? 'The source';
   const target = names.target ?? reference.targetPath ?? reference.specifier ?? reference.targetId ?? 'an unresolved target';

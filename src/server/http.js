@@ -10,8 +10,9 @@ import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
-import { buildDesignCatalog } from './design-context.js';
+import { buildDesignCatalog, sliceDesignCatalog } from './design-context.js';
 import { designAction } from './design-review.js';
+import packageInfo from '../../package.json' with { type: 'json' };
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const iconDirectory = path.join(path.dirname(createRequire(import.meta.url).resolve('lucide-static/package.json')), 'icons');
@@ -38,7 +39,7 @@ async function body(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export function createApp(workspace, initialError = '') {
+export function createApp(workspace, initialError = '', lifecycle = {}) {
   let queue = Promise.resolve();
   let designCache;
   const server = http.createServer(async (request, response) => {
@@ -85,6 +86,13 @@ export function createApp(workspace, initialError = '') {
         const active = workspace.metadata();
         return send(200, {
           app: 'Cthru',
+          version: packageInfo.version,
+          pid: process.pid,
+          canStop: Boolean(lifecycle.stop),
+          initializing: Boolean(lifecycle.initializing),
+          scanProgress: workspace.progress?.() ?? null,
+          repositoryName: active.repositoryName ?? null,
+          root: active.root ?? null,
           apiVersion: 2,
           scannerVersion: SCANNER_VERSION,
           potetoProfileVersion: 1,
@@ -98,6 +106,20 @@ export function createApp(workspace, initialError = '') {
           snapshotRevision: active.snapshotRevision ?? null,
           stateRevision: active.stateRevision ?? null,
         });
+      }
+      if (lifecycle.error) initialError = lifecycle.error;
+      if (url.pathname === '/api/stop' && request.method === 'POST') {
+        const data = await body(request);
+        if (!lifecycle.stop || !workspace.ownsServerLock?.(data.token))
+          return send(403, { error: 'Stopping a viewer requires its local workspace lock.' });
+        const drained = queue;
+        response.once('finish', () => lifecycle.stop(drained));
+        return send(200, { status: 'stopping', pid: process.pid });
+      }
+      if (lifecycle.initializing && url.pathname.startsWith('/api/')) {
+        if (request.method === 'GET' && ['/api/meta', '/api/browser-state'].includes(url.pathname))
+          return send(200, { snapshot: null, initializing: true, scanProgress: workspace.progress?.() ?? { phase: 'inventory' } });
+        return send(503, { error: 'Opening repository. Wait for the initial scan to finish.', code: 'SCAN_IN_PROGRESS' });
       }
       if (url.pathname === '/api/meta' && request.method === 'GET')
         return send(200, { ...workspace.metadata(), initialError });
@@ -126,6 +148,7 @@ export function createApp(workspace, initialError = '') {
           if (url.pathname === '/api/open') {
             const opened = await workspace.scan(data.path, data.scanSettings);
             initialError = '';
+            lifecycle.error = '';
             return result(opened);
           }
           if (url.pathname === '/api/updates') {
@@ -147,7 +170,8 @@ export function createApp(workspace, initialError = '') {
               if (designCache?.key !== key)
                 designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
               workspace.guard(data);
-              if (url.pathname === '/api/design-catalog') return designCache.catalog;
+              if (url.pathname === '/api/design-catalog')
+                return sliceDesignCatalog(designCache.catalog, data.scope);
               return designAction(data.design, designCache.catalog,
                 url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null,
                 data.filename,
@@ -162,6 +186,7 @@ export function createApp(workspace, initialError = '') {
             case '/api/refresh': {
               const refreshed = await workspace.refresh();
               initialError = '';
+              lifecycle.error = '';
               return result(refreshed);
             }
             case '/api/source':
@@ -240,42 +265,53 @@ export function createApp(workspace, initialError = '') {
   return server;
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+export async function startViewer(subject, settings, onListening = console.log) {
   const workspace = createWorkspace();
-  let releaseLock;
-  let initialError = '';
+  const releaseLock = await workspace.acquireServerLock(subject);
+  let ready = Promise.resolve();
+  let stopping;
+  const lifecycle = {
+    initializing: true,
+    error: '',
+    stop(drained = Promise.resolve()) {
+      if (!stopping) {
+        const closed = new Promise(resolve => server.close(resolve));
+        stopping = Promise.all([ready, drained, closed]).finally(releaseLock);
+      }
+      return stopping;
+    },
+  };
+  const server = createApp(workspace, '', lifecycle);
   try {
-    releaseLock = await workspace.acquireServerLock(process.argv[2]);
-    await workspace.initialize(
-      process.argv[2],
-      process.env.CTHRU_INITIAL_SCAN_SETTINGS
-        ? JSON.parse(process.env.CTHRU_INITIAL_SCAN_SETTINGS)
-        : undefined
-    );
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(Number(process.env.CTHRU_PORT || 4317), '127.0.0.1', resolve);
+    });
   } catch (error) {
-    if (!releaseLock) {
-      console.error(error.message);
-      process.exit(1);
-    }
-    initialError = error.message;
-    console.error('Initial scan:', initialError);
+    await releaseLock();
+    throw error;
   }
-  const server = createApp(workspace, initialError);
-  const port = Number(process.env.CTHRU_PORT || 4317);
-  server.on('error', (error) => {
-    console.error(error.message);
-    releaseLock?.().catch(() => {});
-    process.exitCode = 1;
+  const stop = () => lifecycle.stop();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  server.once('close', () => {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
   });
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () =>
-      server.close(async () => {
-        await releaseLock?.();
-        process.exit(0);
-      })
-    );
+  onListening('Cthru is running at http://127.0.0.1:' + server.address().port);
+  ready = workspace.initialize(subject, settings).catch(error => {
+    lifecycle.error = error.message;
+    console.error('Initial scan:', error.message);
+  }).finally(() => { lifecycle.initializing = false; });
+  await ready;
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    await startViewer(process.argv[2], process.env.CTHRU_INITIAL_SCAN_SETTINGS
+      ? JSON.parse(process.env.CTHRU_INITIAL_SCAN_SETTINGS) : undefined);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
   }
-  server.listen(port, '127.0.0.1', () =>
-    console.log('Cthru is running at http://127.0.0.1:' + server.address().port)
-  );
 }

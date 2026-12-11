@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { encodeCursor, pageSourceText } from './source-navigation.js';
 import {
   createFilesForNode,
   evidenceLinkRelevant,
@@ -1232,6 +1233,7 @@ export async function verifyAgentAnalysisEvidence(analysis, snapshot, source, up
     try {
       excerpt = await source(reference.fileId, reference.startLine, reference.endLine);
     } catch (error) {
+      if (error instanceof AgentAnalysisError) throw error;
       throw new AgentAnalysisError(
         `Evidence ${key} cannot be read from the current snapshot: ${error.message}`
       );
@@ -1690,15 +1692,6 @@ function boundedRecords(records, maximumItems, maximumCharacters) {
   };
 }
 
-function utf8Slice(value, maximumBytes) {
-  const text = String(value ?? '');
-  const bytes = Buffer.from(text);
-  if (bytes.length <= maximumBytes) return text;
-  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, maximumBytes), {
-    stream: true,
-  });
-}
-
 function boundedStrings(values, maximumItems = 30, maximumCharacters = 20_000) {
   const items = [];
   let characters = 2;
@@ -1891,15 +1884,18 @@ export async function buildAgentContext({
     const endLine = Math.min(requestedEnd, startLine + 119);
     try {
       const excerpt = await source(fileId, startLine, endLine);
-      const text = utf8Slice(excerpt.text, 16_384);
-      const deliveredLines = text.split(/\r?\n/).length;
+      const page = pageSourceText(excerpt, 0, 16_384);
+      const nextCursor = page.nextPosition ? encodeCursor({
+        mode: 'source', repositoryId: id, snapshotRevision: snapshot.revision, fileId,
+        path: file.path, line: page.nextPosition.line, byteOffset: page.nextPosition.byteOffset,
+        endLine: page.requestedEndLine,
+      }) : null;
       excerpts.push({
         ...excerpt,
-        text,
-        endLine: Math.min(excerpt.endLine, excerpt.startLine + deliveredLines - 1),
-        textTruncated: text.length < excerpt.text.length,
-        textBytes: Buffer.byteLength(text),
-        textByteLimit: 16_384,
+        ...page,
+        textTruncated: page.byteTruncated,
+        nextCursor,
+        ...(nextCursor && { continuation: ['source', fileId, '--cursor', nextCursor] }),
         fileId,
         hash: file.hash,
       });

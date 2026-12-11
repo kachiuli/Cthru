@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { newDesign, captureBaseline, validateDesign } from '../src/design/document.js';
-import { bundleDesignEdges, designEditorModel, designProjection } from '../src/web/design-editor.js';
+import {
+  bundleDesignEdges,
+  designConnectionMatches,
+  designEditorModel,
+  designProjection,
+  designReconciliationHtml,
+  findInternalReferenceEdge,
+} from '../src/web/design-editor.js';
 
 const checkout = { id: 'module:checkout', name: 'Checkout', kind: 'component', fileIds: ['file:checkout'] };
 const storage = { id: 'module:storage', name: 'Storage', kind: 'component', fileIds: ['file:storage'] };
@@ -22,6 +29,22 @@ const catalog = {
   refs: [submit, receipt],
   rules: [],
 };
+
+test('connection search reaches operations and bindings inside a multi-reference bundle', () => {
+  const archive = {
+    id: 'edge:archive-order', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders/:id/archive', bindings: [{ imported: 'archiveOrder' }],
+  };
+  const expanded = { ...catalog, refs: [...catalog.refs, archive] };
+  const design = newDesign(expanded, 'Search bundle');
+  const bundle = {
+    id: 'bundle:checkout-storage', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: '3 API operations', refIds: expanded.refs.map(ref => ref.id),
+  };
+  assert.equal(designConnectionMatches(bundle, expanded, design, 'archiveOrder'), true);
+  assert.equal(designConnectionMatches(bundle, expanded, design, 'GET /receipts'), true);
+  assert.equal(designConnectionMatches(bundle, expanded, design, 'unrelated operation'), false);
+});
 
 function orderServiceDesign() {
   const design = newDesign(catalog, 'Order service');
@@ -75,6 +98,74 @@ test('import bundles count source references separately from imported members', 
   ]);
   assert.equal(bundle.operation, '2 imports · 5 members');
   assert.equal(bundle.refIds.length, 2);
+});
+
+test('keeps static and dynamic imports separately editable', () => {
+  const bundles = bundleDesignEdges([
+    { id: 'edge:static', sourceId: checkout.id, targetId: storage.id, type: 'runtime-import', state: 'unchanged',
+      kind: 'import', refIds: ['edge:static'], original: { id: 'edge:static', kind: 'import', type: 'runtime-import' } },
+    { id: 'edge:dynamic', sourceId: checkout.id, targetId: storage.id, type: 'runtime-import', state: 'unchanged',
+      kind: 'dynamic-import', refIds: ['edge:dynamic'], original: { id: 'edge:dynamic', kind: 'dynamic-import', type: 'runtime-import' } },
+  ]);
+  assert.equal(bundles.length, 2);
+  assert.deepEqual(bundles.map(item => item.refIds[0]).sort(), ['edge:dynamic', 'edge:static']);
+});
+
+test('summarizes imports within an area on its node and leaves them available in the connection browser', () => {
+  const internalCatalog = {
+    ...catalog,
+    nodes: [
+      { ...checkout, fileIds: ['file:checkout', 'file:checkout-helper'] },
+      storage,
+      { id: 'file:checkout', name: 'checkout.ts', kind: 'file', fileId: 'file:checkout' },
+      { id: 'file:checkout-helper', name: 'helper.ts', kind: 'file', fileId: 'file:checkout-helper' },
+    ],
+    refs: [{
+      id: 'edge:internal-helper', sourceId: 'file:checkout', targetId: 'file:checkout-helper',
+      type: 'runtime-import', kind: 'import', bindings: ['helper'],
+    }],
+  };
+  const model = designEditorModel(internalCatalog, newDesign(internalCatalog), 'current', {
+    nodes: [{ ...checkout, fileIds: ['file:checkout', 'file:checkout-helper'] }, storage],
+  });
+  assert.equal(model.edges.length, 0, 'internal references are not drawn as a self-loop');
+  assert.equal(model.internalEdges.length, 1);
+  assert.equal(model.allEdges.length, 1, 'the Browse connections list retains the reference');
+  assert.equal(model.nodes.find(node => node.id === checkout.id).internalReferenceCount, 1);
+  assert.deepEqual(model.nodes.find(node => node.id === checkout.id).internalReferenceIds, ['edge:internal-helper']);
+});
+
+test('finds an internal reference after progressive drill-down loads its child route', () => {
+  const refIds = ['edge:internal-helper'];
+  const summary = {
+    nodes: [{ id: checkout.id, internalReferenceCount: 1, internalReferenceIds: refIds }],
+    edges: [], allEdges: [],
+  };
+  assert.equal(findInternalReferenceEdge(summary, checkout.id), null);
+  const expanded = {
+    nodes: [],
+    allEdges: [{ id: 'bundle:child-route', sourceId: 'file:checkout', targetId: 'file:helper', refIds }],
+  };
+  assert.equal(findInternalReferenceEdge(expanded, checkout.id, refIds)?.id, 'bundle:child-route');
+});
+
+test('offers an explicit binding when a proposed module path has ambiguous current matches', () => {
+  const candidates = [
+    { id: 'component:service-a', kind: 'component', name: 'Order Service A', path: 'src/order-service' },
+    { id: 'directory:service-b', kind: 'directory', name: 'Order Service B', path: 'src/order-service' },
+  ];
+  const html = designReconciliationHtml({
+    reconciliation: { nodes: {}, refs: {} },
+    results: [{
+      id: 'proposed:order-service', kind: 'module', status: 'requires-review',
+      node: { status: 'ambiguous', candidates: candidates.map(node => node.id) },
+      reason: 'The proposed module has more than one current match.',
+    }],
+  }, { ...catalog, nodes: [...catalog.nodes, ...candidates] }, { edges: [] });
+  assert.match(html, /data-design-binding="proposed:order-service"/);
+  assert.match(html, /Several current architecture nodes share this proposed path/);
+  assert.match(html, /Order Service A · Component · src\/order-service/);
+  assert.match(html, /Order Service B · Directory · src\/order-service/);
 });
 
 test('large catalogs stay bounded to the projected hierarchy and explicit search', () => {

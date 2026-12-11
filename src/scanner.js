@@ -79,6 +79,8 @@ const BUILT_INS = new Set([
  * stays stable even when a package is renamed.
  */
 export async function scan(requestedRoot, options = {}) {
+  const progress = options.onProgress;
+  progress?.({ phase: 'inventory' });
   const maxAnalyzedFileBytes = positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES);
   const maxTotalAnalyzedBytes = positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES);
   const configuredConditions = normalizeCustomConditions(options.conditions);
@@ -93,6 +95,7 @@ export async function scan(requestedRoot, options = {}) {
   let analyzedBytes = 0;
 
   for (const entry of discovered) {
+    if (files.length % 32 === 0) progress?.({ phase: 'reading', completed: files.length, total: discovered.length });
     const extension = path.extname(entry.relative).toLowerCase();
     const supportedType = SUPPORTED_EXTENSIONS.get(extension);
     const withinBudget = entry.size <= maxAnalyzedFileBytes
@@ -196,6 +199,14 @@ export async function scan(requestedRoot, options = {}) {
   }
 
   const knownFiles = new Map(files.map((file) => [file.path, file]));
+  const pathsByCaseFold = new Map();
+  for (const file of files) {
+    const key = file.path.toLowerCase();
+    const matches = pathsByCaseFold.get(key) ?? [];
+    matches.push(file.path);
+    pathsByCaseFold.set(key, matches);
+  }
+  progress?.({ phase: 'resolving', completed: files.length, total: discovered.length });
   const edges = [];
   const edgeOccurrences = new Map();
   for (const [filePath, references] of referencesByFile) {
@@ -221,6 +232,16 @@ export async function scan(requestedRoot, options = {}) {
           configuredConditions,
           reference.moduleLoad,
         );
+      if (resolution.reason === "relative-target-missing") {
+        const base = path.posix.join(path.posix.dirname(filePath), reference.specifier).toLowerCase();
+        const similar = resolveKnownBaseDetails(base, pathsByCaseFold,
+          importerConfig.config.options.moduleSuffixes?.map(suffix => suffix.toLowerCase()),
+          reference.moduleLoad !== "erased");
+        if (similar) {
+          resolution.reason = "relative-path-case-mismatch";
+          resolution.association = { kind: "case-mismatch", candidatePaths: pathsByCaseFold.get(similar.path) };
+        }
+      }
       const edgeKey = [
         filePath,
         reference.kind,
@@ -3392,6 +3413,7 @@ function importBindingGroups(importClause) {
       } else {
         bindings.push(...importClause.namedBindings.elements.map((element) => ({
           name: element.name.text,
+          ...(element.propertyName && { imported: element.propertyName.text, local: element.name.text }),
           typeOnly: true,
           explicitTypeOnly: true,
         })));
@@ -3415,6 +3437,7 @@ function importBindingGroups(importClause) {
       for (const element of importClause.namedBindings.elements) {
         (element.isTypeOnly ? typeBindings : valueBindings).push({
           name: element.name.text,
+          ...(element.propertyName && { imported: element.propertyName.text, local: element.name.text }),
           typeOnly: Boolean(element.isTypeOnly),
           explicitTypeOnly: Boolean(element.isTypeOnly),
         });

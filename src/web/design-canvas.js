@@ -17,12 +17,15 @@ export function nextDesignPosition(nodes, saved) {
 
 export function renderDesignNode(node, position, selected, warning = '') {
   const proposed = node.state === 'proposed';
+  const internal = Number(node.internalReferenceCount) || 0;
   return '<article class="design-node ' + (proposed ? 'proposed ' : '') + (selected ? 'selected' : '') +
     '" data-design-node="' + esc(node.id) + '" style="left:' + position.x + 'px;top:' + position.y + 'px">' +
     '<button type="button" class="design-node-main" data-design-select-node="' + esc(node.id) + '">' +
     '<span class="design-node-icon">' + icon(proposed ? 'sparkles' : 'box', 17) + '</span><span><strong>' +
     esc(node.name ?? node.path ?? node.id) + '</strong><small>' +
-    esc(proposed ? 'Proposed module' : words(node.kind)) + (warning ? ' · ⚠ ' + esc(warning) : '') + '</small></span></button>' +
+    esc(proposed ? 'Proposed module' : words(node.kind)) +
+    (internal ? ' · ' + internal + ' internal ' + (internal === 1 ? 'reference' : 'references') : '') +
+    (warning ? ' · ⚠ ' + esc(warning) : '') + '</small></span></button>' +
     '<button type="button" class="design-port incoming" data-design-port="target" data-node-id="' +
     esc(node.id) + '" aria-pressed="false" aria-label="Connect into ' + esc(node.name ?? node.id) + '"></button>' +
     '<button type="button" class="design-port outgoing" data-design-port="source" data-node-id="' +

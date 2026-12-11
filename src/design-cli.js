@@ -4,13 +4,14 @@ import { open, writeFile } from 'node:fs/promises';
 import { MAX_DESIGN_BYTES, validateDesign } from './design/document.js';
 import { buildDesignCatalog } from './server/design-context.js';
 import { preparePotetoContext } from './server/poteto-program.js';
-import { compareDesigns, designAction } from './server/design-review.js';
+import { assessmentContextFingerprint, compareDesigns, designAction } from './server/design-review.js';
 import { verificationCheckpoint } from './design/checkpoint.js';
 const commands = {
   show: 'show FILE', validate: 'validate FILE', compare: 'compare FILE ALTERNATIVE',
   diff: 'diff FILE --repo CHECKOUT [--confirm-repository]', verify: 'verify FILE --repo CHECKOUT [--record NEW.cthru.json] [--confirm-repository]',
   prompt: 'prompt FILE --repo CHECKOUT [--purpose investigation|implementation|follow-up] [--text] [--confirm-repository]',
-  attach: 'attach FILE RESULT.json --repo CHECKOUT --out NEW.cthru.json [--confirm-repository]',
+  attach: 'attach FILE RESULT.json --repo CHECKOUT --out NEW.cthru.json [--replace] [--confirm-repository]',
+  'remove-result': 'remove-result FILE RESULT-ID --out NEW.cthru.json',
 };
 const bad = message => Object.assign(new Error(message), { code: 'DESIGN_INVALID', exitCode: 2 });
 
@@ -46,13 +47,21 @@ export async function runDesignCli(argv) {
   const { values, positionals } = parseArgs({ args, allowPositionals:true, options:{
     repo:{type:'string'}, purpose:{type:'string'}, text:{type:'boolean'}, record:{type:'string'},
     out:{type:'string'}, 'budget-mib':{type:'string'}, scope:{type:'string',multiple:true},
-    'confirm-repository':{type:'boolean'},
+    'confirm-repository':{type:'boolean'}, replace:{type:'boolean'},
   }});
-  if (positionals.length !== (['compare','attach'].includes(command) ? 2 : 1)) throw bad(commands[command]);
+  if (positionals.length !== (['compare','attach','remove-result'].includes(command) ? 2 : 1)) throw bad(commands[command]);
   const doc = validateDesign(await readJson(positionals[0]));
   if (command === 'validate') return {valid:true, id:doc.id, revision:doc.revision, status:doc.status};
   if (command === 'show') return doc;
   if (command === 'compare') return compareDesigns(doc, await readJson(positionals[1]));
+  if (command === 'remove-result') {
+    const before = doc.agentResults.length;
+    doc.agentResults = doc.agentResults.filter(item => item.id !== positionals[1]);
+    if (doc.agentResults.length === before) throw bad('The design does not contain that agent result ID.');
+    doc.updatedAt = new Date().toISOString();
+    await saveCopy(values.out, doc);
+    return { saved:values.out, designId:doc.id, removedResultId:positionals[1] };
+  }
   const context = await preparePotetoContext('design', values.repo || '.', {
     ...(values['budget-mib'] && {budgetMiB:Number(values['budget-mib'])}), ...(values.scope && {scope:values.scope}),
   });
@@ -75,8 +84,11 @@ export async function runDesignCli(argv) {
       (catalog.stateRevision != null && result.stateRevision !== catalog.stateRevision))
       throw bad('The agent response belongs to a different design revision or source snapshot. Generate a fresh request.');
     if (!report.reconciliation.compatible) throw bad('The repository does not match the design.');
-    if (doc.agentResults.some(item => item.id === result.id)) throw bad('This agent result ID already exists.');
+    const existingIndex = doc.agentResults.findIndex(item => item.id === result.id);
+    if (existingIndex >= 0 && !values.replace) throw bad('This agent result ID already exists. Use --replace to supersede it.');
     const { designId, ...entry } = result;
+    for (const key of ['stateRevision', 'designFingerprint', 'purpose', 'source', 'author', 'summary'])
+      if (entry[key] == null) delete entry[key];
     if (entry.requirementId && !report.results.some(item => item.id === entry.requirementId))
       throw bad('The agent result names an unknown requirement.');
     if (entry.kind === 'assessment' && (!entry.requirementId || !entry.evidence?.length))
@@ -87,7 +99,10 @@ export async function runDesignCli(argv) {
         !Number.isSafeInteger(ref.endLine) || ref.startLine < 1 || ref.endLine < ref.startLine)
         throw bad('Agent evidence must refer to a source range in the current snapshot.');
     }
-    doc.agentResults.push(entry);
+    if (entry.kind === 'assessment')
+      entry.assessmentFingerprint = assessmentContextFingerprint(doc, entry, catalog);
+    if (existingIndex >= 0) doc.agentResults.splice(existingIndex, 1, entry);
+    else doc.agentResults.push(entry);
     doc.updatedAt = new Date().toISOString();
     await saveCopy(values.out, doc);
     return { saved:values.out, designId, resultId:entry.id };

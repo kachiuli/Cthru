@@ -158,10 +158,15 @@ try {
   await send('Page.navigate', {
     url: `http://127.0.0.1:${server.address().port}`,
   });
-  await waitFor(
-    () => evaluate('!!document.querySelector(".arch-node.can-open")'),
-    'an expandable architecture node',
-  );
+  try {
+    await waitFor(
+      () => evaluate('!!document.querySelector(".arch-node.can-open")'),
+      'an expandable architecture node',
+    );
+  } catch (error) {
+    const diagnostic = await evaluate(`({ text:document.body.innerText.slice(0,1200), html:document.querySelector('#app')?.innerHTML.slice(0,1200) })`);
+    throw new Error(error.message + '\nBrowser state: ' + JSON.stringify(diagnostic));
+  }
 
   const nodeId = await evaluate('document.querySelector(".arch-node.can-open").dataset.nodeId');
   const nodeSelector = `.arch-node[data-node-id="${nodeId}"]`;
@@ -228,7 +233,30 @@ try {
   );
   assert.equal((await mapState()).focus, nodeId);
 
-  console.log('Back and Forward restored focus, selection, pan and zoom. An omitted external dependency opened with its source reference.');
+  assert.equal(await evaluate(`fetch('/api/browser-state').then(response => response.json()).then(state =>
+    state.snapshot.files.every(file => file.symbols.length === 0))`), true);
+  await evaluate('document.querySelector("[data-action=search]").click()');
+  await evaluate(`(() => { const input = document.querySelector('#search-query'); input.value = 'start';
+    input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'start'})); })()`);
+  await waitFor(
+    () => evaluate(`!!document.querySelector('#search-results [data-kind=symbol]')`),
+    'server-backed declaration search',
+  );
+  await evaluate(`[...document.querySelectorAll('#search-results [data-kind=symbol]')]
+    .find(button => button.querySelector('strong')?.textContent === 'start').click()`);
+  try {
+    await waitFor(
+      () => evaluate(`location.hash.includes('selection=symbol') &&
+        document.querySelector('.inspector-body')?.textContent.includes('value: string')`),
+      'searched declaration detail',
+    );
+  } catch (error) {
+    const state = await evaluate(`({hash:location.hash, inspector:document.querySelector('.inspector-body')?.innerText,
+      dialog:document.querySelector('dialog')?.innerText})`);
+    throw new Error(error.message + '\nDeclaration state: ' + JSON.stringify(state));
+  }
+
+  console.log('Back and Forward restored focus, selection, pan and zoom. An omitted external dependency and a deferred declaration search opened with source detail.');
   await send('Browser.close').catch(() => {});
 } finally {
   socket?.close();

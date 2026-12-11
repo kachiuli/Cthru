@@ -19,6 +19,29 @@ test('a portable Checkout design finds a selective redirect, preserves receipts 
   const cli = (command, file, ...args) => runDesignCli([command,file,'--repo',repo,'--confirm-repository',...args]);
   const original = await cli('verify', spec);
   assert.equal(original.reconciliation.compatible, true);
+  const assessmentPath = path.join(base, 'assessment.json');
+  const attachedPath = path.join(base, 'attached.cthru.json');
+  const replacedPath = path.join(base, 'replaced.cthru.json');
+  const removedPath = path.join(base, 'removed.cthru.json');
+  const assessment = {
+    id:'assessment:receipt-preservation', kind:'assessment', requirementId:'change:keep-receipts',
+    outcome:'supported', text:'The direct receipt lookup remains present.', designId:original.designId,
+    designRevision:original.designRevision, designFingerprint:original.designFingerprint,
+    snapshotRevision:original.snapshotRevision, stateRevision:original.stateRevision,
+    evidence:[{fileId:'file:checkout%2Fcheckout.js',startLine:1,endLine:2}],
+    createdAt:'2026-12-10T00:00:00.000Z',
+  };
+  await writeFile(assessmentPath, JSON.stringify(assessment));
+  await cli('attach', spec, assessmentPath, '--out', attachedPath);
+  const attached = JSON.parse(await readFile(attachedPath, 'utf8'));
+  assert.match(attached.agentResults[0].assessmentFingerprint, /^sha256:/);
+  await writeFile(assessmentPath, JSON.stringify({ ...assessment, outcome:'contradicted', text:'Review found a conflict.' }));
+  await cli('attach', attachedPath, assessmentPath, '--replace', '--out', replacedPath);
+  const replaced = JSON.parse(await readFile(replacedPath, 'utf8'));
+  assert.equal(replaced.agentResults.length, 1);
+  assert.equal(replaced.agentResults[0].outcome, 'contradicted');
+  await runDesignCli(['remove-result', replacedPath, assessment.id, '--out', removedPath]);
+  assert.equal(JSON.parse(await readFile(removedPath, 'utf8')).agentResults.length, 0);
   const status = (report, id) => report.results.find(item => item.id === id)?.status;
   assert.equal(status(original, 'change:keep-receipts'), 'implemented');
   assert.equal(status(original, 'change:route-orders'), 'outstanding');

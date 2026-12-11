@@ -244,7 +244,35 @@ function unexplainedResponsibility(item) {
 }
 
 function unexplainedConnection(item) {
-  return `<section class="agent-empty"><span>${icon("bot", 15)} No communication contract recorded</span><p>The extracted dependency remains visible below. Ask the coding agent to investigate a call, request, event, or data-access contract when the source supports one.</p>${button("Prepare contract request", "contract-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
+  return `<section class="agent-empty"><span>${icon("bot", 15)} No contract attached to this dependency</span><p>The import remains an extracted source fact. Related investigated operations appear separately when their endpoints and evidence match this route.</p>${button("Prepare contract request", "contract-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
+}
+
+function relatedInvestigatedOperations(view, item, idx) {
+  if (item.kind !== "edge" && (item.kind !== "connection" || item.record.origin === "agent")) return "";
+  const extracted = item.kind === "edge"
+    ? [item.record]
+    : (item.record.members ?? []).map(id => idx.get("edge", id)?.record).filter(Boolean);
+  const sourceFiles = new Set(extracted.map(record => record.sourceId).filter(Boolean));
+  const targetFiles = new Set(extracted.map(record => record.targetId).filter(Boolean));
+  if (!sourceFiles.size || !targetFiles.size) return "";
+  const touches = (nodeId, expected) => idx.filesForNode(nodeId).some(fileId => expected.has(fileId));
+  const related = (view.agentAnalysis?.relationships ?? []).filter(record =>
+    CONTRACT_TYPES.has(record.type) && record.targetId && record.evidence?.length && record.basis !== "unresolved" &&
+    touches(record.sourceId, sourceFiles) && touches(record.targetId, targetFiles)
+  );
+  if (!related.length) return "";
+  const shown = related.slice(0, 6).map(record => {
+    const relationship = idx.get("relationship", record.id);
+    const source = lookupItem(idx, record.sourceId);
+    const target = lookupItem(idx, record.targetId);
+    const route = `${source?.title ?? record.sourceId} → ${target?.title ?? record.targetId}`;
+    return `<details class="contract-member"><summary>${badge(words(record.type), "blue")}<strong>${esc(record.operation || record.description)}</strong>${record.stale ? badge("Needs refresh", "amber") : ""}</summary><p>${esc(route)}</p>${evidenceList(record.evidence, idx)}${relationship ? itemLink(relationship, "Inspect this investigated operation") : ""}</details>`;
+  }).join("");
+  const remaining = related.length - Math.min(related.length, 6);
+  return section("Related investigated operations",
+    `<p>These source-backed records share this dependency route. The import alone does not prove that an operation runs.</p>${shown}` +
+    (remaining ? `<p>${remaining} more related operations are available in Static analysis.</p>` : ""),
+    "related-operations");
 }
 
 function endpointMembership(record, item, selected, idx) {
@@ -434,6 +462,14 @@ function structuralFacts(item, idx, view, subjects) {
     );
     html += dependencyContext(snapshot.edges, ids, idx);
     if (item.kind === "package") html += declaredPackages(record, snapshot, ids);
+    const configs = (snapshot.warnings ?? []).filter(warning =>
+      ["config-error", "config-extends-skipped", "config-reference-skipped"].includes(warning.code) &&
+      ids.has(`file:${encodeURIComponent(warning.path)}`));
+    if (configs.length) {
+      html += section("Compiler configuration needs investigation", configs.map(warning =>
+        `<p>${esc(warning.message)}</p>` + sourceButton({ fileId: `file:${encodeURIComponent(warning.path)}` }, idx, warning.path)
+      ).join("") + "<p>Some dependency targets may be unknown. Review the cited configuration with your coding agent.</p>");
+    }
     if (item.kind === "package" && record.publicExports?.length) {
       const exports = record.publicExports.map((entry) => row(
         entry.key, entry.targets.map(({ target, conditions }) =>
@@ -553,6 +589,10 @@ function structuralFacts(item, idx, view, subjects) {
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;
+    if (association?.kind === "case-mismatch") {
+      html += section("Check the spelling of this import", "<p>Path capitalization must match on case-sensitive filesystems. The inventory contains these possible matches.</p>" +
+        list(association.candidatePaths));
+    }
     const context = record.conditionContext;
     if (context) {
       html += section("Importing environment",
@@ -737,6 +777,7 @@ export function inspector(view, item, idx) {
   );
   const facts = structuralFacts(item, idx, view, fileIds);
   const contracts = renderContracts(view, item, idx, fileIds);
+  const relatedOperations = relatedInvestigatedOperations(view, item, idx);
   const primaryAnalysis = item.kind === "relationship"
       ? agentRelationship(item.record, idx)
       : item.kind === "connection" && item.record.origin === "agent"
@@ -760,7 +801,7 @@ export function inspector(view, item, idx) {
   const structureFirst = item.kind === "edge" ||
     (item.kind === "connection" && item.record.origin !== "agent");
   const mainContent = structureFirst
-    ? `<div class="fact-label"><span></span> Dependency evidence</div>${facts}${primaryAnalysis}${contracts.html}`
+    ? `<div class="fact-label"><span></span> Dependency evidence</div>${facts}${relatedOperations}${primaryAnalysis}${contracts.html}`
     : `${primaryAnalysis}${contracts.hasContracts ? contracts.html : ""}` +
       `<div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}` +
       (contracts.hasContracts ? "" : contracts.html);

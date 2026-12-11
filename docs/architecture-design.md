@@ -37,6 +37,6 @@ A matching filename or module name alone does not establish implementation. Stru
 
 ## Agent portability
 
-A coding agent can validate and inspect a design without the browser. The design contains the architectural objective, selected observed references, requested endpoints, preserved behaviour, applicable rule IDs and prior verification. Generated prompts omit layout fields. Agent results identify the design revision, repository snapshot and workspace state used to produce them, so Cthru can flag outdated output after any of those changes. Imported assessment ranges are checked against the current catalog before they can affect verification.
+A coding agent can validate and inspect a design without the browser. The design contains the architectural objective, selected references, requested endpoints, preserved behaviour, rule IDs and prior verification. Generated prompts omit layout fields. The attachment step checks the design, source and workspace revisions. New assessments also carry an `assessmentFingerprint` covering the assessed requirement, cited source and linked rules. On reopening, Cthru uses this fingerprint and checks the current citation ranges. Refined prompts and older assessments retain their revision-based checks.
 
 The document contains repository-relative paths and compact evidence ranges. It excludes source text, credentials, absolute checkout paths and Cthru workspace paths.

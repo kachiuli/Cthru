@@ -32,6 +32,21 @@ function typescriptTarget(root, importer, specifier, options) {
   return resolved ? path.relative(root, resolved).replaceAll("\\", "/") : null;
 }
 
+test("case-only relative import mismatches retain the actual source spelling without establishing a dependency", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-case-sensitive-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "src/app.ts", "import './foo.js';\nimport './absent.js';\nimport './Foo.js';\n");
+  await write(root, "src/Foo.ts", "export const value = 1;\n");
+  const { edges } = await scanRepository(root);
+  const mismatched = edges.find(edge => edge.specifier === "./foo.js");
+  assert.equal(mismatched.resolution, "unresolved");
+  assert.equal(mismatched.targetId, null);
+  assert.equal(mismatched.reason, "relative-path-case-mismatch");
+  assert.deepEqual(mismatched.association.candidatePaths, ["src/Foo.ts"]);
+  assert.equal(edges.find(edge => edge.specifier === "./absent.js").reason, "relative-target-missing");
+  assert.equal(edges.find(edge => edge.specifier === "./Foo.js").to, "src/Foo.ts");
+});
+
 test("runtime relative imports select implementations while erased imports may select declarations", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-runtime-relative-"));
   t.after(() => rm(root, { recursive: true, force: true }));

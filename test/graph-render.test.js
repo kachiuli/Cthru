@@ -487,7 +487,32 @@ test("keeps a selected node's neighborhood legible in a busy canvas", () => {
   assert.match(markup, /arch-edge edge-agent focus-related/);
   assert.match(markup, /arch-edge edge-agent focus-muted/);
   assert.match(markup, /POST \/a\/very\/long\/operation\/name\/that\/would\/dominate\/the\/canvas\/label/);
-  assert.match(markup, /POST \/a\/very\/long\/operation\/name\/that\/would\/dominate\/…/);
+  assert.match(markup, />requests · 1<\/text>/);
+  assert.doesNotMatch(markup, />POST \/a\/very\/long\/operation\/name\/that\/would\/dominate\/…<\/text>/);
+});
+
+test("hides a concise canvas label that would cover a node while preserving its full accessible detail", () => {
+  const model = graph(
+    [
+      { id: "source", title: "Source" },
+      { id: "middle", title: "Middle" },
+      { id: "target", title: "Target" },
+    ],
+    [{
+      id: "dependency", source: "source", target: "target", type: "runtime import",
+      origin: "extracted", members: ["edge:one"], count: 3,
+    }],
+  );
+  const positions = new Map([
+    ["source", { x: 0, y: 0, width: 100, height: 80 }],
+    ["middle", { x: 220, y: 0, width: 100, height: 80 }],
+    ["target", { x: 440, y: 0, width: 100, height: 80 }],
+  ]);
+  const [record] = edgeRenderRecords(model, { positions, width: 540, height: 80 });
+  assert.equal(record.visualLabel, "imports · 3");
+  assert.equal(record.labelCollision, true);
+  assert.match(record.ariaLabel, /Source to Target/);
+  assert.match(record.label, /3 runtime import references/i);
 });
 
 test("uses stable concise node names without hiding semantic responsibilities", () => {

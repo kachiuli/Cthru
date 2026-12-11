@@ -1,0 +1,45 @@
+export interface Binding {
+  imported?: string;
+  name?: string;
+  local?: string;
+  exported?: string;
+  typeOnly?: boolean;
+  explicitTypeOnly?: boolean;
+}
+
+export interface Citation {
+  fileId: string;
+  startLine: number;
+  endLine?: number;
+}
+
+export interface ContractSide {
+  summary?: string;
+  evidence?: Citation[];
+}
+
+/** Shared fields used to describe observed dependencies and verify a portable design. */
+export interface DependencyReference {
+  type?: string;
+  kind?: string;
+  sourceId?: string | null;
+  targetId?: string | null;
+  sourcePath?: string;
+  targetPath?: string;
+  path?: string;
+  specifier?: string;
+  operation?: string;
+  description?: string;
+  bindings?: Array<string | Binding>;
+  bindingNames?: string[];
+  typeOnly?: boolean;
+  moduleLoad?: string;
+  resolution?: string;
+  line?: number;
+  inputs?: string | string[];
+  outputs?: string | string[];
+  effects?: string | string[];
+  errors?: string | string[];
+  evidence?: Citation[];
+  contractSides?: {source?: ContractSide; target?: ContractSide};
+}

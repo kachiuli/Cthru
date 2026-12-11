@@ -7,12 +7,13 @@ const filesByCheckout = new Map();
 
 export function showDesignEditor(placeholder, options) {
   const { view, idx, focus, selected, mode } = options;
-  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.stateRevision, options.allAreas, options.includeExternal]);
+  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.stateRevision, options.allAreas,
+    options.includeExternal, options.nodeLimit]);
   const selection = JSON.stringify([focus.id, selected.id, mode]);
   if (active?.key === key) {
     placeholder.replaceWith(active.host);
-    if (selection !== active.selection)
-      active.controller?.setFocus?.(focus.id, mode, selected.id);
+    if (selection !== active.selection || options.entryFocusId)
+      active.controller?.setFocus?.(options.entryFocusId || focus.id, mode, selected.id);
     active.selection = selection;
     return;
   }
@@ -20,15 +21,41 @@ export function showDesignEditor(placeholder, options) {
   const entry = { key, host: placeholder, selection };
   active = entry;
   const projections = new Map();
-  function project(areaId, hierarchy = mode, showAll = options.allAreas) {
-    const cacheKey = JSON.stringify([areaId, hierarchy, showAll]);
+  function project(areaId, hierarchy = mode, showAll = options.allAreas, nodeLimit = options.nodeLimit ?? 30) {
+    const cacheKey = JSON.stringify([areaId, hierarchy, showAll, nodeLimit]);
     if (!projections.has(cacheKey)) {
       if (projections.size > 8) projections.clear();
       projections.set(cacheKey, projectGraph({ snapshot: view.snapshot, analysis: view.agentAnalysis, idx,
         focus: idx.getAny(areaId) || idx.root, mode: hierarchy, overview: showAll ? 'all' : 'main',
-        includeExternal:options.includeExternal, maxNodes: 30 }));
+        includeExternal:options.includeExternal, maxNodes: nodeLimit }));
     }
     return projections.get(cacheKey);
+  }
+  function catalogScope(areaId, hierarchy = mode, showAll = options.allAreas, design = null,
+    nodeLimit = options.nodeLimit ?? 30) {
+    const graph = project(areaId, hierarchy, showAll, nodeLimit);
+    const nodeIds = new Set(graph.nodes.map(node => node.id));
+    const refIds = new Set(graph.edges.flatMap(edge => edge.members ?? []));
+    for (const id of Object.keys(design?.baseline?.nodes ?? {})) nodeIds.add(id);
+    for (const id of Object.keys(design?.baseline?.refs ?? {})) refIds.add(id);
+    for (const change of design?.changes ?? []) {
+      for (const id of change.refIds ?? []) refIds.add(id);
+      if (change.sourceId) nodeIds.add(change.sourceId);
+      if (change.targetId) nodeIds.add(change.targetId);
+    }
+    return { nodeIds: [...nodeIds], refIds: [...refIds] };
+  }
+  const loadCatalog = (areaId = focus.id, hierarchy = mode, showAll = options.allAreas, design = null,
+    nodeLimit = options.nodeLimit ?? 30) =>
+    options.request('design-catalog', { scope: catalogScope(areaId, hierarchy, showAll, design, nodeLimit) });
+  const endpointKinds = new Set(['repository', 'group', 'package', 'component', 'directory', 'file', 'symbol']);
+  async function searchCatalog(query, limit = 40) {
+    const result = await options.request('query', { collection: 'nodes', query, offset: 0, limit });
+    const ids = result.items.filter(item => endpointKinds.has(item.kind)).map(item => item.id);
+    const catalog = ids.length
+      ? await options.request('design-catalog', { scope: { nodeIds: ids, refIds: [], exactNodes: true } })
+      : null;
+    return { catalog, ids, hasMore: Boolean(result.hasMore), matched: result.matched };
   }
   function filesFor(repository, checkDocument, recoveryOptions = {}) {
     let session = filesByCheckout.get(view.repositoryId);
@@ -38,7 +65,7 @@ export function showDesignEditor(placeholder, options) {
     } else session.setChecker(checkDocument);
     return session;
   }
-  Promise.resolve(mountDesignEditor(placeholder, { ...options, project, filesFor })).then(controller => {
+  Promise.resolve(mountDesignEditor(placeholder, { ...options, project, filesFor, loadCatalog, searchCatalog })).then(controller => {
     if (active === entry) entry.controller = controller;
     else controller?.destroy();
   }).catch(error => { placeholder.textContent = error.message; });

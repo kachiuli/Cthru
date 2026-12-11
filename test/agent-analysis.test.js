@@ -630,7 +630,9 @@ test('legacy records retain verified structural roles and stale uncertain semant
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === 'group:legacy').stale, true);
 });
 
-test('analysis submission rejects a source edit made while evidence is being verified', async (t) => {
+for (const refresh of [false, true]) test(
+  refresh ? 'a concurrent refresh cannot attach old evidence to the new snapshot'
+    : 'analysis submission rejects a source edit made while evidence is being verified', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-analysis-precommit-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const repository = path.join(temporary, 'subject');
@@ -678,8 +680,9 @@ test('analysis submission rejects a source edit made while evidence is being ver
     new Promise((_, reject) => setTimeout(() => reject(new Error('Evidence hook was not reached.')), 1_000)),
   ]);
   await writeFile(endpointPath, 'export const endpoint = 2;\n');
+  if (refresh) await workspace.refresh();
   resumeEvidence();
-  await assert.rejects(submission, (error) => error.code === 'WORKTREE_STALE');
+  await assert.rejects(submission, (error) => error.code === (refresh ? 'STATE_STALE' : 'WORKTREE_STALE'));
   assert.equal(workspace.state().agentAnalysis.roles.length, 0);
 });
 

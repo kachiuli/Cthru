@@ -44,21 +44,17 @@ const state = {
 test('compact browser state preserves navigation identities and completeness without heavy detail', () => {
   const compact = compactBrowserState(state);
   const file = compact.snapshot.files[0];
-  const compactSymbol = file.symbols[0];
   const compactEdge = compact.snapshot.edges[0];
   assert.equal(compact.snapshot.compiler.subjectDeclaration, '6.0.0');
   assert.equal(compact.snapshot.declarationCount, 1);
   assert.equal(compact.snapshot.importReferenceCount, 1);
   assert.equal(compact.snapshot.files.length, state.snapshot.files.length);
   assert.equal(compact.snapshot.edges.length, state.snapshot.edges.length);
-  assert.equal(file.symbols.length, state.snapshot.files[0].symbols.length);
+  assert.equal(file.symbols.length, 0);
   assert.deepEqual(compact.snapshot.coverage, state.snapshot.coverage);
   assert.equal(compact.verificationRuns, state.verificationRuns);
   assert.equal(file.symbolCount, 1);
   assert.equal(file.exportCount, 1);
-  assert.equal(compactSymbol.id, symbol.id);
-  assert.equal(compactSymbol.name, symbol.name);
-  assert.equal(compactSymbol.signature, undefined);
   assert.equal(compactEdge.id, edge.id);
   assert.deepEqual(compactEdge.bindingNames, ['store']);
   assert.equal(compactEdge.moduleLoad, 'uncertain');
@@ -68,7 +64,16 @@ test('compact browser state preserves navigation identities and completeness wit
   assert.ok(JSON.stringify(compact).length < JSON.stringify(state).length);
 });
 
-test('a compact map opens a class with its declared methods and leaves unrelated functions outside', () => {
+test('compact browser state retains only declaration identities used by saved analysis', () => {
+  const fixture = structuredClone(state);
+  fixture.agentAnalysis.roles = [{ nodeId: symbol.id, title: 'Reader', responsibility: 'Loads records.' }];
+  const compact = compactBrowserState(fixture);
+  assert.deepEqual(compact.snapshot.files[0].symbols.map(item => item.id), [symbol.id]);
+  assert.equal(compact.snapshot.files[0].symbols[0].signature, undefined);
+  assert.deepEqual(compact.snapshot.files[1].symbols, []);
+});
+
+test('a file detail opens a class with its declared methods and leaves unrelated functions outside', () => {
   const fixture = structuredClone(state);
   const [reader] = fixture.snapshot.files;
   const owner = { id: 'symbol:Reader', name: 'Reader', kind: 'class', startLine: 1, endLine: 15 };
@@ -77,6 +82,9 @@ test('a compact map opens a class with its declared methods and leaves unrelated
   reader.symbols = [owner, method, outside];
   const { snapshot, agentAnalysis: analysis } = compactBrowserState(fixture);
   const idx = buildIndex(snapshot, analysis);
+  applyBrowserDetail(browserDetail(fixture, {
+    kind: 'file', id: reader.id, revision: fixture.snapshot.revision,
+  }), idx.get('file', reader.id), idx);
   const graph = (id) => projectGraph({ snapshot, analysis, idx, focus: idx.getAny(id) });
   const fileLevel = graph(reader.id);
   assert.equal(fileLevel.nodes.find((node) => node.id === owner.id).childLabel, '1 declaration');
@@ -97,7 +105,8 @@ test('browser details return one revision-pinned declaration or dependency contr
   assert.equal(selectedSymbol.fileId, 'file:reader');
   const selectedFile = browserDetail(state, { kind: 'file', id: 'file:reader', revision: state.snapshot.revision });
   assert.equal(selectedFile.file.configContext.path, 'tsconfig.json');
-  assert.equal(selectedFile.file.symbols, undefined);
+  assert.equal(selectedFile.file.symbols.length, 1);
+  assert.equal(selectedFile.file.symbols[0].signature, undefined);
   assert.equal(selectedFile.file.symbolCount, 1);
   const selectedEdge = browserDetail(state, { kind: 'edge', id: edge.id, revision: state.snapshot.revision });
   assert.deepEqual(selectedEdge.edge.bindings, edge.bindings);
@@ -105,9 +114,13 @@ test('browser details return one revision-pinned declaration or dependency contr
   assert.throws(() => browserDetail(state, { kind: 'edge', id: edge.id, revision: 'sha256:stale' }), /snapshot changed/i);
 });
 
-test('a compact declaration is hydrated in place without losing navigation stubs', () => {
+test('file detail adds declaration identities before the selected declaration is hydrated', () => {
   const overview = compactBrowserState(state);
   const idx = buildIndex(overview.snapshot, overview.agentAnalysis);
+  assert.equal(idx.get('symbol', symbol.id), undefined);
+  applyBrowserDetail(browserDetail(state, {
+    kind: 'file', id: 'file:reader', revision: state.snapshot.revision,
+  }), idx.get('file', 'file:reader'), idx);
   const compactItem = idx.get('symbol', symbol.id);
   assert.equal(compactItem.record.signature, undefined);
   const detail = browserDetail(state, {
@@ -137,7 +150,17 @@ test('browser endpoints share one compact snapshot and bounded detail service', 
   assert.equal(overviewResponse.status, 200);
   const overview = await overviewResponse.json();
   assert.equal(overview.snapshot.files[0].detailState, 'summary');
-  assert.equal(overview.snapshot.files[0].symbols[0].signature, undefined);
+  assert.equal(overview.snapshot.files[0].symbols.length, 0);
+
+  const fileResponse = await fetch(base + '/api/browser-detail', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: state.snapshot.revision, kind: 'file', id: 'file:reader' }),
+  });
+  assert.equal(fileResponse.status, 200);
+  const fileDetail = await fileResponse.json();
+  assert.equal(fileDetail.file.symbols[0].id, symbol.id);
+  assert.equal(fileDetail.file.symbols[0].signature, undefined);
 
   const detailResponse = await fetch(base + '/api/browser-detail', {
     method: 'POST',

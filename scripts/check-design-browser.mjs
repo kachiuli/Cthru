@@ -7,12 +7,16 @@ import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { createWorkspace } from '../src/server/workspace.js';
 import { createApp } from '../src/server/http.js';
+import { runDesignCli } from '../src/design-cli.js';
 
 const temp = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-browser-'));
 const subject = path.join(temp, 'subject');
 const downloads = path.join(temp, 'downloads');
 await cp(new URL('../examples/checkout/subject/', import.meta.url), subject, { recursive: true });
 await mkdir(downloads);
+await mkdir(path.join(subject, 'unused'));
+await writeFile(path.join(subject, 'unused/never-opened.js'),
+  'export function neverOpenedTarget(value) { return value; }\n');
 const candidates = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'];
 let chrome;
@@ -148,7 +152,7 @@ async function session(perform, {prepare, explore} = {}) {
     await click('[data-action=page][data-id="Architecture design"]');
     await until(()=>ev('!!document.querySelector(".design-workspace")'),'design editor');
     const expectConfirmation = (message, accept) => { expectedConfirmation = {message, accept}; };
-    await perform({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,importFile,screenshot,send,expectConfirmation});
+    await perform({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,importFile,screenshot,send,expectConfirmation,workspace});
     assert.ok(!expectedConfirmation, 'An expected confirmation must actually appear');
   } finally {
     socket?.close();
@@ -165,6 +169,7 @@ const downloaded = async count => until(async()=>{
 },'saved portable file');
 let draftFile;
 let completeFile;
+let verifiedFile;
 async function submitCheckoutTrace(workspace) {
   const state = workspace.state();
   const file = path => state.snapshot.files.find(item => item.path === path);
@@ -178,6 +183,9 @@ async function submitCheckoutTrace(workspace) {
     {id:'relationship:store-example-order', sourceId:endpoint(checkout,'checkout'), targetId:endpoint(storage,'submitOrder'),
       operation:'Store the submitted order', description:'Checkout delegates the order to the storage function and returns its result.',
       evidence:[citation(checkout,4,6),citation(storage,3,7)]},
+    {id:'relationship:retrieve-example-receipt', sourceId:endpoint(checkout,'receipt'), targetId:endpoint(storage,'readReceipt'),
+      operation:'Retrieve the saved receipt', description:'Checkout delegates receipt lookup to the storage function.',
+      evidence:[citation(checkout,8,10),citation(storage,9,11)]},
   ].map(record => ({...record, type:'call', basis:'inferred'}));
   await workspace.submitAnalysis({schemaVersion:1,repositoryId:state.repositoryId,stateRevision:state.stateRevision,
     snapshotRevision:state.snapshot.revision,relationships:steps});
@@ -205,9 +213,22 @@ async function exploreCheckout({ev, click}) {
   await click('[data-source-step="1"][data-citation="0"]');
   await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("return submitOrder(order)"))'), 'cited Checkout implementation');
   await click('#dialog [data-action=close]');
+  await click('.connections [data-action=trace-workflow]');
+  await click('[data-step="relationship:retrieve-example-receipt"]');
+  await click('[data-source-step="0"][data-citation="0"]');
+  await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("readReceipt"))'), 'cited receipt implementation');
+  await click('#dialog [data-action=close]');
 }
 try {
   await session(async({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,screenshot,send})=>{
+    await action('add-dependency');
+    assert.equal(await ev('Array.from(document.querySelectorAll("select[name=targetId] option"),o=>o.textContent).some(x=>x.includes("neverOpenedTarget"))'), false,
+      'A declaration outside the visible area is not shipped in the opening design catalog');
+    await ev('(()=>{const x=document.querySelector("[data-design-endpoint-search=targetId]");x.value="neverOpenedTarget";x.dispatchEvent(new Event("input",{bubbles:true}))})()');
+    await until(()=>ev('Array.from(document.querySelectorAll("select[name=targetId] option"),o=>o.textContent).some(x=>x.includes("neverOpenedTarget"))'),
+      'whole-repository endpoint search');
+    assert.match(await ev('document.querySelector("[data-design-endpoint-status=targetId]").textContent'), /repository match/);
+    await action('cancel-form');
     await ev('document.querySelector("[data-design-action=add-module]").focus()');
     await action('add-module');
     assert.equal(await ev('document.querySelector(".design-popover")?.getAttribute("role")'),'dialog');
@@ -291,7 +312,10 @@ try {
       'Selected endpoint handles expose a 28px pointer target');
     await action('redirect');
     await form('redirect',{targetId:proposed});
+    await ev('(()=>{const x=document.querySelector("textarea[name=objective]");x.value="keep receipt retrieval direct";x.dispatchEvent(new Event("input",{bubbles:true}))})()');
     await click('[data-design-mode=changes]');
+    assert.equal(await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.intent.objective'),
+      'keep receipt retrieval direct','Switching design views preserves pending design text');
     const routes = await ev('document.querySelectorAll(".design-edge").length');
     assert.ok(routes >= 2, 'Changes shows the removed route and its replacement');
     await action('undo'); await action('redo');
@@ -336,7 +360,7 @@ try {
     const proposed=await until(()=>ev('document.querySelector(".design-node.proposed")?.dataset.designNode'),'imported module');
     await action('add-dependency');
     await form('dependency',{sourceId:proposed,targetId:'file:storage%2Fstorage.js',type:'runtime-import',description:'Submit orders through the storage adapter.'});
-    await form('intent',{status:'ready',objective:'Route order submission through the service.',preserve:'Keep receipt retrieval direct and run node check.mjs.'});
+    await form('intent',{status:'ready',objective:'keep receipt retrieval direct',preserve:'Keep receipt retrieval direct and run node check.mjs.'});
     await click('[data-design-select-node="'+CSSescape(proposed)+'"]');
     await ev('document.querySelector("textarea[name=scope]").value="Checkout and order submission"');
     await ev('document.querySelector("form[data-design-form=module] textarea[name=notes]").value="Pending inline module note"');
@@ -347,6 +371,7 @@ try {
     const complete=JSON.parse(await readFile(alternative,'utf8'));
     assert.equal(complete.changes.length,2);
     assert.equal(complete.status,'ready');
+    assert.equal(complete.intent.objective,'keep receipt retrieval direct');
     assert.equal(complete.intent.scope,'Checkout and order submission');
     assert.equal(complete.modules[0].notes,'Pending inline module note');
     assert.match(complete.intent.preserve,/receipt/);
@@ -371,24 +396,71 @@ try {
     assert.match(continued.preserve,/receipt retrieval/);
     console.log('Restored notes, layout and references. Save As preserved the first draft and the handoff included receipt retrieval.');
   });
+  const checkoutPath = path.join(subject, 'checkout/checkout.js');
+  const originalCheckout = await readFile(checkoutPath, 'utf8');
+  const oldImport = "import { submitOrder } from '../storage/storage.js';";
+  assert.ok(originalCheckout.includes(oldImport));
+  await mkdir(path.join(subject, 'services'));
+  await writeFile(path.join(subject, 'services/order-service.js'), "export { submitOrder } from '../storage/storage.js';\n");
+  await writeFile(checkoutPath, originalCheckout.replace(oldImport, "import { submitOrder } from '../services/order-service.js';"));
+  const receiptsPass = () => assert.match(execFileSync(process.execPath, ['check.mjs'], {cwd:subject,encoding:'utf8'}), /receipt retrieval/);
+  receiptsPass();
+  const completedDesign = JSON.parse(await readFile(completeFile, 'utf8'));
+  const serviceRequirementId = completedDesign.modules.find(module => module.path === 'services/order-service.js')?.id;
+  assert.ok(serviceRequirementId, 'The completed design retains its proposed service requirement');
+  const assessedReport = await runDesignCli(['verify', completeFile, '--repo', subject, '--confirm-repository']);
+  const assessmentPath = path.join(temp, 'service-assessment.json');
+  const assessedFile = path.join(temp, 'receipt-specific-assessed.cthru.json');
+  const assessment = {
+    id:'assessment:order-service-responsibility', kind:'assessment', requirementId:serviceRequirementId,
+    outcome:'supported', text:'The service forwards order submission to the storage adapter.',
+    designId:assessedReport.designId, designRevision:assessedReport.designRevision,
+    designFingerprint:assessedReport.designFingerprint, snapshotRevision:assessedReport.snapshotRevision,
+    evidence:[{fileId:'file:services%2Forder-service.js',startLine:1,endLine:1}],
+    createdAt:'2026-12-10T00:00:00.000Z',
+  };
+  if (assessedReport.stateRevision != null) assessment.stateRevision = assessedReport.stateRevision;
+  await writeFile(assessmentPath, JSON.stringify(assessment));
+  await runDesignCli(['attach', completeFile, assessmentPath, '--repo', subject, '--confirm-repository', '--out', assessedFile]);
+  completeFile = assessedFile;
   // Implement only the saved redirect in this disposable subject, then check the
   // actual browser report before and after a passing-but-regressed implementation.
-  await session(async({ev, action, importFile}) => {
+  await session(async({ev, click, action, importFile, workspace}) => {
     await importFile(completeFile);
-    const checkoutPath = path.join(subject, 'checkout/checkout.js');
-    const original = await readFile(checkoutPath, 'utf8');
-    const oldImport = "import { submitOrder } from '../storage/storage.js';";
-    assert.ok(original.includes(oldImport));
-    await mkdir(path.join(subject, 'services'));
-    await writeFile(path.join(subject, 'services/order-service.js'), "export { submitOrder } from '../storage/storage.js';\n");
-    await writeFile(checkoutPath, original.replace(oldImport, "import { submitOrder } from '../services/order-service.js';"));
-    const receiptsPass = () => assert.match(execFileSync(process.execPath, ['check.mjs'], {cwd:subject,encoding:'utf8'}), /receipt retrieval/);
-    receiptsPass();
-    await action('rescan');
     await until(() => ev('document.querySelectorAll(".design-report .design-change-state.implemented").length >= 2'), 'implemented import routes');
     assert.match(await ev('document.querySelector(".design-report").innerText'), /submitOrder/);
+    assert.doesNotMatch(await ev('document.querySelector(".design-agent-result").textContent'), /Needs refresh/);
+    const state = workspace.state();
+    await workspace.saveRule([
+      'id: unrelated-docs-rule',
+      'title: Keep documentation focused',
+      'requirement: Documentation should remain focused.',
+      'categories: [Prose]',
+      'scope:',
+      '  include: [docs/**]',
+      '  exclude: []',
+      'rationale: This unrelated rule exercises targeted design-assessment freshness.',
+    ].join('\n'), null, null, state.stateRevision);
+    await click('[data-action=refresh]');
+    await until(() => ev('document.querySelector("#notice")?.innerText.includes("Loaded saved analysis and workspace rules")'),
+      'workspace refresh after unrelated rule edit');
+    const assessmentAfterRule = await ev('document.querySelector(".design-agent-result")?.textContent || null');
+    assert.ok(assessmentAfterRule, 'The imported assessment remains visible after refreshing browser state.');
+    assert.doesNotMatch(assessmentAfterRule, /Needs refresh/,
+      'An unrelated rule edit does not invalidate cited design evidence');
     await action('checkpoint');
-    await writeFile(checkoutPath, original);
+    const beforeVerifiedSave = new Set(await readdir(downloads));
+    await action('save');
+    const verifiedNames = await until(async() => {
+      const names = (await readdir(downloads)).filter(name => name.endsWith('.cthru.json') && !beforeVerifiedSave.has(name));
+      return names.length ? names : null;
+    }, 'verified design download');
+    verifiedFile = path.join(downloads, verifiedNames[0]);
+    const verified = JSON.parse(await readFile(verifiedFile, 'utf8'));
+    assert.equal(verified.intent.objective, 'keep receipt retrieval direct');
+    assert.ok(verified.verification?.verifiedAt);
+    assert.equal(verified.agentResults[0].assessmentFingerprint.startsWith('sha256:'), true);
+    await writeFile(checkoutPath, originalCheckout);
     receiptsPass();
     await action('rescan');
     await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Architectural drift")'), 'regressed order route');
@@ -416,8 +488,13 @@ try {
     await until(() => ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("submitOrder"))'), 'confirmed prompt');
   });
 } finally {
-  if (process.argv.includes('--keep')) console.log('Browser artifacts:',temp);
-  else await rm(temp,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  if (process.argv.includes('--keep')) {
+    console.log('Browser artifacts:',temp);
+    if (verifiedFile) console.log('Receipt-specific verified design:', verifiedFile);
+  }
+  // Chrome can keep its Crashpad metrics file open briefly after the browser
+  // process exits on Windows. Give those helpers time to release the profile.
+  else await rm(temp,{recursive:true,force:true,maxRetries:15,retryDelay:250});
 }
 
 function CSSescape(value) { return value.replaceAll('\\','\\\\').replaceAll('"','\\"'); }

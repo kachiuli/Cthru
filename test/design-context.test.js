@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 
-import { buildDesignCatalog } from '../src/server/design-context.js';
+import { buildDesignCatalog, sliceDesignCatalog } from '../src/server/design-context.js';
 
 const run = promisify(execFile);
 
@@ -78,6 +78,26 @@ test('observed design catalog is portable and preserves distinct dependency prov
   assert.equal(catalog.rules[0].evaluation.violationCount, 1);
   assert.equal(catalog.rules[0].evaluation.unresolvedCount, 0);
   assert.deepEqual(catalog.rules[0].evaluation.includedFileIds, [checkout.id]);
+
+  const overview = sliceDesignCatalog(catalog, {
+    nodeIds: [checkout.id],
+    refIds: ['edge:submit'],
+  });
+  assert.equal(overview.partial, true);
+  assert.deepEqual(overview.totals, { nodes: catalog.nodes.length, refs: catalog.refs.length });
+  assert.ok(overview.nodes.some(node => node.id === checkout.id));
+  assert.ok(overview.nodes.some(node => node.id === storage.id));
+  assert.ok(!overview.nodes.some(node => node.kind === 'symbol'));
+  assert.deepEqual(overview.refs.map(ref => ref.id), ['edge:submit']);
+
+  const selectedFunction = sliceDesignCatalog(catalog, {
+    nodeIds: ['symbol:checkout'],
+    refIds: ['relationship:save'],
+    exactNodes: true,
+  });
+  assert.ok(selectedFunction.nodes.some(node => node.id === 'symbol:checkout'));
+  assert.ok(selectedFunction.nodes.length < catalog.nodes.length);
+  assert.deepEqual(selectedFunction.refs.map(ref => ref.id), ['relationship:save']);
 });
 
 test('repository catalog omits untrusted git paths and still supplies a location-independent anchor', async (t) => {

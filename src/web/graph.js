@@ -168,7 +168,9 @@ export function graphChildSummary(
   if (item.kind === 'symbol' || item.kind === 'file') {
     const count = item.kind === 'symbol'
       ? idx.declarationChildren(item.id).length
-      : Array.isArray(item.record.symbols)
+      : item.record.detailState === 'summary'
+        ? Number(item.record.symbolCount) || 0
+        : Array.isArray(item.record.symbols)
         ? item.record.symbols.filter((symbol) => !symbol.parentId).length
         : Number(item.record.symbolCount) || 0;
     const label = count ? `${count} ${count === 1 ? 'declaration' : 'declarations'}` : '';
@@ -633,9 +635,17 @@ export function projectGraph({
     }
   }
   let edges = aggregateEdges(visibleRecords);
-  const hiddenInternal = visibleRecords
-    .filter((record) => record.source && record.source === record.target)
-    .reduce((sum, record) => sum + (record.count ?? 1), 0);
+  const internalRecords = visibleRecords.filter((record) => record.source && record.source === record.target);
+  const hiddenInternal = internalRecords.reduce((sum, record) => sum + (record.count ?? 1), 0);
+  for (const record of internalRecords) {
+    const node = nodes.get(record.source);
+    if (!node) continue;
+    node.internalReferenceCount = (node.internalReferenceCount ?? 0) + (record.count ?? 1);
+    node.internalReferenceIds = [...new Set([
+      ...(node.internalReferenceIds ?? []),
+      ...(record.members ?? []),
+    ])];
+  }
   const overlay = makeOverlay(evaluation);
   for (const node of nodes.values()) applyOverlay(node, overlay);
   for (const node of nodes.values()) {
@@ -1081,8 +1091,27 @@ function edgeAccessibleLabel(edge, model, displayLabel) {
   return details.join('. ');
 }
 
-const compactLabel = (label, limit = 54) =>
-  label.length <= limit ? label : `${label.slice(0, limit - 1).trimEnd()}…`;
+/** Keep the canvas scannable. The connection list and inspector retain the full operation names. */
+export function edgeCanvasLabel(edge) {
+  const type = String(edge.type ?? '').toLowerCase();
+  let verb;
+  if (type === 'api' || type === 'api request') verb = 'requests';
+  else if (type === 'call' || type === 'function call') verb = 'calls';
+  else if (type === 'event') verb = 'emits';
+  else if (type === 'data-access') verb = 'accesses';
+  else if (type.includes('dynamic import')) verb = 'loads dynamically';
+  else if (type.includes('type') || type.includes('erased')) verb = 'uses types';
+  else if (type.includes('re-export')) verb = 're-exports';
+  else if (type.includes('require')) verb = 'requires';
+  else if (type.includes('import')) verb = 'imports';
+  else verb = 'depends on';
+  return `${verb} · ${Number(edge.count) || 1}`;
+}
+
+function overlaps(left, right, padding = 3) {
+  return left.left < right.right + padding && left.right + padding > right.left &&
+    left.top < right.bottom + padding && left.bottom + padding > right.top;
+}
 
 function graphFocus(model, selectedId) {
   if (!selectedId) return { active: false, edgeIds: new Set(), nodeIds: new Set() };
@@ -1120,7 +1149,7 @@ function selectionNodeIds(model, selectionId) {
 /** Build deterministic SVG routes separately from DOM mounting so renderer behavior is testable. */
 export function edgeRenderRecords(model, layout) {
   const lanes = parallelLanes(model.edges);
-  return model.edges.flatMap((edge) => {
+  const records = model.edges.flatMap((edge) => {
     const source = layout.positions.get(edge.source);
     const target = layout.positions.get(edge.target);
     if (!source || !target) return [];
@@ -1157,7 +1186,7 @@ export function edgeRenderRecords(model, layout) {
       ];
     }
     const label = edgeDisplayLabel(edge);
-    const visualLabel = compactLabel(label);
+    const visualLabel = edgeCanvasLabel(edge);
     const labelWidth = Math.max(24, visualLabel.length * 5.4);
     const labelMinX = textAnchor === 'start' ? labelPoint.x : labelPoint.x - labelWidth / 2;
     const labelMaxX = textAnchor === 'start' ? labelPoint.x + labelWidth : labelPoint.x + labelWidth / 2;
@@ -1185,6 +1214,25 @@ export function edgeRenderRecords(model, layout) {
       },
     ];
   });
+  const nodes = [...layout.positions.values()].map(position => ({
+    left: position.x,
+    top: position.y,
+    right: position.x + position.width,
+    bottom: position.y + position.height,
+  }));
+  const shown = [];
+  for (const record of records) {
+    const width = Math.max(24, record.visualLabel.length * 5.4);
+    const box = {
+      left: record.textAnchor === 'start' ? record.labelX : record.labelX - width / 2,
+      right: record.textAnchor === 'start' ? record.labelX + width : record.labelX + width / 2,
+      top: record.labelY - 10,
+      bottom: record.labelY + 3,
+    };
+    record.labelCollision = nodes.some(node => overlaps(box, node)) || shown.some(other => overlaps(box, other));
+    if (!record.labelCollision) shown.push(box);
+  }
+  return records;
 }
 
 export function graphRenderBounds(layout, edgeRecords, padding = 10) {
@@ -1274,7 +1322,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
     bounds: graphRenderBounds(layout, edgeRecords),
   };
   const edges = edgeRecords
-    .map(({ edge, path, label, visualLabel, ariaLabel, labelX, labelY, textAnchor, parallelCount }) => {
+    .map(({ edge, path, label, visualLabel, ariaLabel, labelX, labelY, textAnchor, parallelCount, labelCollision }) => {
       const classes = [
         'arch-edge',
         `edge-${edge.origin}`,
@@ -1288,7 +1336,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
       ]
         .filter(Boolean)
         .join(' ');
-      return `<g class="${classes}" role="img" aria-label="${esc(ariaLabel)}"><title>${esc(ariaLabel)}</title><path class="edge-line" d="${path}" marker-end="url(#arrow-${edge.origin})"></path>${interactive ? `<path class="edge-hit" d="${path}" ${action('select-graph', edge.id, 'connection')}></path>` : ''}<text x="${labelX}" y="${labelY}" style="text-anchor:${textAnchor}"><title>${esc(label)}</title>${esc(visualLabel)}</text></g>`;
+      return `<g class="${classes}" role="img" aria-label="${esc(ariaLabel)}"><title>${esc(ariaLabel)}</title><path class="edge-line" d="${path}" marker-end="url(#arrow-${edge.origin})"></path>${interactive ? `<path class="edge-hit" d="${path}" ${action('select-graph', edge.id, 'connection')}></path>` : ''}<text class="edge-label${labelCollision ? ' collision-hidden' : ''}" x="${labelX}" y="${labelY}" style="text-anchor:${textAnchor}"><title>${esc(label)}</title>${esc(visualLabel)}</text></g>`;
     })
     .join('');
   const nodes = model.nodes

@@ -182,6 +182,8 @@ export function createWorkspace(
 ) {
   let current;
   let dir;
+  let scanProgress = null;
+  let serverToken;
   const basePath = path.resolve(base);
   const lastFile = path.join(basePath, 'last.json');
 
@@ -265,6 +267,17 @@ export function createWorkspace(
   }
 
   async function scan(root, requestedSettings) {
+    const startedAt = Date.now();
+    const update = (progress) => { scanProgress = { root, startedAt, ...progress }; };
+    update({ phase: 'inventory' });
+    try {
+      return await scanAndStore(root, requestedSettings, update);
+    } finally {
+      scanProgress = null;
+    }
+  }
+
+  async function scanAndStore(root, requestedSettings, onProgress) {
     if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
     const canonical = await realpath(path.resolve(root));
     // Check before creating storage, including when an ancestor of the workspace is selected.
@@ -291,7 +304,8 @@ export function createWorkspace(
     const header = await readProjectProfile(canonical);
     const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
     const startedAt = performance.now();
-    const snapshot = await scanRepository(canonical, scannerOptions(settings));
+    const snapshot = await scanRepository(canonical, { ...scannerOptions(settings), onProgress });
+    onProgress({ phase: 'saving' });
     snapshot.scanSettings = settings;
     snapshot.scanSettingsSource = sources;
     snapshot.scanElapsedMs = Math.round(performance.now() - startedAt);
@@ -802,8 +816,13 @@ export function createWorkspace(
   }
 
   async function submitAnalysis(update) {
+    const startingState = current;
+    const checkState = () => {
+      if (current !== startingState) throw new AgentAnalysisError('Workspace changed while validating evidence. Request fresh context.', 'STATE_STALE');
+    };
     try {
       await assertAnalysisInputsCurrent();
+      checkState();
       const agentAnalysis = validateAndMergeAgentAnalysis({
         snapshot: current.snapshot,
         rules: current.rules,
@@ -819,11 +838,13 @@ export function createWorkspace(
         current.snapshot,
         async (fileId, start, end) => {
           await hooks.beforeEvidenceRead?.({ fileId, startLine: start, endLine: end });
-          return readSource(current.snapshot, fileId, start, end);
+          checkState();
+          return readSource(startingState.snapshot, fileId, start, end);
         },
         update
       );
       await assertAnalysisInputsCurrent();
+      checkState();
       if (digest(agentAnalysis) === digest(current.agentAnalysis)) return state();
       const candidate = {
         ...current,
@@ -834,7 +855,7 @@ export function createWorkspace(
       current = candidate;
       return state();
     } catch (error) {
-      if (error instanceof AgentAnalysisError) await recordValidationError(error);
+      if (error instanceof AgentAnalysisError && current === startingState) await recordValidationError(error);
       throw error;
     }
   }
@@ -911,7 +932,9 @@ export function createWorkspace(
       );
     };
     await claim();
+    serverToken = token;
     return async () => {
+      serverToken = undefined;
       try {
         const owner = JSON.parse(await readFile(filename, 'utf8'));
         if (owner.token === token) await unlink(filename);
@@ -936,6 +959,8 @@ export function createWorkspace(
     listVerifications,
     submitAnalysis,
     acquireServerLock,
+    ownsServerLock: token => Boolean(serverToken && token === serverToken),
+    progress: () => scanProgress,
     workspaceBase: basePath,
     refresh: () => scan(current.snapshot.root),
     source,

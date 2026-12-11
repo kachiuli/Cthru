@@ -3,7 +3,7 @@ import { newDesign, validateDesign, captureBaseline, reconcileDesign } from '../
 import { verificationCheckpoint } from '../design/checkpoint.js';
 import { designGovernance, applyDesignGovernance } from './design-governance.js';
 import { ancestry, esc, icon, words } from './items.js';
-import { catalogIndex, designEditorModel, nodeTitle, originalRef } from './design-projection.js';
+import { catalogIndex, designEditorModel, findInternalReferenceEdge, nodeTitle, originalRef } from './design-projection.js';
 import { defaultDesignPositions, nextDesignPosition, renderDesignEdge, renderDesignNode, renderEndpointHandles } from './design-canvas.js';
 import {
   dependencyBundleLabel,
@@ -12,7 +12,7 @@ import {
   dependencyRoute,
 } from '../dependency-description.js';
 
-export { bundleDesignEdges, designEditorModel, designProjection } from './design-projection.js';
+export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
 const TYPES = ['runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown'];
 const STATUSES = ['draft', 'ready', 'implementing', 'partial', 'verified'];
@@ -107,6 +107,9 @@ function nodeInspector(node, design) {
     esc(node.name ?? node.path ?? node.id) + '</h3><p>' + esc(words(node.kind)) +
     '</p>' + (node.responsibility ? '<p><strong>Agent responsibility' +
       (node.roleStale ? ' · Stale' : '') + '</strong><br>' + esc(node.responsibility) + '</p>' : '') +
+    (node.internalReferenceCount ? '<p><strong>' + node.internalReferenceCount + ' internal reference' +
+      (node.internalReferenceCount === 1 ? '' : 's') + '</strong><br>These stay inside this area and remain available under Browse connections.</p>' +
+      '<button type="button" class="subtle-button" data-design-show-internal="' + esc(node.id) + '">Inspect internal references</button>' : '') +
     '<div class="design-actions"><button type="button" class="button" data-design-action="change-responsibility">Change responsibility</button>' +
     '<button type="button" class="button primary" data-design-focus="' + esc(node.id) + '">Drill into this area</button>' +
     '<button type="button" class="button" data-design-explore="' + esc(node.id) + '">Explore observed area</button></div></section>';
@@ -146,9 +149,10 @@ function reportHtml(report, design, catalog) {
   const summary = report.summary ?? {};
   const assessments = (report.agentResults ?? []).length
     ? '<details><summary>Agent assessments · ' + report.agentResults.length + '</summary>' +
-      report.agentResults.map(item => '<p class="design-agent-result"><strong>' +
+      report.agentResults.map(item => '<div class="design-agent-result"><p><strong>' +
         esc(item.summary || words(item.kind)) + '</strong>' + (item.stale ? ' · Needs refresh' : '') +
-        '<br>' + esc(item.text) + '</p>').join('') + '</details>'
+        '<br>' + esc(item.text) + '</p><button type="button" class="subtle-button" data-design-remove-result="' +
+        esc(item.id) + '">Remove this result</button></div>').join('') + '</details>'
     : '';
   const results = (report.results ?? []).length
     ? '<ol class="design-result-list">' + report.results.map(item =>
@@ -175,7 +179,7 @@ function reportHtml(report, design, catalog) {
       '<button type="button" class="button" data-design-action="checkpoint">Record verification checkpoint</button>') + '</section>';
 }
 
-function reconciliationHtml(report, catalog, visible) {
+export function designReconciliationHtml(report, catalog, visible) {
   if (!report?.reconciliation) return '';
   const unresolved = [
     ...Object.entries(report.reconciliation.nodes ?? {}).filter(([, item]) => item.status !== 'matched')
@@ -183,8 +187,21 @@ function reconciliationHtml(report, catalog, visible) {
     ...Object.entries(report.reconciliation.refs ?? {}).filter(([, item]) => item.status !== 'matched')
       .map(([id, item]) => ({ id, kind: 'reference', item })),
   ];
+  for (const result of report.results ?? []) {
+    if (result.kind !== 'module' || !result.node || result.node.status === 'matched' ||
+        unresolved.some(item => item.id === result.id)) continue;
+    unresolved.push({ id: result.id, kind: 'node', item: {
+      ...result.node,
+      detail: result.node.status === 'ambiguous'
+        ? 'Several current architecture nodes share this proposed path. Choose the intended module boundary.'
+        : result.reason,
+    } });
+  }
   if (!unresolved.length) return '';
-  const nodeChoices = visible.nodes.map(node => ({ id: node.id, label: node.name ?? node.path ?? node.id }));
+  const nodeChoices = catalog.nodes.filter(node => node.kind !== 'symbol').map(node => ({
+    id: node.id,
+    label: (node.name ?? node.path ?? node.id) + ' · ' + words(node.kind) + (node.path ? ' · ' + node.path : ''),
+  }));
   const refChoices = unique(visible.edges.flatMap(item => item.refIds))
     .map(id => catalogIndex(catalog).refById.get(id)).filter(Boolean)
     .map(ref => ({ id: ref.id, label: `${dependencyOperation(ref)} · ${dependencyRoute(ref)}` }));
@@ -232,8 +249,41 @@ function emptyHtml() {
     '<button type="button" class="button" data-design-action="import">Import copy</button></div></section>';
 }
 
+function mergeCatalog(current, incoming) {
+  if (!current) return incoming;
+  if (current.repository?.id !== incoming.repository?.id || current.snapshotRevision !== incoming.snapshotRevision)
+    return incoming;
+  const mergeById = (left, right) => [...new Map([...left, ...right].map(item => [item.id, item])).values()];
+  return {
+    ...current,
+    ...incoming,
+    nodes: mergeById(current.nodes ?? [], incoming.nodes ?? []),
+    refs: mergeById(current.refs ?? [], incoming.refs ?? []),
+    totals: incoming.totals ?? current.totals,
+  };
+}
+
+/** Search a bundled connection without hiding names that only exist on an underlying reference. */
+export function designConnectionMatches(item, catalog, design, query) {
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return true;
+  const references = (item.refIds ?? []).map(id => originalRef(catalog, design, id)).filter(Boolean);
+  const values = [
+    nodeTitle(catalog, item.sourceId, design), nodeTitle(catalog, item.targetId, design),
+    item.operation, item.type, item.id,
+    ...references.flatMap(ref => [
+      ref.id, ref.operation, ref.specifier, ref.description, ref.type, ref.kind,
+      ...(ref.bindings ?? []).map(binding => typeof binding === 'string' ? binding :
+        binding.imported ?? binding.name ?? binding.local ?? JSON.stringify(binding)),
+    ]),
+  ];
+  return values.some(value => String(value ?? '').toLowerCase().includes(needle));
+}
+
 export async function mountDesignEditor(host, options) {
-  let catalog = await options.request('design-catalog');
+  let catalog = await (options.loadCatalog
+    ? options.loadCatalog(options.focus?.id ?? 'repository', options.mode, options.allAreas)
+    : options.request('design-catalog'));
   const key = catalog.repository?.id ?? catalog.repository?.remote ?? catalog.repository?.name ?? 'repository';
   const legacyRecoveryKeys = [catalog.repository?.remote, catalog.repository?.anchor, catalog.repository?.name]
     .filter(value => value && value !== key);
@@ -264,13 +314,18 @@ export async function mountDesignEditor(host, options) {
     if (!session.doc && !session.recoveryError)
       session.replace(newDesign(catalog, (catalog.repository?.name ?? 'Repository') + ' architecture'), '', false);
   }
+  const requestedFocusId = options.entryFocusId || session.doc?.layout?.focusId || options.focus?.id || 'repository';
+  if (session.doc && options.loadCatalog)
+    catalog = mergeCatalog(catalog, await options.loadCatalog(
+      requestedFocusId, options.mode, options.allAreas, session.doc, options.nodeLimit));
   // Repository reconciliation is intentionally an import/open boundary check. Running it on
   // every drag or keystroke makes large workspaces pay an O(catalog) cost for layout edits.
   session.setChecker?.(validateDesign);
-  let focus = options.idx?.getAny?.(session.doc?.layout?.focusId) ?? options.focus;
+  let focus = options.idx?.getAny?.(requestedFocusId) ?? options.focus;
   const hasSemanticGroups = () => catalogIndex(catalog).hasGroups;
   let hierarchy = options.mode === 'semantic' && hasSemanticGroups() ? 'semantic' : 'structural';
   let showAllAreas = Boolean(options.allAreas);
+  let projectionLimit = Math.max(1, Math.min(200, Number(options.nodeLimit) || 30));
   let mode = session.doc?.layout?.mode ?? 'proposed';
   let selectedNodeId = '';
   let selectedEdgeId = '';
@@ -287,12 +342,21 @@ export async function mountDesignEditor(host, options) {
   let zoom = session.doc?.layout?.zoom ?? 1;
   let graphSize = { width: 940, height: 590 };
   let scrollTimer = null;
+  let endpointSearchGeneration = 0;
   let dialogReturnFocus = null;
   let dialogReturnSelector = '';
   let dead = false;
 
+  async function extendCatalog() {
+    if (!options.loadCatalog || !session.doc) return;
+    const next = await options.loadCatalog(focus?.id ?? 'repository', hierarchy, showAllAreas, session.doc, projectionLimit);
+    if (dead) return;
+    catalog = mergeCatalog(catalog, next);
+    lastModel = null;
+  }
+
   const baseModel = () => {
-    try { return options.project?.(focus?.id ?? 'repository', hierarchy, showAllAreas) ?? { nodes: [] }; }
+    try { return options.project?.(focus?.id ?? 'repository', hierarchy, showAllAreas, projectionLimit) ?? { nodes: [] }; }
     catch { return { nodes: [] }; }
   };
   let lastModel;
@@ -388,10 +452,8 @@ export async function mountDesignEditor(host, options) {
     graphSize = { width, height };
     const trail = focus && options.idx ? ancestry(focus, options.idx) : [];
     const edgeQuery = edgeFilter.trim().toLowerCase();
-    const matchingEdges = current.allEdges.filter(item => [
-      nodeTitle(catalog, item.sourceId, design), nodeTitle(catalog, item.targetId, design),
-      item.operation, item.type, item.id,
-    ].some(value => String(value ?? '').toLowerCase().includes(edgeQuery)));
+    const matchingEdges = current.allEdges.filter(item =>
+      designConnectionMatches(item, catalog, design, edgeQuery));
     const connectionBrowser = '<details class="design-connection-browser"' + (edgeQuery ? ' open' : '') +
       '><summary>Browse connections · ' + matchingEdges.length +
       (current.hiddenEdges ? ' (' + current.hiddenEdges + ' omitted from canvas)' : '') + '</summary>' +
@@ -432,6 +494,10 @@ export async function mountDesignEditor(host, options) {
       '>Features</button></div>' +
       (baseModel().otherAreaCount ? '<button type="button" class="subtle-button" data-design-action="overview-areas">' +
         (showAllAreas ? 'Show main areas' : 'Show all areas (+' + baseModel().otherAreaCount + ')') + '</button>' : '') +
+      (baseModel().hiddenNodes && projectionLimit < 200
+        ? '<button type="button" class="subtle-button" data-design-action="more-nodes">Show ' +
+          Math.min(Number(options.nodeLimit) || 30, 200 - projectionLimit, baseModel().hiddenNodes) + ' more nodes</button>'
+        : '') +
       '</div><div class="design-command-bar"><div class="switcher">' +
       MODES.map(value => '<button type="button" data-design-mode="' + value + '" aria-pressed="' +
         (value === mode) + '" class="' + (value === mode ? 'chosen' : '') + '">' + esc(words(value)) +
@@ -465,7 +531,7 @@ export async function mountDesignEditor(host, options) {
       (current.hiddenNodes ? ' · ' + current.hiddenNodes + ' modules outside this view' : '') +
       '</span><span>Moving a module changes its layout only.</span></div>' + connectionBrowser +
       '</section><aside class="design-sidebar">' + sidebarLead +
-      designGovernance(design, catalog, governedSelection, report) + reportHtml(report, design, catalog) + reconciliationHtml(report, catalog, current) +
+      designGovernance(design, catalog, governedSelection, report) + reportHtml(report, design, catalog) + designReconciliationHtml(report, catalog, current) +
       promptHtml(prompt, agentRequest, purpose) + '</aside></div></section>';
     const viewport = host.querySelector('.design-canvas-scroll');
     if (viewport && design.layout.pan) {
@@ -529,7 +595,10 @@ export async function mountDesignEditor(host, options) {
       return candidates;
     };
     const endpoint = (label, name, selected, keep) => '<label>' + label +
-      '<input type="search" data-design-endpoint-search="' + name + '" placeholder="Find by name, path or ID">' +
+      '<input type="search" data-design-endpoint-search="' + name + '" placeholder="' +
+      (options.searchCatalog ? 'Search the whole repository' : 'Search loaded architecture') + '">' +
+      '<small data-design-endpoint-status="' + name + '">' +
+      (options.searchCatalog ? 'Search includes areas, files, and declarations not yet opened.' : 'Search is limited to the loaded architecture.') + '</small>' +
       '<select name="' + name + '" data-design-endpoint-select="' + name + '">' +
       nodeOptions(endpointCandidates('', selected), selected, keep) + '</select></label>';
     const referenceChoices = (initial.refIds ?? []).length
@@ -597,25 +666,60 @@ export async function mountDesignEditor(host, options) {
     dialog?.querySelector('[autofocus],input:not([type="hidden"]),textarea,select,button')?.focus?.();
   }
 
-  function updateEndpointSearch(input) {
+  async function updateEndpointSearch(input) {
+    const generation = ++endpointSearchGeneration;
     const select = host.querySelector('[data-design-endpoint-select="' + CSS.escape(input.dataset.designEndpointSearch) + '"]');
     if (!select) return;
     const selected = select.value;
     const query = input.value.trim().toLowerCase();
+    const status = host.querySelector('[data-design-endpoint-status="' + CSS.escape(input.dataset.designEndpointSearch) + '"]');
     const visibleNodes = model().nodes;
     const localIds = new Set(visibleNodes.flatMap(node => [node.id, ...(node.fileIds ?? [])]));
-    const index = catalogIndex(catalog);
     const proposed = (session.doc.modules ?? []).map(node => ({ ...node, kind: 'proposed-module' }));
-    let candidates = query
-      ? [...index.searchableNodes.filter(item => item.text.includes(query)).map(item => item.node),
+    const localCandidates = () => {
+      const index = catalogIndex(catalog);
+      return query
+        ? [...index.searchableNodes.filter(item => item.text.includes(query)).map(item => item.node),
         ...proposed.filter(node => [node.name, node.path, node.id].some(value =>
           String(value ?? '').toLowerCase().includes(query)))]
       : [...localIds].map(id => index.nodeById.get(id)).filter(Boolean).concat(proposed);
-    candidates = [...new Map(candidates.map(node => [node.id, node])).values()].slice(0, 30);
-    const selectedNode = index.nodeById.get(selected) ?? proposed.find(node => node.id === selected);
-    if (selectedNode && !candidates.some(node => node.id === selected)) candidates.unshift(selectedNode);
-    const keep = [...select.options].some(option => option.value === '__keep__');
-    select.innerHTML = nodeOptions(candidates, selected, keep);
+    };
+    const renderCandidates = candidates => {
+      const index = catalogIndex(catalog);
+      candidates = [...new Map(candidates.map(node => [node.id, node])).values()].slice(0, 30);
+      const selectedNode = index.nodeById.get(selected) ?? proposed.find(node => node.id === selected);
+      if (selectedNode && !candidates.some(node => node.id === selected)) candidates.unshift(selectedNode);
+      const keep = [...select.options].some(option => option.value === '__keep__');
+      select.innerHTML = nodeOptions(candidates, selected, keep);
+    };
+    renderCandidates(localCandidates());
+    if (!query || !options.searchCatalog) {
+      if (status) status.textContent = options.searchCatalog
+        ? 'Search includes areas, files, and declarations not yet opened.'
+        : `${select.options.length} loaded architecture option${select.options.length === 1 ? '' : 's'}.`;
+      return;
+    }
+    if (status) status.textContent = 'Searching the whole repository…';
+    await new Promise(resolve => setTimeout(resolve, 160));
+    if (generation !== endpointSearchGeneration || !input.isConnected || input.value.trim().toLowerCase() !== query) return;
+    try {
+      const result = await options.searchCatalog(query, 60);
+      if (generation !== endpointSearchGeneration || !input.isConnected || input.value.trim().toLowerCase() !== query) return;
+      if (result.catalog) catalog = mergeCatalog(catalog, result.catalog);
+      lastModel = null;
+      const index = catalogIndex(catalog);
+      const candidates = result.ids.map(id => index.nodeById.get(id)).filter(Boolean).concat(
+        proposed.filter(node => [node.name, node.path, node.id].some(value =>
+          String(value ?? '').toLowerCase().includes(query))));
+      renderCandidates(candidates);
+      if (status) status.textContent = candidates.length
+        ? `${candidates.length} repository match${candidates.length === 1 ? '' : 'es'}${result.hasMore ? ' · refine the search for more' : ''}`
+        : 'No repository node matched.';
+    } catch (error) {
+      if (generation !== endpointSearchGeneration) return;
+      if (status) status.textContent = 'Repository search unavailable; showing loaded matches.';
+      options.onNotice?.(error.message);
+    }
   }
 
   function commitPendingEditorFields() {
@@ -662,11 +766,11 @@ export async function mountDesignEditor(host, options) {
       }
     } else if (name === 'open') {
       requireClosedChangeForm();
-      if (await withCompatibilityCheck(() => session.open())) { restoreEditorState(); await verifyActiveDesign(); }
+      if (await withCompatibilityCheck(() => session.open())) { restoreEditorState(); await extendCatalog(); await verifyActiveDesign(); }
     }
     else if (name === 'import') {
       requireClosedChangeForm();
-      if (await withCompatibilityCheck(() => session.importFile())) { restoreEditorState(); await verifyActiveDesign(); }
+      if (await withCompatibilityCheck(() => session.importFile())) { restoreEditorState(); await extendCatalog(); await verifyActiveDesign(); }
     }
     else if (name === 'save') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(false)) render(); }
     else if (name === 'save-as') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(true)) render(); }
@@ -682,6 +786,11 @@ export async function mountDesignEditor(host, options) {
       render();
     }
     else if (name === 'more-edges') { edgeLimit += 30; render(); }
+    else if (name === 'more-nodes') {
+      projectionLimit = Math.min(200, projectionLimit + (Number(options.nodeLimit) || 30));
+      await extendCatalog();
+      render();
+    }
     else if (name === 'zoom-in') {
       zoom = Math.min(1.6, Math.round((zoom + .1) * 10) / 10);
       mutate(design => { design.layout.zoom = zoom; }, false);
@@ -743,10 +852,13 @@ export async function mountDesignEditor(host, options) {
       commitPendingEditorFields();
       if (options.rescan) await options.rescan();
       if (dead) return;
-      catalog = await options.request('design-catalog');
+      catalog = await (options.loadCatalog
+        ? options.loadCatalog(focus?.id ?? 'repository', hierarchy, showAllAreas, session.doc, projectionLimit)
+        : options.request('design-catalog'));
       await verifyActiveDesign();
     } else if (name === 'overview-areas') {
       showAllAreas = !showAllAreas;
+      await extendCatalog();
       render();
     } else if (name === 'confirm-repository') {
       checkDocument(session.doc);
@@ -777,6 +889,8 @@ export async function mountDesignEditor(host, options) {
   }
 
   const onClick = async event => {
+    if (event.target.closest('button') && !event.target.closest('.design-popover'))
+      commitPendingEditorFields();
     const trigger = event.target.closest('[data-design-action]');
     if (trigger) {
       try { await action(trigger.dataset.designAction); }
@@ -794,6 +908,8 @@ export async function mountDesignEditor(host, options) {
     if (hierarchyButton) {
       hierarchy = hierarchyButton.dataset.designHierarchy;
       selectedNodeId = selectedEdgeId = '';
+      try { await extendCatalog(); }
+      catch (error) { options.onNotice?.(error.message); }
       render();
       return;
     }
@@ -803,6 +919,8 @@ export async function mountDesignEditor(host, options) {
       if (next) focus = next;
       selectedNodeId = selectedEdgeId = '';
       mutate(design => { design.layout.focusId = focus?.id ?? 'repository'; }, false);
+      try { await extendCatalog(); render(); }
+      catch (error) { options.onNotice?.(error.message); }
       return;
     }
     const node = event.target.closest('[data-design-select-node]');
@@ -811,6 +929,34 @@ export async function mountDesignEditor(host, options) {
       selectedEdgeId = '';
       render();
       revealSelectionInspector();
+      return;
+    }
+    const internal = event.target.closest('[data-design-show-internal]');
+    if (internal) {
+      const nodeId = internal.dataset.designShowInternal;
+      let current = model();
+      const currentNode = current.nodes.find(item => item.id === nodeId);
+      const referenceIds = currentNode?.internalReferenceIds ?? [];
+      let internalEdge = findInternalReferenceEdge(current, nodeId, referenceIds);
+      if (!internalEdge) {
+        const next = options.idx?.getAny?.(nodeId);
+        if (next) {
+          focus = next;
+          selectedNodeId = selectedEdgeId = '';
+          mutate(design => { design.layout.focusId = focus.id; }, false);
+          try {
+            await extendCatalog();
+            current = model();
+            internalEdge = findInternalReferenceEdge(current, nodeId, referenceIds);
+          } catch (error) { options.onNotice?.(error.message); }
+        }
+      }
+      if (internalEdge) {
+        selectedEdgeId = internalEdge.id;
+        selectedNodeId = '';
+        render();
+        revealSelectionInspector();
+      } else options.onNotice?.('No internal reference detail is available in this area yet.');
       return;
     }
     const item = event.target.closest('[data-design-select-edge]');
@@ -871,15 +1017,27 @@ export async function mountDesignEditor(host, options) {
       render();
       revealSelectionInspector();
     }
+    const removeResult = event.target.closest('[data-design-remove-result]');
+    if (removeResult && window.confirm('Remove this saved agent result from the design?')) {
+      const resultId = removeResult.dataset.designRemoveResult;
+      mutate(design => {
+        design.agentResults = design.agentResults.filter(item => item.id !== resultId);
+        design.verification = { implementedIds: [], results: [] };
+      }, false);
+      await verifyActiveDesign();
+    }
   };
-  const onDoubleClick = event => {
+  const onDoubleClick = async event => {
     const node = event.target.closest('[data-design-select-node]');
     if (!node) return;
+    commitPendingEditorFields();
     const next = options.idx?.getAny?.(node.dataset.designSelectNode);
     if (!next) return;
     focus = next;
     selectedNodeId = selectedEdgeId = '';
     mutate(design => { design.layout.focusId = focus.id; }, false);
+    try { await extendCatalog(); render(); }
+    catch (error) { options.onNotice?.(error.message); }
   };
 
   const value = (form, name) => form.elements.namedItem(name)?.value?.trim?.() ?? '';
@@ -1021,10 +1179,12 @@ export async function mountDesignEditor(host, options) {
       const from = event.target.dataset.designBinding;
       const to = event.target.value;
       mutate(design => { design.bindings[from] = to; });
+      verifyActiveDesign().catch(error => options.onNotice?.(error.message));
     }
   };
   const onInput = event => {
-    if (event.target.matches('[data-design-endpoint-search]')) updateEndpointSearch(event.target);
+    if (event.target.matches('[data-design-endpoint-search]'))
+      updateEndpointSearch(event.target).catch(error => options.onNotice?.(error.message));
   };
   function cancelKeyboardConnector(restoreFocus = false) {
     if (!connector?.keyboard) return false;
@@ -1219,6 +1379,7 @@ export async function mountDesignEditor(host, options) {
     verifyActiveDesign().catch(error => options.onNotice?.(error.message));
   return {
     destroy() {
+      commitPendingEditorFields();
       dead = true;
       host.removeEventListener('click', onClick);
       host.removeEventListener('dblclick', onDoubleClick);
@@ -1235,14 +1396,16 @@ export async function mountDesignEditor(host, options) {
       if (!options.filesFor) session.dispose();
     },
     setFocus(area, mapMode = 'structural', selectionId = '') {
+      commitPendingEditorFields();
       focus = options.idx?.getAny?.(area) ?? { id: area };
       hierarchy = mapMode;
       selectedNodeId = selectionId;
       if (session.doc) mutate(design => { design.layout.focusId = focus.id; }, false);
       else render();
+      extendCatalog().then(render).catch(error => options.onNotice?.(error.message));
     },
     hasUnsavedChanges: () => session.dirty,
     getDesign: () => clone(session.doc),
-    refresh: render,
+    refresh() { commitPendingEditorFields(); render(); },
   };
 }

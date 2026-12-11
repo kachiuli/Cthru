@@ -175,7 +175,12 @@ export function designProjection(design, catalog, mode = 'proposed') {
 export function bundleDesignEdges(edges) {
   const bundles = new Map();
   for (const item of edges) {
-    const key = [item.sourceId, item.targetId, item.type, item.state].join('|');
+    // The runtime/type classification is intentionally broader than the source
+    // syntax. Keep static imports, dynamic imports, re-exports, and require calls
+    // in separate editable bundles so Design presents the same relationships as
+    // Explore and a redirect cannot silently select a different load mechanism.
+    const syntax = item.kind ?? item.original?.kind ?? '';
+    const key = [item.sourceId, item.targetId, item.type, syntax, item.state].join('|');
     const value = bundles.get(key) ?? {
       ...item, id: 'design-edge:' + encodeURIComponent(key), refIds: [], changes: [], operations: [], references: [],
     };
@@ -224,7 +229,8 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
       String(value ?? '').toLowerCase().includes(query)
     )
   ).slice(0, 30);
-  nodes = [...new Map(nodes.map(node => [node.id, node])).values()].slice(0, 80);
+  nodes = [...new Map(nodes.map(node => [node.id, node])).values()]
+    .slice(0, Math.max(80, baseNodes.length + changedIds.length));
   const ids = new Set(nodes.map(node => node.id));
   const projectedEdges = [];
   for (const item of result.edges) {
@@ -240,10 +246,29 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
     });
   }
   const allEdges = bundleDesignEdges(projectedEdges);
+  const internalEdges = allEdges.filter(item => item.sourceId === item.targetId);
+  const internalByOwner = new Map();
+  for (const edge of internalEdges) {
+    const summary = internalByOwner.get(edge.sourceId) ?? { count: 0, refIds: [], edgeIds: [] };
+    summary.count += edge.refIds.length || 1;
+    summary.refIds.push(...edge.refIds);
+    summary.edgeIds.push(edge.id);
+    internalByOwner.set(edge.sourceId, summary);
+  }
+  nodes = nodes.map(node => {
+    const internal = internalByOwner.get(node.id);
+    return internal ? {
+      ...node,
+      internalReferenceCount: internal.count,
+      internalReferenceIds: unique(internal.refIds),
+      internalEdgeIds: internal.edgeIds,
+    } : node;
+  });
+  const boundaryEdges = allEdges.filter(item => item.sourceId !== item.targetId);
   const rankedEdges = [
-    ...allEdges.filter(item => item.id === preferredEdgeId),
-    ...allEdges.filter(item => item.id !== preferredEdgeId && item.state !== 'unchanged'),
-    ...allEdges.filter(item => item.id !== preferredEdgeId && item.state === 'unchanged'),
+    ...boundaryEdges.filter(item => item.id === preferredEdgeId),
+    ...boundaryEdges.filter(item => item.id !== preferredEdgeId && item.state !== 'unchanged'),
+    ...boundaryEdges.filter(item => item.id !== preferredEdgeId && item.state === 'unchanged'),
   ];
   const visibleEdges = [...new Map(rankedEdges.map(item => [item.id, item])).values()].slice(0, 45);
   return {
@@ -251,9 +276,28 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
     nodes,
     edges: visibleEdges,
     allEdges,
+    internalEdges,
     hiddenNodes: Math.max(0, result.nodes.length - nodes.length),
     hiddenEdges: Math.max(0, allEdges.length - visibleEdges.length),
   };
+}
+
+/**
+ * Locate the editable bundle behind an area's internal-reference summary.
+ *
+ * A progressively loaded catalog may know the summary before it has loaded the
+ * underlying references. Callers can retain those reference IDs, drill into the
+ * area, extend the catalog, and call this again against the child projection.
+ */
+export function findInternalReferenceEdge(model, nodeId, referenceIds = []) {
+  const node = model?.nodes?.find(item => item.id === nodeId);
+  const edges = model?.allEdges ?? model?.edges ?? [];
+  const directIds = new Set(node?.internalEdgeIds ?? []);
+  const direct = edges.find(edge => directIds.has(edge.id));
+  if (direct) return direct;
+  const refs = new Set([...(node?.internalReferenceIds ?? []), ...referenceIds]);
+  if (!refs.size) return null;
+  return edges.find(edge => (edge.refIds ?? []).some(id => refs.has(id))) ?? null;
 }
 
 export function nodeTitle(catalog, id, design) {

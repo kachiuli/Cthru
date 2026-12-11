@@ -10,6 +10,9 @@
     "skipLibCheck": true
   },
   "include": [
+    "src/dependency-description.js",
+    "src/design/reference-identity.js",
+    "src/scan-progress.js",
     "src/web/**/*.ts",
     "src/verification-record.js",
     "src/viewer-link.js",

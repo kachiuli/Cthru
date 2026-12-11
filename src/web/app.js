@@ -1,4 +1,5 @@
 import './style.css';
+import { scanProgressLabel } from '../scan-progress.js';
 import './graph.css';
 import './investigations.css';
 import './lenses.css';
@@ -91,6 +92,7 @@ let mapHistorySession = newMapHistorySession();
 let restoringMapHistory = false;
 let mapHistoryTimer = null;
 let revealOnDraw = false;
+let designEntryFocusId = '';
 let totalsExpanded = false;
 let pendingMapFragment = '';
 let investigationScope = null;
@@ -192,6 +194,8 @@ function resetMapHistory() {
 }
 
 async function restoreMapHistory(map, generation) {
+  await ensureIndexedItem(map.focus.kind, map.focus.id);
+  await ensureIndexedItem(map.selection.kind, map.selection.id);
   const targetFocus = idx.get(map.focus.kind, map.focus.id);
   if (!targetFocus) return false;
   let restoredSelection =
@@ -342,7 +346,10 @@ async function accept(next, reset = false, fragment = '') {
     lensRepositoryWide = false;
   }
   if (fragment) {
-    if (view.snapshot) restoreMapLink(fragment);
+    if (view.snapshot) {
+      await ensureFragmentSelection(fragment);
+      restoreMapLink(fragment);
+    }
     else pendingMapFragment = fragment;
   }
   if (page === investigationPage && investigationScope) restoreInvestigationMapContext(investigationScope);
@@ -530,34 +537,70 @@ async function ensureItemDetails(item) {
   return applyBrowserDetail(detail, item, idx);
 }
 
+async function ensureIndexedItem(kind, id) {
+  let item = idx?.get(kind, id) ?? idx?.getAny(id);
+  if (item || kind !== 'symbol' || !view?.browser?.staged) return item;
+  const revision = view.snapshot.revision;
+  const symbolKey = `${revision}:symbol:${id}`;
+  let symbolDetail = detailCache.get(symbolKey);
+  if (!symbolDetail) {
+    symbolDetail = request('browser-detail', { kind: 'symbol', id });
+    detailCache.set(symbolKey, symbolDetail);
+  }
+  const detail = await symbolDetail;
+  if (detail.snapshotRevision !== view.snapshot.revision)
+    throw new Error('The repository changed while the declaration was loading. Refresh the map and retry.');
+  const file = idx.get('file', detail.fileId);
+  if (!file) return null;
+  await ensureItemDetails(file);
+  item = idx.get('symbol', id);
+  if (item) applyBrowserDetail(detail, item, idx);
+  return item;
+}
+
+async function ensureFragmentSelection(fragment) {
+  if (!fragment || !idx) return;
+  const id = new URLSearchParams(fragment.slice(1)).get('selection');
+  if (id && !idx.getAny(id) && id.startsWith('symbol:')) await ensureIndexedItem('symbol', id);
+}
+
 function showSearch() {
   showDialog(
     'Search repository',
     `<div class="dialog-pad"><label class="searchbox">${icon('search')}<input id="search-query" aria-label="Find a feature, file, or declaration" autofocus placeholder="Feature, file, or declaration…"></label><p class="search-count" id="search-count" role="status"></p><div id="search-results"></div></div>`
   );
   const input = document.querySelector('#search-query');
-  let start = 0;
+  let start = 0, searchGeneration = 0;
   const pageSize = 35;
   const areas = [
     ...(view.agentAnalysis?.groups ?? []).filter(group => group.parentId === 'repository').map(group => idx.get('group', group.id)),
     ...idx.physicalChildren(idx.root),
   ].filter(Boolean);
-  const update = () => {
+  const display = (hits, term, total = hits.length) => {
+    if (!dialog.open) return;
+    const end = Math.min(total, start + hits.length);
+    document.querySelector('#search-count').textContent = total ? `${term ? 'Matches' : 'Top-level areas'} · ${start + 1}–${end} of ${total.toLocaleString()}` : 'No matches. Try a name, file path, or node ID.';
+    document.querySelector('#search-results').innerHTML = hits.map((x) => {
+      const title = x.title ?? x.name ?? x.id;
+      const location = x.path ?? x.filePath ?? x.id;
+      const glyph = x.icon ?? ({ symbol: 'braces', file: 'file-code-2', directory: 'folder-tree', package: 'package', component: 'folder', group: 'shapes' })[x.kind] ?? 'box';
+      return `<button class="record" ${action('locate', x.id, x.kind)}>${icon(glyph)}<span><strong>${esc(title)}</strong><small>${esc(x.kind)} · ${esc(location)}</small></span></button>`;
+    }).join('') + (total > pageSize ? `<div class="search-paging"><button class="button" type="button" data-shift="-1" ${start ? '' : 'disabled'}>Previous</button><button class="button" type="button" data-shift="1" ${end < total ? '' : 'disabled'}>Next</button></div>` : '');
+  };
+  const update = async () => {
+    const generation = ++searchGeneration;
     const term = input.value.trim().toLowerCase();
-    const hits = term ? [...idx.items.values()].filter(x => x.kind !== 'edge' && x.kind !== 'repository'
-      && [x.id, x.title, x.record.path, x.file?.path, x.role?.title].some(value => value?.toLowerCase().includes(term))) : areas;
-    const exact = x => [x.id, x.record.path, x.title].some(value => value?.toLowerCase() === term);
-    if (term) hits.sort((a, b) => Number(exact(b)) - Number(exact(a)));
-    const end = Math.min(hits.length, start + pageSize);
-    document.querySelector('#search-count').textContent = hits.length ? `${term ? 'Matches' : 'Top-level areas'} · ${start + 1}–${end} of ${hits.length.toLocaleString()}` : 'No matches. Try a name, file path, or node ID.';
-    document.querySelector('#search-results').innerHTML =
-      hits
-        .slice(start, end)
-        .map(
-          (x) =>
-            `<button class="record" ${action('locate', x.id, x.kind)}>${icon(x.icon)}<span><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.record.path || x.file?.path || x.id)}</small></span></button>`
-        )
-        .join('') + (hits.length > pageSize ? `<div class="search-paging"><button class="button" type="button" data-shift="-1" ${start ? '' : 'disabled'}>Previous</button><button class="button" type="button" data-shift="1" ${end < hits.length ? '' : 'disabled'}>Next</button></div>` : '');
+    if (!term) return display(areas.slice(start, start + pageSize), '', areas.length);
+    document.querySelector('#search-count').textContent = 'Searching the repository…';
+    try {
+      const response = await request('query', { collection: 'nodes', query: term, offset: start, limit: pageSize });
+      if (generation !== searchGeneration || !dialog.open) return;
+      display(response.items, term, response.total);
+    } catch (error) {
+      if (generation !== searchGeneration || !dialog.open) return;
+      document.querySelector('#search-count').textContent = error.message;
+      document.querySelector('#search-results').innerHTML = '';
+    }
   };
   document.querySelector('#search-results').addEventListener('click', event => {
     const shift = event.target.closest('[data-shift]')?.dataset.shift;
@@ -566,7 +609,8 @@ function showSearch() {
     update();
     document.querySelector('#search-results .record')?.focus();
   });
-  input.addEventListener('input', () => { start = 0; update(); });
+  let timer;
+  input.addEventListener('input', () => { start = 0; clearTimeout(timer); timer = setTimeout(update, 180); });
   update();
   input.focus();
 }
@@ -862,6 +906,7 @@ async function act(el) {
   restoringMapHistory = false;
   const { action: a, id, kind } = el.dataset;
   let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
+  if (!item && a === 'locate') item = await ensureIndexedItem(kind, id);
   if (a === 'close') {
     if (dialog.open) dialog.close();
     return;
@@ -927,6 +972,7 @@ async function act(el) {
   }
   switch (a) {
     case 'page':
+      designEntryFocusId = id === designPage && page === mapPage ? focus?.id ?? 'repository' : '';
       lensPages = {};
       lensRuleId = '';
       if (!(cats.includes(page) && cats.includes(id))) filter = '';
@@ -1353,6 +1399,7 @@ dialog.addEventListener('click', (e) => {
 dialog.addEventListener('close', () => dialog.removeAttribute('aria-labelledby'));
 async function restoreMapFragment(generation) {
   if (!view?.snapshot) return;
+  await ensureFragmentSelection(location.hash);
   restoreMapLink(location.hash);
   const sourceIndex = idx;
   try {
@@ -1414,7 +1461,17 @@ window.addEventListener('hashchange', () => {
   mapHistoryTimer = null;
   restoreMapFragment(generation);
 });
-request('browser-state')
+async function openingState() {
+  let data = await request('browser-state');
+  while (data.initializing) {
+    const message = document.querySelector('#app .startup');
+    if (message) message.textContent = scanProgressLabel(data.scanProgress) + '…';
+    await new Promise(resolve => setTimeout(resolve, 750));
+    data = await request('browser-state');
+  }
+  return data;
+}
+openingState()
   .then((data) => accept(data, true, location.hash))
   .catch((error) => {
     app.innerHTML = '<p class="startup">' + esc(error.message) + '</p>';
@@ -1481,11 +1538,13 @@ function render() {
   if (page === designPage && s) {
     showDesignEditor(document.querySelector('#design-host'), {
       view, idx, focus, selected, mode: graphMode, includeExternal, allAreas,
+      nodeLimit: graphNodeLimit, entryFocusId: designEntryFocusId,
       request: (key, data = {}) => request(key, { stateRevision: view.stateRevision, ...data }),
       rescan: async () => accept(await request('refresh', {})),
       onExplore: id => locate(idx.getAny(id?.id ?? id) || focus, false),
       onNotice: notice,
     });
+    designEntryFocusId = '';
   }
   if (page === mapPage && s) {
     const canvas = document.querySelector('#map-window');

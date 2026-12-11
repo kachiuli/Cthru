@@ -133,7 +133,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" }, "kind": { "enum": ["prompt", "assessment"] }, "purpose": { "type": "string", "maxLength": 2000 }, "requirementId": { "type": "string", "maxLength": 2000 },
         "text": { "type": "string", "minLength": 1, "maxLength": 500000 }, "designRevision": { "type": "integer", "minimum": 1 }, "snapshotRevision": { "$ref": "#/$defs/id" },
-        "stateRevision": { "$ref": "#/$defs/id" }, "designFingerprint": { "type": "string", "maxLength": 200 }, "evidence": { "$ref": "#/$defs/evidence" },
+        "stateRevision": { "$ref": "#/$defs/id" }, "designFingerprint": { "type": "string", "maxLength": 200 }, "assessmentFingerprint": { "type": "string", "maxLength": 200 }, "evidence": { "$ref": "#/$defs/evidence" },
         "createdAt": { "type": "string", "format": "date-time" }, "stale": { "type": "boolean" }, "source": { "type": "string", "maxLength": 2000 }, "author": { "type": "string", "maxLength": 2000 }, "summary": { "$ref": "#/$defs/optionalText" },
         "outcome": { "enum": ["supported", "contradicted", "inconclusive"] }
       },

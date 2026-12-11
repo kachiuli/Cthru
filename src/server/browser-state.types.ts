@@ -1,3 +1,5 @@
+import type { DependencyReference } from '../dependency.types.js';
+
 export type BrowserDetailKind = 'file' | 'symbol' | 'edge' | 'relationship' | 'role';
 
 export interface StructuralSymbolRecord {
@@ -28,17 +30,11 @@ export interface StructuralFileRecord {
   [key: string]: unknown;
 }
 
-export interface StructuralEdgeRecord {
+export interface StructuralEdgeRecord extends DependencyReference {
   id: string;
-  bindings?: Array<string | { imported?: string; name?: string; local?: string; typeOnly?: boolean }>;
   sourceId: string;
-  targetId?: string;
-  kind?: string;
   resolution?: string;
-  typeOnly?: boolean;
   moduleLoad?: 'runtime' | 'erased' | 'uncertain';
-  specifier?: string;
-  line?: number;
   reason?: string;
   [key: string]: unknown;
 }
@@ -51,8 +47,17 @@ export interface StructuralSnapshot {
 }
 
 export interface AgentAnalysisRecords {
-  roles?: Array<Record<string, unknown>>;
-  relationships?: Array<Record<string, unknown>>;
+  roles?: Array<Record<string, unknown> & {
+    nodeId?: string;
+    dependencies?: string[];
+    consumers?: string[];
+  }>;
+  relationships?: Array<Record<string, unknown> & {
+    sourceId?: string;
+    targetId?: string;
+    dependencies?: string[];
+    consumers?: string[];
+  }>;
   [key: string]: unknown;
 }
 

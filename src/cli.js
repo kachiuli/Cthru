@@ -2,16 +2,23 @@
 import { spawn } from 'node:child_process';
 import { access, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import packageInfo from '../package.json' with { type: 'json' };
+import { scanProgressLabel } from './scan-progress.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseRule } from './server/rules.js';
 import { SCANNER_VERSION } from './scanner-version.js';
 import { selectionFragment } from './viewer-link.js';
+import { encodeCursor } from './server/source-navigation.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
-  design: 'design show|validate|compare|diff|verify|prompt|attach <file>  Portable architecture proposals. Use design help for options.',
+  status: 'status                        Show the local viewer, active checkout and scan progress',
+  stop: 'stop                          Gracefully stop the viewer for this workspace',
+  serve: 'serve [repository-path]       Run the viewer in this terminal until stopped',
+  design: 'design show|validate|compare|diff|verify|prompt|attach|remove-result <file>  Portable architecture proposals. Use design help for options.',
   poteto: 'poteto init|instructions|check|review|baseline|sync --repo <path>  Use poteto help for options',
   viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations|design]     Open the map, investigation queue or design editor',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
@@ -56,10 +63,6 @@ function snapshotStale() {
   });
 }
 
-function encodeCursor(value) {
-  return Buffer.from(JSON.stringify({ version: 1, ...value })).toString('base64url');
-}
-
 function decodeCursor(token) {
   if (typeof token !== 'string' || token.length === 0 || token.length > 16_384)
     fail('Invalid source continuation cursor.', 'CURSOR_INVALID');
@@ -88,7 +91,7 @@ function decodeCursor(token) {
   return value;
 }
 
-async function health(url, needsDesign = false) {
+async function health(url, needsDesign = false, managing = false) {
   let response;
   try {
     response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(2000), redirect: 'error' });
@@ -103,7 +106,7 @@ async function health(url, needsDesign = false) {
       'VIEWER_MISMATCH'
     );
   }
-  if (info.scannerVersion !== SCANNER_VERSION) {
+  if (!managing && info.scannerVersion !== SCANNER_VERSION) {
     fail(
       `This viewer uses scanner ${info.scannerVersion ?? '(unreported)'}. Restart the local Cthru service to use ${SCANNER_VERSION}, or choose a separate CTHRU_PORT and CTHRU_WORKSPACE.`,
       'VIEWER_MISMATCH'
@@ -117,11 +120,45 @@ async function health(url, needsDesign = false) {
   ) {
     fail('The viewer on this port uses a different CTHRU_WORKSPACE.', 'WORKSPACE_MISMATCH');
   }
-  return true;
+  return info;
+}
+
+async function waitForScan(url, info) {
+  let lastNotice = 0;
+  while (info.initializing) {
+    if (human && Date.now() - lastNotice > 2500) {
+      process.stderr.write(`${scanProgressLabel(info.scanProgress)}… ${url}\n`);
+      lastNotice = Date.now();
+    }
+    await delay(500);
+    info = await health(url);
+    if (!info) fail('The viewer stopped during its initial scan.', 'VIEWER_OFFLINE');
+  }
+}
+
+async function manageViewer(command, url) {
+  const info = await health(url, false, true);
+  if (!info) return { status: 'offline', viewerUrl: url };
+  if (command === 'status') return { ...info, status: info.scanProgress || info.initializing ? 'scanning' : 'running' };
+  if (!info.canStop) fail('This viewer predates the stop command or is managed by another host. Stop its foreground process or use its workspace lock to identify the owner.', 'STOP_UNAVAILABLE');
+  const base = path.resolve(process.env.CTHRU_WORKSPACE || path.join(os.homedir(), '.cthru-workspace'));
+  if (path.relative(base, info.workspaceBase)) fail('Set CTHRU_WORKSPACE to the active viewer’s workspace before stopping it.', 'WORKSPACE_MISMATCH');
+  const lock = path.join(base, 'server.lock');
+  const owner = JSON.parse(await readFile(lock, 'utf8'));
+  if (owner.pid !== info.pid || !owner.token) fail('The workspace lock does not identify this viewer.', 'WORKSPACE_MISMATCH');
+  const response = await api(url, 'stop', { token: owner.token });
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const raw = await readFile(lock, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (!raw || JSON.parse(raw).token !== owner.token) return { status: 'stopped', viewerUrl: url };
+    await delay(100);
+  }
+  return { ...response, viewerUrl: url };
 }
 
 async function ensureViewer(url, mayStart, subject, scanSettings, needsDesign) {
-  if (await health(url, needsDesign)) return false;
+  const running = await health(url, needsDesign);
+  if (running) { await waitForScan(url, running); return false; }
   if (!mayStart) fail('Start the local Cthru service with the viewer or scan command.', 'VIEWER_OFFLINE');
   try {
     await access(path.join(installation, 'dist', 'app.js'));
@@ -149,11 +186,11 @@ async function ensureViewer(url, mayStart, subject, scanSettings, needsDesign) {
     diagnostic = error.message;
   });
   try {
-    // The server acquires its workspace lock and completes the first scan before listening.
     const startupDeadline = Date.now() + 180_000;
     while (Date.now() < startupDeadline) {
       await delay(150);
-      if (await health(url, needsDesign)) return true;
+      const info = await health(url, needsDesign);
+      if (info) { await waitForScan(url, info); return true; }
       if (child.exitCode !== null || child.pid === undefined) break;
     }
     fail(
@@ -226,16 +263,25 @@ function summary(metadata, url) {
   };
 }
 
+const argv = process.argv.slice(2);
+const optionEnd = argv.includes('--') ? argv.indexOf('--') : argv.length;
+const jsonOption = argv.slice(0, optionEnd).indexOf('--json');
+const human = Boolean(process.stdout.isTTY && jsonOption === -1);
+if (jsonOption >= 0) argv.splice(jsonOption, 1);
+
 async function main() {
-  if (process.argv[2] === 'design') {
+  if (argv.length === 1 && ['--version', '-v', 'version'].includes(argv[0]))
+    return { name: 'Cthru', version: packageInfo.version, scannerVersion: SCANNER_VERSION };
+  if (argv[0] === 'design') {
     const { runDesignCli } = await import('./design-cli.js');
-    return runDesignCli(process.argv.slice(3));
+    return runDesignCli(argv.slice(1));
   }
-  if (process.argv[2] === 'poteto') {
+  if (argv[0] === 'poteto') {
     const { runPotetoCli } = await import('./poteto-cli.js');
-    return runPotetoCli(process.argv.slice(3));
+    return runPotetoCli(argv.slice(1));
   }
   const { positionals, values } = parseArgs({
+    args: argv,
     allowPositionals: true,
     options: {
       full: { type: 'boolean' },
@@ -286,20 +332,26 @@ async function main() {
   if (
     extra !== undefined ||
     (required && !argument) ||
-    (!required && !['viewer', 'refresh'].includes(command) && argument)
+    (!required && !['viewer', 'refresh', 'serve'].includes(command) && argument)
   )
     fail(usage[command]);
   const url = 'http://127.0.0.1:' + integer(process.env.CTHRU_PORT, 4317, 1, 65535);
-  const handlesPath = ['viewer', 'scan', 'refresh'].includes(command);
+  const handlesPath = ['viewer', 'scan', 'refresh', 'serve'].includes(command);
   const subject = handlesPath && argument ? await realpath(path.resolve(argument)) : undefined;
   const hasSettings = values['budget-mib'] !== undefined || values.scope !== undefined;
-  if (hasSettings && command !== 'scan') fail('Use scan to change the parsing budget or scope.');
+  if (hasSettings && !['scan', 'serve'].includes(command)) fail('Use scan or serve to change the parsing budget or scope.');
   const scanSettings = hasSettings
     ? {
         ...(values['budget-mib'] !== undefined && { budgetMiB: integer(values['budget-mib'], 30, 1, 512) }),
         ...(values.scope && { scope: values.scope }),
       }
     : undefined;
+  if (command === 'status' || command === 'stop') return manageViewer(command, url);
+  if (command === 'serve') {
+    const { startViewer } = await import('./server/http.js');
+    await startViewer(subject, scanSettings, message => process.stderr.write(message + '\n'));
+    return { status: 'running', viewerUrl: url };
+  }
   const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject, scanSettings, values.view === 'design');
   let metadata = await api(url, 'meta');
   if (command === 'viewer' || command === 'scan') {
@@ -627,10 +679,24 @@ async function main() {
 
 try {
   const output = await main();
-  process.stdout.write(typeof output === 'string' ? output : JSON.stringify(output) + '\n');
+  let text;
+  if (typeof output === 'string') text = output;
+  else if (human && output.commands) {
+    const prefix = ['poteto', 'design'].includes(argv[0]) ? 'cthru ' + argv[0] : 'cthru';
+    text = (output.name || 'Cthru architecture design') + '\n\n' +
+      Object.values(output.commands).map(command => '  ' + prefix + ' ' + command).join('\n') +
+      '\n\nUse --json for machine-readable output.\n';
+  } else if (human && output.version && !output.viewerUrl)
+    text = `Cthru ${output.version} (${output.scannerVersion})\n`;
+  else if (human && output.viewerUrl && (output.status || ['viewer','scan','refresh'].includes(argv[0]))) {
+    text = [output.repositoryName || 'Cthru viewer', output.root, output.status,
+      output.scanProgress && scanProgressLabel(output.scanProgress), output.viewerUrl,
+      output.resolutionSummary, output.scanError].filter(Boolean).join('\n') + '\n';
+  } else text = JSON.stringify(output, null, human ? 2 : undefined) + '\n';
+  process.stdout.write(text);
 } catch (error) {
   process.stderr.write(
-    JSON.stringify({ ok: false, code: error.code || 'CTHRU_ERROR', error: error.message }) + '\n'
+    (human ? 'Cthru: ' + error.message : JSON.stringify({ ok: false, code: error.code || 'CTHRU_ERROR', error: error.message })) + '\n'
   );
   const badInput = error.code === 'USAGE' || error.code?.startsWith('ERR_PARSE_ARGS') ||
     ['POTETO_ADOPTION_INVALID','POTETO_BASELINE','POTETO_INVALID','POTETO_GIT_BASE'].includes(error.code) ||

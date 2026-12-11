@@ -93,6 +93,38 @@ test('projects directed aggregate dependencies and semantic relationships', () =
   assert.equal(database.edges.some((edge) => edge.members.includes('relationship:create-order')), false);
 });
 
+test('keeps static and dynamic imports as separate Explore connections', () => {
+  const importSnapshot = {
+    ...snapshot,
+    edges: [
+      { ...snapshot.edges[0], moduleLoad: 'runtime' },
+      { ...snapshot.edges[0], id: 'edge:web-api-lazy', kind: 'dynamic-import',
+        moduleLoad: 'runtime', specifier: '../server/api.lazy.js' },
+    ],
+  };
+  const idx = buildIndex(importSnapshot, analysis);
+  const graph = projectGraph({ snapshot: importSnapshot, analysis, idx, focus: idx.root });
+  const imports = graph.edges.filter(edge => edge.origin === 'extracted');
+  assert.deepEqual(new Set(imports.map(edge => edge.type)), new Set(['runtime import', 'runtime dynamic import']));
+  assert.deepEqual(imports.map(edge => edge.members[0]).sort(), ['edge:web-api', 'edge:web-api-lazy']);
+});
+
+test('summarizes internal references on their visible area without drawing self-loop dependencies', () => {
+  const internalSnapshot = {
+    ...snapshot,
+    edges: [...snapshot.edges, {
+      id: 'edge:web-internal', sourceId: 'file:web', targetId: 'file:web', kind: 'import',
+      resolution: 'internal', moduleLoad: 'runtime', typeOnly: false, specifier: './web.js',
+    }],
+  };
+  const idx = buildIndex(internalSnapshot, analysis);
+  const graph = projectGraph({ snapshot: internalSnapshot, analysis, idx, focus: idx.root });
+  const web = graph.nodes.find(node => node.id === webNodeId);
+  assert.equal(web.internalReferenceCount, 1);
+  assert.deepEqual(web.internalReferenceIds, ['edge:web-internal']);
+  assert.equal(graph.edges.some(edge => edge.source === webNodeId && edge.target === webNodeId), false);
+});
+
 test('describes only the children that the next physical or semantic view reveals', () => {
   const compactSnapshot = {
     ...snapshot,

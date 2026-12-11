@@ -14,6 +14,42 @@ import { SCANNER_VERSION } from '../src/scanner-version.js';
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
+test('a detached viewer reports its owner, protects shutdown, stops and can reopen the same workspace', async t => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-viewer-lifecycle-'));
+  const subject = path.join(tmp, 'repo');
+  await mkdir(subject);
+  await writeFile(path.join(subject, 'main.js'), "import { readFile as read } from 'node:fs/promises';\nexport { read };\n");
+  const reservation = createServer();
+  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const env = { ...process.env, CTHRU_PORT: String(port), CTHRU_WORKSPACE: path.join(tmp, 'workspace') };
+  const cmd = async (...args) => JSON.parse((await exec(process.execPath, [cli, ...args], { env })).stdout);
+  t.after(async () => {
+    await cmd('stop').catch(() => {});
+    await rm(tmp, { recursive: true, force: true });
+  });
+  assert.equal((await cmd('status')).status, 'offline');
+  const version = await cmd('--json', '--version');
+  const scan = await cmd('viewer', subject);
+  const viewer = await cmd('status');
+  assert.equal(viewer.version, version.version);
+  assert.equal(viewer.status, 'running');
+  assert.equal(viewer.repositoryId, scan.repositoryId);
+  assert.ok(viewer.pid > 0 && viewer.canStop);
+  const denied = await fetch(scan.viewerUrl + '/api/stop', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+  assert.equal(denied.status, 403);
+  const { items: [edge] } = await cmd('query', 'edges');
+  assert.equal(edge.bindingCount, 1);
+  assert.equal(edge.bindingsTruncated, false);
+  assert.ok(Object.values(edge.bindings[0]).includes('readFile'));
+  assert.equal((await cmd('stop')).status, 'stopped');
+  assert.equal((await cmd('status')).status, 'offline');
+  assert.equal((await cmd('viewer', subject)).snapshotRevision, scan.snapshotRevision);
+});
+
 test('the CLI rejects a running viewer with missing or obsolete scanner semantics', async (t) => {
   let version;
   const server = createServer((_req, res) => {
@@ -298,6 +334,18 @@ test('source and search continuations are lossless, bounded, and pinned to one s
     JSON.parse((await exec(process.execPath, [cli, ...args], { cwd: repo, env })).stdout);
 
   const snapshot = await cmd('viewer', '.');
+  const context = await cmd('context', 'file:large.js');
+  const excerpt = context.sourceExcerpts.find(item => item.path === 'large.js');
+  assert.equal(excerpt.textTruncated, true);
+  assert.equal(excerpt.endLineComplete, false);
+  let reconstructedExcerpt = excerpt.text;
+  let continuation = excerpt.continuation;
+  while (continuation) {
+    const page = await cmd(...continuation);
+    reconstructedExcerpt += page.text;
+    continuation = page.nextCursor ? ['source', page.fileId, '--cursor', page.nextCursor] : null;
+  }
+  assert.equal(reconstructedExcerpt, raw.split('\n').slice(0, excerpt.requestedEndLine).join('\n'));
   let source = await cmd(
     'source',
     'large.js',

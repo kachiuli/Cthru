@@ -17,6 +17,79 @@ export function designFingerprint(doc) {
   return 'sha256:' + createHash('sha256').update(JSON.stringify(canonical(content))).digest('hex');
 }
 
+function designRequirement(doc, id) {
+  if (id?.startsWith('intent:')) {
+    const field = id.slice('intent:'.length);
+    return { id, value: doc.intent?.[field] ?? null };
+  }
+  return doc.modules?.find(item => item.id === id) ??
+    doc.changes?.find(item => item.id === id) ?? { id, missing: true };
+}
+
+const assessmentCatalogCache = new WeakMap();
+
+function assessmentCatalogContext(catalog) {
+  if (catalog && typeof catalog === 'object' && assessmentCatalogCache.has(catalog))
+    return assessmentCatalogCache.get(catalog);
+  const files = new Map((catalog.nodes ?? []).filter(node => node.kind === 'file').map(node => [node.id, node]));
+  const fileIdsByPath = new Map([...files.values()].map(node => [node.path, node.id]));
+  const sourceFiles = new Map();
+  for (const node of catalog.nodes ?? []) {
+    if (node.kind === 'file') sourceFiles.set(node.id, node.id);
+    else if (node.fileId) sourceFiles.set(node.id, node.fileId);
+    else if (node.filePath && fileIdsByPath.has(node.filePath)) sourceFiles.set(node.id, fileIdsByPath.get(node.filePath));
+  }
+  const outgoing = new Map();
+  for (const ref of catalog.refs ?? []) {
+    if (ref.basis !== 'extracted') continue;
+    const fileId = sourceFiles.get(ref.sourceId);
+    if (!fileId) continue;
+    const dependency = {
+      id: ref.id,
+      sourceId: ref.sourceId,
+      targetId: ref.targetId ?? null,
+      type: ref.type ?? null,
+      kind: ref.kind ?? null,
+      specifier: ref.specifier ?? null,
+      bindings: ref.bindings ?? [],
+      resolution: ref.resolution ?? null,
+      moduleLoad: ref.moduleLoad ?? null,
+    };
+    const entries = outgoing.get(fileId) ?? [];
+    entries.push(dependency);
+    outgoing.set(fileId, entries);
+  }
+  for (const entries of outgoing.values()) entries.sort((left, right) =>
+    JSON.stringify(canonical(left)).localeCompare(JSON.stringify(canonical(right))));
+  const context = {
+    files,
+    rules: new Map((catalog.rules ?? []).map(rule => [rule.id, rule])),
+    outgoing,
+  };
+  if (catalog && typeof catalog === 'object') assessmentCatalogCache.set(catalog, context);
+  return context;
+}
+
+/** Fingerprint only the requirement, cited source files, their resolved dependencies and linked governance. */
+export function assessmentContextFingerprint(doc, result, catalog) {
+  if (result?.kind !== 'assessment' || !result.requirementId || !result.evidence?.length) return null;
+  const { files, rules, outgoing } = assessmentCatalogContext(catalog);
+  const citations = result.evidence.map(citation => ({
+    fileId: citation.fileId,
+    startLine: citation.startLine,
+    endLine: citation.endLine,
+    hash: files.get(citation.fileId)?.hash ?? null,
+    outgoingDependencies: outgoing.get(citation.fileId) ?? [],
+  }));
+  const governance = (doc.governance?.ruleIds ?? []).map(id => ({
+    id,
+    fingerprint: rules.get(id)?.fingerprint ?? null,
+  }));
+  return 'sha256:' + createHash('sha256').update(JSON.stringify(canonical({
+    requirement: designRequirement(doc, result.requirementId), citations, governance,
+  }))).digest('hex');
+}
+
 function hasExactCurrentCitations(result, catalog) {
   if (result.kind !== 'assessment') return true;
   if (!Array.isArray(result.evidence) || !result.evidence.length) return false;
@@ -29,13 +102,18 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   const reconciliation = reconcileDesign(design, catalog, {
     confirmRepository: options.confirmRepository === true,
   });
-  const stale = result => result.designRevision !== design.revision ||
-    result.designFingerprint !== fingerprint || result.snapshotRevision !== catalog.snapshotRevision ||
-    Boolean(catalog.stateRevision != null && result.stateRevision !== catalog.stateRevision) ||
-    !hasExactCurrentCitations(result, catalog);
+  const stale = result => result.kind === 'assessment' && result.assessmentFingerprint
+    ? result.assessmentFingerprint !== assessmentContextFingerprint(design, result, catalog) ||
+      !hasExactCurrentCitations(result, catalog)
+    : result.designRevision !== design.revision ||
+      result.designFingerprint !== fingerprint || result.snapshotRevision !== catalog.snapshotRevision ||
+      Boolean(catalog.stateRevision != null && result.stateRevision !== catalog.stateRevision) ||
+      !hasExactCurrentCitations(result, catalog);
   const agentResults = (design.agentResults || []).map(result => ({ ...result, stale: stale(result) }));
   const currentAssessments = agentResults.filter(result => result.kind === 'assessment' && !result.stale && result.evidence?.length);
   const report = verifyDesign(design, catalog, { reconciliation, designFingerprint: fingerprint, currentAssessments });
+  if (agentResults.some(result => result.kind === 'assessment' && !result.assessmentFingerprint))
+    report.warnings.push('An older agent assessment uses workspace-wide freshness. Reattach it from current source evidence to use targeted freshness tracking.');
   for (const rule of catalog.rules || []) {
     const saved = design.governance.ruleFingerprints?.[rule.id];
     if (saved && saved !== rule.fingerprint)

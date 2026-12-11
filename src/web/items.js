@@ -269,6 +269,24 @@ export function buildIndex(s, analysis = {}) {
   }
   const get = (kind, id) => items.get(kind + ':' + id);
   const getAny = (id) => byId.get(id);
+  const addSymbols = (fileId, symbols) => {
+    const file = files.get(fileId);
+    if (!file) return [];
+    file.symbols = symbols;
+    const added = [];
+    for (const sym of symbols) {
+      let item = get('symbol', sym.id);
+      if (item) Object.assign(item.record, sym);
+      else item = add('symbol', sym.id, sym.name, words(sym.kind), 'braces', 'teal', sym, file);
+      if (sym.parentId) {
+        if (!nestedDeclarations.has(sym.parentId)) nestedDeclarations.set(sym.parentId, []);
+        const children = nestedDeclarations.get(sym.parentId);
+        if (!children.some((child) => child.id === item.id)) children.push(item);
+      }
+      added.push(item);
+    }
+    return added;
+  };
   const physicalChildren = (item) => {
     const ids = item.kind === 'repository' ? physical.rootChildIds : item.record?.childIds ?? [];
     return ids.map(getAny).filter(Boolean);
@@ -285,6 +303,7 @@ export function buildIndex(s, analysis = {}) {
     roles,
     get,
     getAny,
+    addSymbols,
     declarationChildren: (id) => nestedDeclarations.get(id) ?? [],
     filesForNode: createFilesForNode(s, analysis),
     physicalChildren,
@@ -399,13 +418,15 @@ export function applyBrowserDetail(detail, item, idx) {
   if (detail.kind === 'file') {
     const file = idx.files.get(detail.id);
     if (file) {
-      const symbols = file.symbols;
+      const symbols = detail.file.symbols ?? file.symbols;
       Object.assign(file, detail.file, { symbols });
+      idx.addSymbols(detail.id, symbols);
     }
     return idx.get('file', detail.id) ?? item;
   }
   if (detail.kind === 'symbol') {
-    const symbol = idx.get('symbol', detail.id);
+    let symbol = idx.get('symbol', detail.id);
+    if (!symbol && detail.fileId) [symbol] = idx.addSymbols(detail.fileId, [detail.symbol]);
     if (symbol) Object.assign(symbol.record, detail.symbol);
     return symbol ?? item;
   }

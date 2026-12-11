@@ -8,14 +8,27 @@ export function designGovernance(design, catalog, selected, report) {
   const ids = [...new Set([...chosen, ...known.keys()])];
   const files = new Set(selected?.fileIds ?? (selected?.fileId ? [selected.fileId] : [selected?.id]));
   const assessments = report?.governance?.assessments || [];
+  const plannedScopes = (report?.governance?.plannedScopes ?? []).filter(item => item.moduleId === selected?.id);
   const cards = ids.map(id => {
     const rule = known.get(id);
     const applies = rule?.evaluation?.includedFileIds?.some(fid => files.has(fid));
     const exception = design.governance.exceptions.find(item => item.ruleId === id)?.reason ?? '';
-    const comparisons = assessments.filter(item => item.ruleId === id).map(item =>
-      '<li>' + esc(words(item.status)) + ' · ' + esc(item.changeId) + '</li>').join('');
-    return '<details><summary>' + esc(rule?.title || id) + (applies ? ' · applies here' : '') + '</summary>' +
+    const planned = plannedScopes.find(item => item.ruleId === id);
+    const comparisons = assessments.filter(item => item.ruleId === id).map(item => {
+      const change = design.changes.find(candidate => candidate.id === item.changeId);
+      const label = change?.description || change?.operation || (change ? words(change.kind) : item.changeId);
+      return '<li>' + esc(words(item.status)) + ' · ' + esc(label) + '</li>';
+    }).join('');
+    const scopeLabel = applies ? ' · applies to current files'
+      : planned?.status === 'applies' && planned.scopeKind === 'exact-path' ? ' · will apply at planned path'
+        : planned?.status === 'applies' ? ' · some planned files may be governed'
+        : planned?.status === 'excluded' ? ' · planned path excluded'
+          : planned?.status === 'uncertain' ? ' · planned path requires review' : '';
+    return '<details><summary>' + esc(rule?.title || id) + scopeLabel + '</summary>' +
       '<p>' + esc(rule?.requirement || 'This saved rule reference is missing from the active workspace.') + '</p>' +
+      (planned ? '<p>Planned path <code>' + esc(planned.path) + '</code>' +
+        (planned.probePath !== planned.path ? ' · probe <code>' + esc(planned.probePath) + '</code>' : '') +
+        ' · ' + esc(planned.reason) + '</p>' : '') +
       (rule ? '<p>' + esc(rule.categories.join(' · ')) + ' · ' + esc(words(rule.evaluation?.status)) + '</p>' : '') +
       (rule?.evaluation?.findingCount ? '<p>Across the rule scope, ' + rule.evaluation.violationCount +
         ' confirmed violation findings and ' + rule.evaluation.unresolvedCount + ' unresolved findings.</p>' : '') +

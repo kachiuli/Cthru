@@ -1,8 +1,14 @@
+/** @typedef {import('../dependency.types.js').DependencyReference} Reference */
+/** @typedef {import('../dependency.types.js').Citation} Citation */
+/** @typedef {import('../dependency.types.js').DependencyReference['contractSides']} ContractSides */
 const SEMANTIC_TYPES = new Set(['call', 'api', 'event', 'data-access']);
 
+/** @param {unknown} value */
 const strings = value => (Array.isArray(value) ? value : value == null ? [] : [value])
   .map(item => String(item).trim()).filter(Boolean).sort();
+/** @param {unknown} left @param {unknown} right */
 const sameStrings = (left, right) => JSON.stringify(strings(left)) === JSON.stringify(strings(right));
+/** @param {Citation[] | undefined} left @param {Citation[] | undefined} right */
 const sameEvidence = (left, right) => JSON.stringify((left ?? []).map(item => ({
   fileId: item.fileId,
   startLine: item.startLine,
@@ -14,15 +20,17 @@ const sameEvidence = (left, right) => JSON.stringify((left ?? []).map(item => ({
     endLine: item.endLine,
   })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 
+/** @param {ContractSides} left @param {ContractSides} right */
 function sameContractSides(left, right) {
-  for (const side of ['source', 'target']) {
+  for (const side of /** @type {const} */ (['source', 'target'])) {
     const a = left?.[side], b = right?.[side];
     if (Boolean(a) !== Boolean(b)) return false;
-    if (a && (a.summary !== b.summary || !sameEvidence(a.evidence, b.evidence))) return false;
+    if (a && (!b || a.summary !== b.summary || !sameEvidence(a.evidence, b.evidence))) return false;
   }
   return true;
 }
 
+/** @param {Reference} reference */
 function hasCitedSemanticIdentity(reference) {
   return Boolean(reference?.description && reference.evidence?.length);
 }
@@ -30,6 +38,9 @@ function hasCitedSemanticIdentity(reference) {
 /**
  * Compare the identity of two references after their endpoints have been mapped.
  * "uncertain" deliberately keeps same-route semantic records open for review.
+ * @param {Reference} saved
+ * @param {Reference} current
+ * @param {{sourceId?: string | null, targetId?: string | null}} mapped
  */
 export function referenceIdentityStatus(saved, current, mapped = {}) {
   if (!saved || !current || saved.type !== current.type) return 'different';
@@ -39,7 +50,7 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
   if (saved.specifier && saved.specifier !== current.specifier) return 'different';
   if (saved.bindings && !sameStrings(saved.bindings, current.bindings)) return 'different';
 
-  if (!SEMANTIC_TYPES.has(saved.type)) {
+  if (!SEMANTIC_TYPES.has(saved.type ?? '')) {
     if (saved.operation && saved.operation !== current.operation) return 'different';
     return 'matched';
   }
@@ -59,8 +70,9 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
   return same ? 'matched' : 'uncertain';
 }
 
+/** @param {Reference} reference */
 export function referenceIdentityLabel(reference) {
-  const type = ({ api: 'API', call: 'Call', event: 'Event', 'data-access': 'Data-access' })[reference?.type] ??
+  const type = new Map([['api', 'API'], ['call', 'Call'], ['event', 'Event'], ['data-access', 'Data-access']]).get(reference?.type ?? '') ??
     (reference?.type?.includes('import') ? 'Import' : 'Dependency');
   if (reference?.operation) return `${type} operation “${reference.operation}”`;
   const bindings = strings(reference?.bindings);
@@ -70,6 +82,7 @@ export function referenceIdentityLabel(reference) {
   return `${type} relationship`;
 }
 
+/** @param {Reference} reference */
 export function isSemanticReference(reference) {
-  return SEMANTIC_TYPES.has(reference?.type);
+  return SEMANTIC_TYPES.has(reference?.type ?? '');
 }

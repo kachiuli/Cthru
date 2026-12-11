@@ -22,7 +22,7 @@ This first example maps Cthru itself, so it works immediately after cloning the 
 node ./src/cli.js viewer "C:\path\to\repository"
 ```
 
-The command prints JSON containing `viewerUrl`. Open that address in a browser on the same machine. The first scan may take a little longer for a large repository.
+Open the address printed in the terminal in a browser on the same machine. You can open it while Cthru is scanning. The page reports file discovery, files read, dependency resolution and saving. Piped commands and `--json` return machine-readable output, including `viewerUrl`.
 
 After upgrading Cthru, restart an older viewer process and choose **Rescan source** from the menu beside **Refresh** to rebuild the dependency map.
 
@@ -53,7 +53,7 @@ The agent scans the working tree, reads bounded source context, and submits vers
 
 To open a particular file, function, feature, or investigated connection, run `node src/cli.js viewer --selection "<id-from-snapshot>"`. The browser address follows the current selection and graph level, so copied links can reopen the same area in the active workspace.
 
-For a foreground server you can stop with Ctrl+C, use `npm start -- "C:\path\to\repository"`. The default port is 4317. Set `CTHRU_PORT` to choose another port. The browser and CLI share one active repository per service. Use **Open repository** or `scan` to switch.
+Use `node src/cli.js status` to identify the viewer, checkout and active scan. Use `node src/cli.js stop` to stop that viewer gracefully. To keep the viewer in the current terminal, run `node src/cli.js serve "C:\path\to\repository"` and stop it with Ctrl+C. The default port is 4317. Set `CTHRU_PORT` to choose another port. The browser and CLI share one active repository per service. Use **Open repository** or `scan` to switch. Run `node src/cli.js --version` to check the installed version and scanner.
 
 If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the running Cthru service from the updated checkout. For a foreground server, stop it with Ctrl+C and run the viewer command again. Restarting with the same workspace preserves the saved analysis and applies freshness checks.
 
@@ -62,6 +62,8 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 The opening map shows the main applications and modules. **Show all areas** brings examples, tests, tooling and other omitted areas back into the overview. Search and rule scopes still use the inventoried repository.
 
 Read a connection from left to right in its detail row. For example, Checkout **imports from** Storage. The two rows underneath name `submitOrder` and `readReceipt`, each with its source line. A module's **Uses** and **Used by** counts cover its boundary. **Internal references** stay inside the selected module. In **Static analysis**, the selected arrow's own references appear first, followed by related dependencies.
+
+Explore and Design show the same distinction between a dependency crossing a module boundary and imports inside it. Select the module to explore its internal references. Where canvas labels would collide, select the arrow or open **Connections** for its full description. The import inspector also links to investigated operations between the same areas, with their own evidence.
 
 Choose **Follow a workflow** to read investigated calls, requests, events and data access one step at a time. Open the cited source, then choose a step beginning at the receiving endpoint. The trace shows where the evidence ends or needs refreshing. You can ask your existing coding agent to investigate that gap.
 
@@ -201,6 +203,8 @@ Workspace manifests and each importing file's TypeScript project supply package 
 Cthru follows local TypeScript project references to find the configuration that owns a source file. Missing or ambiguous ownership can leave dependency resolution incomplete. An unmatched alias replacement still permits package resolution, including a package's own `#imports`. Executable references use implementation files, while erased type references can point at declarations.
 
 Cthru follows `rootDirs`, ordered `moduleSuffixes`, and supported package `imports`. Conditional exports use the importing file's project, module format, and active conditions. Unavailable targets, computed imports, blocked exports, and missing configuration remain visible as unresolved or uncertain.
+
+Relative paths use exact capitalization across operating systems. For a case-only mismatch, the dependency inspector lists the possible source path and keeps the dependency unresolved. Select a package or module to see warnings about skipped compiler configurations and open the relevant file.
 
 </details>
 

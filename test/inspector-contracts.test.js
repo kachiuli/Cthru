@@ -56,6 +56,23 @@ test('an unexplained node keeps extracted structure visible and names the missin
   assert.match(html, /do not establish runtime communication/);
 });
 
+test('the package inspector links skipped configuration in the selected area', () => {
+  const { view, snapshot, analysis, client } = fixture();
+  const config = { ...client, id: 'file:apps%2Fweb%2Ftsconfig.json', path: 'apps/web/tsconfig.json', symbols: [] };
+  snapshot.files.push(config);
+  snapshot.packages.push({ id: 'package:web', name: 'web', path: 'apps/web', fileIds: [client.id, config.id] });
+  snapshot.warnings = [
+    { code: 'config-extends-skipped', path: config.path, message: 'Skipped expo/tsconfig.base' },
+    { code: 'config-extends-skipped', path: 'apps/api/tsconfig.json', message: 'Other project warning' },
+  ];
+  const idx = buildIndex(snapshot, analysis);
+  const html = inspector(view, idx.getAny('package:web'), idx);
+  assert.match(html, /Compiler configuration needs investigation/);
+  assert.match(html, /Skipped expo\/tsconfig.base/);
+  assert.ok(html.includes(config.id));
+  assert.doesNotMatch(html, /Other project warning/);
+});
+
 test('responsibilities remain separate from endpoint-attributed contracts', () => {
   const { view, snapshot, analysis, client, clientSymbol } = fixture();
   analysis.roles.push({
@@ -351,7 +368,38 @@ test('an extracted aggregate leads with named members before contract or technic
   assert.match(html, /checkout\.js imports from storage\.js/);
   assert.match(html, /2 imports · submitOrder, readReceipt/);
   assert.match(html, /checkout\/checkout\.js → storage\/storage\.js · Runtime import · submitOrder · line 1/);
-  assert.ok(html.indexOf('submitOrder') < html.indexOf('No communication contract recorded'));
+  assert.ok(html.indexOf('submitOrder') < html.indexOf('No contract attached to this dependency'));
   assert.ok(html.indexOf('submitOrder') < html.indexOf('Technical dependency details'));
   assert.doesNotMatch(html, /aggregated at this architectural level/);
+});
+
+test('an extracted import shows source-backed investigated operations on the same route without claiming causality', () => {
+  const file = (id, path) => ({ id, path, language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] });
+  const checkout = file('file:checkout', 'checkout/checkout.js');
+  const storage = file('file:storage', 'storage/storage.js');
+  const edge = { id: 'edge:storage', sourceId: checkout.id, targetId: storage.id,
+    kind: 'import', specifier: '../storage/storage.js', line: 1, resolution: 'internal',
+    moduleLoad: 'runtime', bindings: [{ name: 'submitOrder' }] };
+  const unrelated = file('file:unrelated', 'other/other.js');
+  const snapshot = { name: 'checkout', revision: 'snapshot:checkout', files: [checkout, storage, unrelated],
+    components: [], packages: [], edges: [edge] };
+  const analysis = { groups: [], roles: [], assessments: [], relationships: [
+    { id: 'relationship:submit', sourceId: checkout.id, targetId: storage.id, type: 'call',
+      operation: 'submitOrder', description: 'Stores the submitted order.', basis: 'documented', stale: false,
+      evidence: [{ fileId: checkout.id, startLine: 3, endLine: 4 }] },
+    { id: 'relationship:other', sourceId: checkout.id, targetId: unrelated.id, type: 'call',
+      operation: 'unrelatedCall', description: 'Calls an unrelated module.', basis: 'documented', stale: false,
+      evidence: [{ fileId: checkout.id, startLine: 8, endLine: 8 }] },
+  ] };
+  const idx = buildIndex(snapshot, analysis);
+  const connection = { id: 'connection:checkout-storage', kind: 'connection', title: 'Checkout to Storage',
+    icon: 'git-pull-request', color: 'violet', record: { origin: 'extracted', source: checkout.id,
+      target: storage.id, members: [edge.id], count: 1, type: 'runtime import' } };
+  const html = inspector({ snapshot, agentAnalysis: analysis, rules: [] }, connection, idx);
+  assert.match(html, /Related investigated operations/);
+  assert.match(html, /submitOrder/);
+  assert.match(html, /checkout\/checkout\.js:3/);
+  assert.match(html, /The import alone does not prove that an operation runs/);
+  assert.doesNotMatch(html, /unrelatedCall/);
 });
