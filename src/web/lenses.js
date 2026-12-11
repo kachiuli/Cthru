@@ -4,7 +4,7 @@ import { discoverTests, potetoRows, renderPotetoSummary, selectionEvidence } fro
 import { matchingCaseResults, renderTestAssertionCard, renderGuidanceCard, renderNamedCaseResults } from "./poteto-evidence.js";
 import {
   verificationRecordApplies,
-  verificationRecordIsStale,
+  verificationRecordIsStaleForRules,
   verificationSourceUrl,
 } from "../verification-record.js";
 import {
@@ -139,6 +139,7 @@ const relationshipText = r => [r.id, r.type, r.operation, r.description, r.sourc
 
 function nodeName(idx, id, fallback = "") {
   const item = id ? idx.getAny(id) : null;
+  if (item?.kind === "symbol") return `${item.record?.qualifiedName ?? item.title} (${item.file.path})`;
   return item?.file?.path ?? item?.title ?? (fallback || id || "Unresolved target");
 }
 
@@ -169,7 +170,7 @@ function codebaseContent(view, idx, files, target, relevant, options) {
       "No coding-agent responsibility has been submitted for this selection.")
     + listing("files", target.kind === "symbol" ? "Containing file context" : "Structural files", files,
       options, fileText, f => recordButton(idx.getAny(f.id), f.path,
-        f.supported ? `${f.symbols.length} declarations` : "Inventory only",
+        f.supported ? `${f.symbolCount ?? f.symbols.length} declarations` : "Inventory only",
         words(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))), "No inventoried files in this context.");
 }
 
@@ -237,9 +238,30 @@ function verificationRunText(run) {
   ].join(" ");
 }
 
-function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = []) {
+function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = [], relevantRuleIds = []) {
   const sourceUrl = verificationSourceUrl(run.sourceUrl);
-  const stale = verificationRecordIsStale(run, view.snapshot.revision);
+  const sourceStale = run.snapshotRevision !== view.snapshot.revision;
+  const scopedRuleIds = run.scope.ruleIds ?? [];
+  const linkedRuleIds = relevantRuleIds.length
+    ? relevantRuleIds.filter((ruleId) => scopedRuleIds.includes(ruleId))
+    : scopedRuleIds;
+  const ruleStale = verificationRecordIsStaleForRules(run, view.snapshot.revision, linkedRuleIds);
+  const stale = sourceStale || ruleStale;
+  const staleRules = new Set(run.staleRuleIds ?? []);
+  const untrackedRules = new Set(run.untrackedRuleIds ?? []);
+  const affectedRules = linkedRuleIds.filter((ruleId) => staleRules.has(ruleId));
+  const freshness = sourceStale
+    ? badge("Older source snapshot", "amber")
+    : ruleStale
+      ? badge(
+          affectedRules.some((ruleId) => untrackedRules.has(ruleId))
+            ? "Rule version untracked"
+            : affectedRules.length < linkedRuleIds.length
+              ? `${affectedRules.length} of ${linkedRuleIds.length} linked rules changed`
+              : "Linked rule changed",
+          "amber",
+        )
+      : badge(linkedRuleIds.length ? "Current source and rules" : "Current source snapshot", "teal");
   const overlap = run.scope.kind === "repository"
     ? selectedFileIds.length
     : run.scope.fileIds.filter(fileId => selectedFileIds.includes(fileId)).length;
@@ -259,7 +281,7 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
   const cases = (run.testCases ?? []).filter(item => repositoryWide || selectedFileIds.includes(item.fileId) || linkedCases.has(item));
   const named = cases.length ? renderNamedCaseResults(cases, view) : '';
   return `<article class="lens-card ${stale ? "stale" : ""}">
-    <header>${badge("Recorded execution", "blue")}${badge(words(run.status), statusTone)}${stale ? badge("Stale snapshot", "amber") : badge("Current snapshot", "teal")}</header>
+    <header>${badge("Recorded execution", "blue")}${badge(words(run.status), statusTone)}${freshness}</header>
     <h3>${esc(scope)}</h3><p>${esc(currentContext)}</p>
     <p><code>${esc(run.command)}</code></p>${run.summary ? `<p>${esc(run.summary)}</p>` : ""}${counts}${named}
       ${run.sourceCommit ? `<p class="quiet">Recorded commit <code>${esc(run.sourceCommit)}</code></p>` : ""}
@@ -282,7 +304,8 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
       link => renderTestAssertionCard(link, runs, view),
       "No assertion has been linked to this behavior.")
     + listing("verification-runs", "Recorded execution results", runs, options, verificationRunText,
-      run => verificationRunCard(run, view, subjectFileIds, repositoryWide, assertions),
+      run => verificationRunCard(run, view, subjectFileIds, repositoryWide, assertions,
+        focused ? [focused.entry.rule.id] : []),
       "No recorded result applies to the current context.")
     + '<p class="lens-caveat">These paths are discovered test candidates, not execution results.</p>'
     + listing("tests", "Test-file candidates", candidates, options, fileText,

@@ -5,7 +5,7 @@ Start in Cthru with `npm ci` and `npm run build`. You can try this walkthrough o
 1. **Explore.** Run `node src/cli.js viewer /path/to/checkout` and open the printed address. Find Checkout and Storage. Checkout imports two operations from Storage, one for submitting orders and one for reading receipts.
 2. **Design.** Open **Architecture design** from the area you are exploring. Add an **Order Service** module and describe its responsibility. Give it an expected repository-relative location such as `services/order-service.js` when you know it. Leaving the location open is fine for a draft.
 3. **Redirect one reference.** Select the Checkout → Storage connection. Use the reference list to select only the import for `submitOrder`. Redirect its destination to Order Service. You can use the form or the connection handles. Move the module separately to arrange the drawing.
-4. **Save unfinished work.** Use **Save**. Keep the resulting `.cthru.json` file. **Open** resumes a saved design in a later session. **Import copy** and download also work in browsers without a native file picker. Cthru offers local recovery when the same browser still has a draft.
+4. **Save unfinished work.** Use **Save** to keep a portable `.cthru.json` file. **Open** resumes that file in a later session. While you type the brief or edit a module, Cthru updates the tab’s recovery copy. After a reload, accept the recovery prompt to continue. Closing another tab leaves your copy available. **Import copy** and download also work in browsers without a native file picker.
 5. **Try an alternative.** Use **Save As** or **Duplicate** to give the alternative its own identity. Add the Order Service → Storage dependency. Record the instruction to preserve direct receipt lookup. Look at **Current**, **Proposed** and **Changes** to inspect both routes. Reopen the first file whenever you want the earlier design.
 6. **Hand the file to your agent.** Generate an implementation prompt, or attach the design to your existing agent chat and use the short instruction below. For an unfinished design, choose an investigation prompt and ask the agent to resolve the open questions first.
 7. **Verify.** After implementation, **Rescan & verify** compares the working tree against each requirement. Open a result's source link to check the exact import or agent citation, and review any remaining decisions. For example, a receipt import that still uses the local name `readReceipt` can now refer to a different Storage export. Run the behavioural tests in the checkout. Save a verification checkpoint in the design.
@@ -15,6 +15,8 @@ Start in Cthru with `npm ci` and `npm run build`. You can try this walkthrough o
 
 The design stores repository-relative identities and the original references needed to identify a change. User-authored descriptions may include private information. Review the file before sharing it.
 
+When choosing a dependency endpoint, search for a directory, function, or external package entry point. Use **Next** to see later matches or **Browse all endpoints** to start without a search term. To verify a preserved operation, open its source citations and check its input and output contract. If its implementation changed from a dynamic to a static import, or the same endpoint now returns a different value, review the recorded requirement.
+
 ### Worked examples
 
 | What to open | What it shows |
@@ -23,7 +25,7 @@ The design stores repository-relative identities and the original references nee
 | [Completed proposal](../examples/checkout/order-service.cthru.json) | Only order submission moves. Direct receipt lookup remains a requirement. |
 | [Alternative](../examples/checkout/alternative.cthru.json) | Both original paths stay direct. Compare this file with the completed proposal using `cthru design compare`. |
 | [Investigation request](../examples/checkout/investigation.md) and [implementation prompt](../examples/checkout/implementation.md) | Generated instructions for the existing coding agent, including the exact selected references. |
-| [Verification result](../examples/checkout/verification.json) and [follow-up prompt](../examples/checkout/follow-up.md) | The observed result after implementation and after restoring the original order import. An outdated assessment requires fresh evidence. |
+| [Verification result](../examples/checkout/verification.json) and [follow-up prompt](../examples/checkout/follow-up.md) | A saved checkpoint from an earlier run. Current verification also asks for evidence of the design objective and stated purpose of a route. Run the Checkout walkthrough against your copy to see its current result. |
 
 ## Use the CLI without a browser
 

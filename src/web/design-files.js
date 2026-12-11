@@ -1,4 +1,4 @@
-import { MAX_DESIGN_BYTES, validateDesign } from '../design/document.js';
+import { designFileText, MAX_DESIGN_BYTES, validateDesign } from '../design/document.js';
 
 const fileTypes = [{ description: 'Cthru architecture design', accept: { 'application/json': ['.json'] } }];
 const maxBytes = MAX_DESIGN_BYTES;
@@ -9,8 +9,8 @@ const fork = (doc, status = 'draft') => {
     agentResults: [], verification: { implementedIds: [], results: [] }, status };
 };
 
-function download(doc, name) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2) + '\n'], { type: 'application/json' }));
+function download(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
@@ -33,15 +33,28 @@ function upload() {
 }
 
 export function createDesignFiles(repositoryKey, options = {}) {
-  const key = 'cthru.design.recovery.v1:' + repositoryKey;
+  const env = options.platform || window;
+  const prefix = 'cthru.design.recovery.v2:' + encodeURIComponent(repositoryKey) + ':';
+  const oldKey = 'cthru.design.recovery.v1:' + repositoryKey;
+  let key = prefix + crypto.randomUUID();
+  try {
+    // Duplicated tabs can inherit sessionStorage. Only an actual page reload
+    // continues writing the old slot; another tab always writes its own copy.
+    const priorKey = env.sessionStorage?.getItem(prefix);
+    if (priorKey?.startsWith(prefix) && env.performance?.getEntriesByType('navigation')[0]?.type === 'reload')
+      key = priorKey;
+    env.sessionStorage?.setItem(prefix, key);
+  } catch { /* Local recovery still works when session storage is unavailable. */ }
   const legacyKeys = [...new Set(options.legacyRecoveryKeys ?? [])]
     .filter(value => value && value !== repositoryKey)
     .map(value => 'cthru.design.recovery.v1:' + value);
-  const env = options.platform || window;
   const confirm = msg => env.confirm(msg);
   const backward = [], forward = [];
   let doc = null, filename = '', handle = null, diskText = null, dirty = false;
   let recoveryError = null;
+  let corruptKey = null;
+  let lastEditGroup = null;
+  let lastEditTime = 0;
   let recoveryWarning = null;
   let busy = false, checker = options.checkDocument;
   function check(value) {
@@ -51,7 +64,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
   }
   function recoverable() {
     try {
-      if (doc) env.localStorage.setItem(key, JSON.stringify({ doc, filename, dirty }));
+      if (doc && (dirty || filename)) env.localStorage.setItem(key, JSON.stringify({ doc, filename, dirty }));
       else env.localStorage.removeItem(key);
       recoveryWarning = null;
       return true;
@@ -67,7 +80,9 @@ export function createDesignFiles(repositoryKey, options = {}) {
     doc = value; filename = name || ''; handle = fileHandle; diskText = original; dirty = edited;
     recoveryError = null;
     backward.length = forward.length = 0;
-    recoverable();
+    lastEditGroup = null;
+    if (recoverable() && corruptKey === oldKey) env.localStorage.removeItem(oldKey);
+    corruptKey = null;
     return true;
   }
   async function open(native) {
@@ -90,8 +105,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
     const proposedName = asNew ? suggestedName((doc.name || 'Design') + ' alternative') : filename || suggestedName(doc.name);
     let target = asNew ? null : handle;
     if (!target && env.showSaveFilePicker) target = await env.showSaveFilePicker({ suggestedName: proposedName, types: fileTypes });
-    const text = JSON.stringify(validateDesign(next), null, 2) + '\n';
-    if (new TextEncoder().encode(text).length > maxBytes) throw new Error('The design exceeds the 2 MiB limit.');
+    const text = designFileText(next);
     if (target) {
       if (!target.name.toLowerCase().endsWith('.cthru.json')) throw new Error('Save your design with the .cthru.json extension.');
       const existing = await target.getFile();
@@ -103,11 +117,12 @@ export function createDesignFiles(repositoryKey, options = {}) {
       const writer = await target.createWritable();
       await writer.write(text);
       await writer.close();
-    } else download(next, proposedName);
+    } else download(text, proposedName);
     // A native picker can outlive a browser event. Never discard edits made while it was open.
     if (doc !== original) return true;
     if (asNew) return install(next, target?.name || proposedName, target, target ? text : null, false);
     handle = target; filename = target?.name || proposedName; diskText = target ? text : null; dirty = false;
+    lastEditGroup = null;
     recoverable();
     return true;
   }
@@ -130,30 +145,64 @@ export function createDesignFiles(repositoryKey, options = {}) {
     setChecker(fn) { checker = fn; },
     replace(value, name, edited = true) { const next = check(value); return permitSwitch() && install(next, name, null, null, edited); },
     recover() {
-      for (const candidateKey of [key, ...legacyKeys]) {
-        const raw = env.localStorage.getItem(candidateKey);
+      let storage, slots;
+      try {
+        storage = env.localStorage;
+        slots = Array.from({length: storage.length}, (_, i) => storage.key(i))
+          .filter(candidate => candidate?.startsWith(prefix) && candidate !== key)
+          .map(candidate => {
+            let updated = 0;
+            try { updated = Date.parse(JSON.parse(storage.getItem(candidate))?.doc?.updatedAt) || 0; }
+            catch { /* A damaged sibling slot must not block other drafts. */ }
+            return { candidate, updated };
+          })
+          .sort((a, b) => b.updated - a.updated || a.candidate.localeCompare(b.candidate))
+          .map(entry => entry.candidate);
+      } catch {
+        recoveryWarning = 'Browser recovery is unavailable. Save your design to a file.';
+        return false;
+      }
+      for (const candidateKey of [key, ...slots, oldKey, ...legacyKeys]) {
+        let raw;
+        try { raw = storage.getItem(candidateKey); }
+        catch {
+          recoveryWarning = 'Browser recovery is unavailable. Save your design to a file.';
+          return false;
+        }
         if (!raw) continue;
         let saved, next;
         try {
           saved = JSON.parse(raw);
           next = check(saved.doc);
         } catch (error) {
-          if (candidateKey !== key) continue;
+          if (candidateKey !== key && candidateKey !== oldKey) continue;
+          corruptKey = candidateKey;
           recoveryError = 'The locally recovered design could not be opened: ' + (error?.message ?? 'invalid data');
           return false;
         }
-        if (candidateKey !== key &&
+        if (legacyKeys.includes(candidateKey) &&
             (!options.acceptLegacyRecovery || !options.acceptLegacyRecovery(next))) continue;
-        if (!confirm('Continue the locally recovered design “' + next.name + '”?')) return false;
-        // install writes the continuing draft under the repository-specific
-        // key. The legacy draft stays available until explicitly replaced.
-        return install(next, saved.filename, null, null, Boolean(saved.dirty));
+        if (!confirm('Continue the locally recovered design “' + next.name + '”?\n' +
+          (saved.filename || 'Local draft') + ' · ' + next.updatedAt)) {
+          // Starting another design must leave a declined draft available for later.
+          if (candidateKey === key) {
+            key = prefix + crypto.randomUUID();
+            try { env.sessionStorage?.setItem(prefix, key); } catch { /* The new slot still works. */ }
+          }
+          continue;
+        }
+        // Other tabs retain their original copy even after this copy is closed.
+        const recovered = install(next, saved.filename, null, null, Boolean(saved.dirty));
+        if (candidateKey === oldKey && !recoveryWarning && storage.getItem(oldKey) === raw)
+          storage.removeItem(oldKey);
+        return recovered;
       }
       return false;
     },
     discardRecovery() {
       try {
-        env.localStorage.removeItem(key);
+        env.localStorage.removeItem(corruptKey ?? key);
+        corruptKey = null;
         recoveryError = null;
         recoveryWarning = null;
         return true;
@@ -162,7 +211,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
         return false;
       }
     },
-    edit(mutator) {
+    edit(mutator, group = null) {
       if (!doc) throw new Error('Open or create a design first.');
       const next = structuredClone(doc);
       mutator(next);
@@ -174,18 +223,23 @@ export function createDesignFiles(repositoryKey, options = {}) {
       if (changedIntent) next.revision++;
       next.updatedAt = new Date().toISOString();
       validateDesign(next);
-      backward.push(doc); if (backward.length > 40) backward.shift();
+      const now = Date.now();
+      if (!group || lastEditGroup !== group || now - lastEditTime > 1000) {
+        backward.push(doc); if (backward.length > 40) backward.shift();
+      }
+      lastEditGroup = group;
+      lastEditTime = now;
       forward.length = 0; doc = next; dirty = true; recoverable(); return true;
     },
-    undo() { if (!backward.length) return false; forward.push(doc); doc = backward.pop(); dirty = true; recoverable(); return true; },
-    redo() { if (!forward.length) return false; backward.push(doc); doc = forward.pop(); dirty = true; recoverable(); return true; },
+    undo() { if (!backward.length) return false; lastEditGroup = null; forward.push(doc); doc = backward.pop(); dirty = true; recoverable(); return true; },
+    redo() { if (!forward.length) return false; lastEditGroup = null; backward.push(doc); doc = forward.pop(); dirty = true; recoverable(); return true; },
     open: () => fileOperation(() => open(true)), importFile: () => fileOperation(() => open(false)),
     save: (asNew = false) => fileOperation(() => save(asNew)),
     duplicate() {
       if (!doc || !permitSwitch()) return false;
       const next = fork(doc); next.name += ' (alternative)'; return install(check(next), '');
     },
-    exportFile() { if (!doc) return false; download(check(doc), filename || suggestedName(doc.name)); return true; },
+    exportFile() { if (!doc) return false; download(designFileText(doc), filename || suggestedName(doc.name)); return true; },
     close() { return permitSwitch() && install(null, '', null, null, false); },
     dispose() { env.removeEventListener('beforeunload', warnOnExit); },
   };

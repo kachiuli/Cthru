@@ -102,6 +102,12 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
   const targetId = Object.hasOwn(mapped, 'targetId') ? mapped.targetId : saved.targetId;
   if (sourceId !== current.sourceId || (targetId ?? null) !== (current.targetId ?? null)) return 'different';
   if (saved.specifier && saved.specifier !== current.specifier) return 'different';
+  // Static imports, dynamic imports, requires and re-exports can share the same
+  // route and bindings while having materially different loading semantics.
+  // Older portable designs did not always retain `kind`, so only constrain it
+  // when the saved design actually recorded one.
+  if (saved.kind && !current.kind) return 'uncertain';
+  if (saved.kind && current.kind && saved.kind !== current.kind) return 'different';
   const bindings = referenceBindingIdentityStatus(saved, current);
   if (bindings !== 'matched') return bindings;
 
@@ -123,6 +129,32 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
     sameEvidence(saved.evidence, current.evidence) &&
     sameContractSides(saved.contractSides, current.contractSides);
   return same ? 'matched' : 'uncertain';
+}
+
+/**
+ * Compare details which a preservation or redirect requirement captured in
+ * addition to the stable relationship identity. Named operations still give
+ * Cthru a useful way to find the current record, but a changed documented
+ * contract must not silently certify the old behavior.
+ * @param {Reference} saved
+ * @param {Reference} current
+ * @param {{sourceId?: string | null, targetId?: string | null}} mapped
+ */
+export function referenceBaselineStatus(saved, current, mapped = {}) {
+  const identity = referenceIdentityStatus(saved, current, mapped);
+  if (identity !== 'matched' || !SEMANTIC_TYPES.has(saved?.type ?? '')) return identity;
+  if (saved.basis && saved.basis !== current.basis) return 'uncertain';
+  const comparable = /** @type {const} */ (['description', 'inputs', 'outputs', 'effects', 'errors'])
+    .filter(key => saved[key] !== undefined);
+  for (const key of comparable) {
+    if (key === 'description') {
+      if (saved.description !== current.description) return 'uncertain';
+    } else if (!sameStrings(saved[key], current[key])) return 'uncertain';
+  }
+  if (saved.evidence !== undefined && !sameEvidence(saved.evidence, current.evidence)) return 'uncertain';
+  if (saved.contractSides !== undefined && !sameContractSides(saved.contractSides, current.contractSides))
+    return 'uncertain';
+  return 'matched';
 }
 
 /** @param {Reference} reference */

@@ -22,9 +22,9 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 | `bindings` | Explicit user resolutions from an older node or dependency ID to its selected current ID. |
 | `referenceApprovals` | The compact dependency signature explicitly approved for a reviewed reference. The original `baseline.refs` record remains unchanged so the document keeps its history. |
 
-The `refIds` on a change select the exact underlying observed references affected by that change. Redirect endpoints describe the new route. Omitting one endpoint preserves its original endpoint. A `null` endpoint records an unresolved decision and remains valid in a draft. Proposed inputs, outputs, errors, constraints and preserved behaviour are editable text fields.
+The `refIds` on a change select the exact underlying observed references affected by that change. Redirect endpoints describe the new route. Omitting one endpoint preserves its original endpoint. A `null` endpoint records an unresolved decision and remains valid in a draft. Additions and redirects can specify a purpose in `description`, plus `inputs`, `outputs`, `effects` and `errors`. Verification checks these expectations against current evidence. A structural import alone establishes only the route.
 
-Verification keeps high-level requirements explicit. A free-standing objective with no concrete module or change appears as `intent:objective`; nonempty design-wide constraints and preserved behaviour appear as `intent:constraints` and `intent:preserve`; open questions appear as `intent:questions`. Structural matching cannot close these semantic requirements. A current source-backed assessment may support the first three, while questions remain open until the design is refined.
+Every nonempty objective appears as `intent:objective`, including designs with concrete changes. Design-wide constraints and preserved behaviour appear as `intent:constraints` and `intent:preserve`. An agent can assess these requirements using current source evidence. Open questions appear as `intent:questions` until the design is refined. Readiness warnings identify missing decisions, and drafts can be saved at any point.
 
 ## Repository reconciliation
 

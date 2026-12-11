@@ -18,7 +18,7 @@ A map update is complete when the submitted records can be queried from the shar
 
 ## Use project Poteto rules
 
-For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients and exclusions before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
+For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients, exclusions, and any missing-authority warning before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
 
 Read `inventory.pages.<category>` for totals and `nextOffset`. Continue with `cthru poteto init --repo <checkout> --limit <limit> --offset <nextOffset> --snapshot <snapshotRevision>`. Restart from page one if the revision changed. `inventoryTruncated` means the scanner itself reached its inventory limit.
 
@@ -145,7 +145,7 @@ To replace a group with a different ID, retract the old ID in `remove.groups` an
 
 `cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Refresh** after manually editing workspace YAML.
 
-If an external edit leaves invalid YAML, Refresh loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. If another edit has intervened, refresh and compare the new disk content before retrying.
+If an external edit leaves invalid YAML, Refresh loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. Rule, `scope`, and `check` fields are strict: a misspelling is an error rather than an ignored requirement. If another edit has intervened, refresh and compare the new disk content before retrying.
 
 Read `preview.findingChanges` in the CLI response. Its `added`, `removed` and `changed` entries include the before/after finding, source, and reason. A removed finding caused by an exclusion describes the draft scope. For a new rule, `comparedWithSaved` is false until a baseline exists.
 
@@ -191,7 +191,7 @@ $result | ConvertTo-Json -Depth 4 | cthru verification-import -
 cthru verifications --limit 10
 ```
 
-Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
+Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. Cthru captures the linked rule definitions and resolved membership automatically; changing or repairing a linked rule makes that run older evidence until a new result is imported. Older records created before rule fingerprints remain readable but are not presented as current rule evidence. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
 
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.
 ## Use a portable architecture design
@@ -213,5 +213,7 @@ cthru design prompt Verified.cthru.json --repo . --purpose follow-up --text
 Read the objective, selected imports or operations, constraints and preserved behaviour. Inspect current source and applicable Poteto rules. If two imports share the same endpoints, follow the selected bindings. An undecided endpoint is a question for investigation. Implement only after the user authorizes source changes. Run the project's relevant behavioural tests separately and check architectural conformance against a fresh scan.
 
 To return a refined prompt or evidence-backed assessment, use the revision identifiers from `design diff`, including its workspace state when present. The [CLI walkthrough](docs/design-workflow.md#return-an-agent-assessment) shows the result-file format and how to save it alongside the proposal. An assessment may target an explicit semantic requirement such as `intent:objective`, `intent:constraints` or `intent:preserve`. Cite exact current file IDs and one-based line ranges. An attached assessment records an agent interpretation; a citation is not a passing test result. The verifier reports structural evidence and executed verification separately.
+
+For endpoint discovery, run `cthru query endpoints --query NAME --limit 30`. Use the returned `nextOffset` for later matches, including external package entry points. For a design assessment, supply the specific `ruleIds` you relied on. Edits to those rules trigger reassessment. Check the objective even when the concrete dependency changes are complete.
 
 To correct an attached result, submit its ID again with `cthru design attach DESIGN RESULT.json --repo . --replace --out CORRECTED.cthru.json`. To retract it, run `cthru design remove-result DESIGN RESULT-ID --out CORRECTED.cthru.json`. Keep the original design as a separate file.

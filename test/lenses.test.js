@@ -107,6 +107,20 @@ test('a selected investigated relationship keeps other endpoint relationships as
   assert.match(html, /validate\(\)/);
 });
 
+test('lenses retain deferred declaration totals and the names of both functions in a call', () => {
+  const { view, rel } = fixture();
+  const [client, api] = view.snapshot.files;
+  const symbol = name => ({ id: 'symbol:' + name, kind: 'function', name, startLine: 1, endLine: 1 });
+  client.symbols = [symbol('receipt')];
+  client.symbolCount = 3;
+  api.symbols = [symbol('readReceipt')];
+  Object.assign(rel, { sourceId: client.symbols[0].id, targetId: api.symbols[0].id });
+  const idx = buildIndex(view.snapshot, view.agentAnalysis);
+  assert.match(renderLens(view, 'Codebase', idx.getAny(client.id), idx), /3 declarations/);
+  const rendered = renderLens(view, 'Static analysis', idx.getAny(rel.id), idx);
+  assert.match(rendered, /receipt \(src\/client\/000.ts\) → readReceipt \(src\/client\/001.ts\)/);
+});
+
 test('agent and browser describe a computed reference even when all literal references resolve', () => {
   const { view, idx } = fixture();
   Object.assign(view.snapshot, {
@@ -215,9 +229,9 @@ test('Verification lens separates imported runs, stale snapshots, discovered tes
   assert.ok(selected.includes(view.verificationRuns[0].sourceCommit));
   assert.match(selected, /Recorded execution results <small>2<\/small>/);
   assert.match(selected, /Repository run/);
-  assert.match(selected, /Current snapshot/);
+  assert.match(selected, /Current source snapshot/);
   assert.match(selected, /Selected client/);
-  assert.match(selected, /Stale snapshot/);
+  assert.match(selected, /Older source snapshot/);
   assert.match(selected, /Failed/);
   assert.doesNotMatch(selected, /npm test -- unrelated/);
   assert.match(selected, /discovered test candidates, not execution results/i);
@@ -226,4 +240,46 @@ test('Verification lens separates imported runs, stale snapshots, discovered tes
 
   const repositoryWide = renderLens(view, 'Verification', idx.root, idx, { repositoryWide: true });
   assert.match(repositoryWide, /npm test -- unrelated/);
+});
+
+test('focused Verification freshness follows only the selected rule in a multi-rule run', () => {
+  const { view, idx, client } = fixture();
+  view.snapshot.revision = 'snapshot:current';
+  const selectedFile = view.snapshot.files[0];
+  view.rules.push({
+    rule: {
+      id: 'verification-rule', title: 'Verification rule', categories: ['Verification'],
+      requirement: 'Verify the selected client.',
+    },
+    evaluation: {
+      included: [selectedFile.id], excluded: [], status: 'not-evaluated', findings: [],
+      scope: [{ fileId: selectedFile.id, status: 'applies', reason: 'Included' }],
+      evaluations: [],
+    },
+  });
+  view.verificationRuns = [{
+    schemaVersion: 1,
+    id: 'verification:multi-rule',
+    repositoryId: 'repository:fixture',
+    snapshotRevision: view.snapshot.revision,
+    command: 'npm test -- selected',
+    status: 'passed',
+    scope: {
+      kind: 'files', fileIds: [selectedFile.id],
+      ruleIds: ['verification-rule', 'other-rule'], label: 'Selected client',
+    },
+    importedAt: '2026-12-02T12:00:00.000Z',
+    importedStateRevision: 'state:one',
+    staleRuleIds: ['other-rule'],
+    untrackedRuleIds: [],
+  }];
+
+  const render = () => renderLens(
+    view, 'Verification', idx.getAny(client), idx, { ruleId: 'verification-rule' }
+  );
+  assert.match(render(), /Current source and rules/);
+  assert.doesNotMatch(render(), /Linked rule changed/);
+
+  view.verificationRuns[0].staleRuleIds = ['verification-rule'];
+  assert.match(render(), /Linked rule changed/);
 });

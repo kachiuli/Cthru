@@ -117,3 +117,51 @@ test('verification imports persist atomically, remain immutable, and round-trip 
   assert.equal(listed.items[0].staleSnapshot, false);
   assert.equal(listed.items[1].staleSnapshot, true);
 });
+
+test('rule-linked verification becomes stale after a rule edit and stays stale after reopening', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-verification-rule-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const raw = `id: app-check
+title: Check app
+requirement: App follows the first requirement.
+categories: [Verification]
+scope: { include: [app.js] }
+rationale: Keep the app verified.
+`;
+  state = await workspace.saveRule(raw, null, null, state.stateRevision);
+  await workspace.importVerification(record(state, {
+    id: 'verification:app-check-old',
+    scope: { nodeId: 'repository', ruleIds: ['app-check'] },
+  }));
+  let run = workspace.state().verificationRuns[0];
+  assert.deepEqual(run.staleRuleIds, []);
+  assert.equal(run.stale, false);
+
+  state = workspace.state();
+  const changed = raw.replace('first requirement', 'changed requirement');
+  await workspace.saveRule(changed, 'app-check.yaml', raw, state.stateRevision);
+  run = workspace.state().verificationRuns[0];
+  assert.deepEqual(run.staleRuleIds, ['app-check']);
+  assert.equal(run.stale, true);
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  run = workspace.state().verificationRuns[0];
+  assert.deepEqual(run.staleRuleIds, ['app-check']);
+  assert.equal(run.stale, true);
+
+  state = workspace.state();
+  await workspace.importVerification(record(state, {
+    id: 'verification:app-check-current',
+    scope: { nodeId: 'repository', ruleIds: ['app-check'] },
+  }));
+  const current = workspace.state().verificationRuns.find((item) => item.id === 'verification:app-check-current');
+  assert.deepEqual(current.staleRuleIds, []);
+  assert.equal(current.stale, false);
+});

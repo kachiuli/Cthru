@@ -12,8 +12,7 @@ const contractValues = value => (Array.isArray(value) ? value : value == null ? 
 const sameContractValues = (left, right) =>
   JSON.stringify(contractValues(left)) === JSON.stringify(contractValues(right));
 function requestedContractMatches(desired, observed) {
-  if (!isSemanticReference(desired)) return true;
-  for (const field of ['inputs', 'outputs', 'effects', 'errors']) {
+  for (const field of ['description', 'inputs', 'outputs', 'effects', 'errors']) {
     if (contractValues(desired[field]).length && !sameContractValues(desired[field], observed[field])) return false;
   }
   return true;
@@ -100,12 +99,16 @@ export function designProjection(design, catalog, mode = 'proposed') {
       ? {
           ...candidate.original,
           ...(candidate.change ?? {}),
+          // `change.kind` is add/redirect, not the scanner's import syntax.
+          // Preserve the captured dependency kind instead of conflating them.
+          kind: candidate.original.kind,
           type: candidate.type,
           // Do not use the display fallback from projectedEdge here. A generic
           // label such as "API request" is not an operation identity.
           operation: candidate.change?.operation || candidate.original.operation || undefined,
         }
-      : { ...(candidate.change ?? {}), type: candidate.type, operation: candidate.operation || undefined };
+      : { ...(candidate.change ?? {}), kind: undefined,
+          type: candidate.type, operation: candidate.operation || undefined };
     const redirectsRoute = candidate.change?.kind === 'redirect' &&
       (hasOwn(candidate.change, 'sourceId') || hasOwn(candidate.change, 'targetId'));
     if (redirectsRoute) {
@@ -114,18 +117,31 @@ export function designProjection(design, catalog, mode = 'proposed') {
       delete desired.specifier;
       if (desired.operation === candidate.original?.specifier) desired.operation = undefined;
     }
-    return current.some(item => {
-      if (item.original?.stale || item.original?.basis === 'unresolved') return false;
+    const pendingObserved = [];
+    for (const item of current) {
+      if (item.original?.stale || item.original?.basis === 'unresolved') continue;
       const observed = item.original ?? item;
-      const comparable = desired;
+      const comparable = { ...desired };
       const selectedBinding = !isSemanticReference(comparable) && comparable.operation &&
         dependencyBindingNames(observed).includes(comparable.operation);
       if (selectedBinding) comparable.operation = undefined;
-      return referenceIdentityStatus(comparable, observed, {
+      const identityMatches = referenceIdentityStatus(comparable, observed, {
         sourceId: mappedNode(candidate.sourceId),
         targetId: mappedNode(candidate.targetId),
-      }) === 'matched' && (candidate.change?.kind !== 'add' || requestedContractMatches(comparable, observed));
-    });
+      }) === 'matched';
+      if (!identityMatches) continue;
+      if (!['add', 'redirect'].includes(candidate.change?.kind) || requestedContractMatches(comparable, observed))
+        return true;
+      pendingObserved.push(item.id);
+    }
+    if (pendingObserved.length) {
+      // The route exists but does not establish the proposed purpose/contract.
+      // Replace its neutral rendering with the proposed edge rather than
+      // drawing two identical routes on top of one another.
+      for (const id of pendingObserved) hidden.add(id);
+      candidate.observedRefIds = [...new Set([...(candidate.observedRefIds ?? []), ...pendingObserved])];
+    }
+    return false;
   };
   for (const change of changes) {
     if (change.kind === 'add') {
@@ -179,9 +195,11 @@ export function bundleDesignEdges(edges) {
     const syntax = item.kind ?? item.original?.kind ?? '';
     const key = [item.sourceId, item.targetId, item.type, syntax, item.state].join('|');
     const value = bundles.get(key) ?? {
-      ...item, id: 'design-edge:' + encodeURIComponent(key), refIds: [], changes: [], operations: [], references: [],
+      ...item, id: 'design-edge:' + encodeURIComponent(key), refIds: [], observedRefIds: [],
+      changes: [], operations: [], references: [],
     };
     value.refIds.push(...(item.refIds ?? []));
+    value.observedRefIds.push(...(item.observedRefIds ?? []));
     if (item.change && !value.changes.some(change => change.id === item.change.id)) value.changes.push(item.change);
     if (item.operation && !value.operations.includes(item.operation)) value.operations.push(item.operation);
     if (item.original) value.references.push(item.original);
@@ -190,6 +208,7 @@ export function bundleDesignEdges(edges) {
   return [...bundles.values()].map(value => ({
     ...value,
     refIds: unique(value.refIds),
+    observedRefIds: unique(value.observedRefIds),
     operation: dependencyBundleLabel(value.references, { count: value.refIds.length, type: value.type }),
   }));
 }

@@ -65,6 +65,39 @@ test('Poteto summary labels older rule-linked runs alongside a current named res
   assert.equal(cell.tone, 'warning');
 });
 
+test('stale rules and rule-changed executions never render as current evidence', () => {
+  const {view, idx, run} = fixture();
+  const entry = view.rules[0];
+  entry.stale = true;
+  entry.evaluation.findings = [];
+  entry.evaluation.evaluations = [{
+    fileId: 'file:a', path: 'src/a.js', status: 'no-violation-found',
+    reason: 'No prohibited import found.',
+  }];
+  run.scope.ruleIds = ['read-rule'];
+  run.staleRuleIds = ['read-rule'];
+  run.untrackedRuleIds = [];
+  const row = potetoRows(view, idx.getAny('symbol:a'), idx, idx.filesForNode('symbol:a'))[0];
+  assert.equal(row.cells['Static analysis'].tone, 'warning');
+  assert.match(row.cells['Static analysis'].label, /Last valid check/);
+  assert.equal(row.cells.Verification.label, '1 older rule-linked run');
+  assert.equal(row.cells.Verification.tone, 'warning');
+  const html = renderPotetoSummary([row], idx.getAny('symbol:a'));
+  assert.match(html, /Last valid rule/);
+  assert.doesNotMatch(html, /class="poteto-cell current"/);
+});
+
+test('a multi-rule run stays current for an unchanged rule attribution', () => {
+  const {view, idx, run} = fixture();
+  run.scope.ruleIds = ['read-rule', 'other-rule'];
+  run.staleRuleIds = ['other-rule'];
+  run.untrackedRuleIds = [];
+  const cell = () => potetoRows(view, idx.getAny('symbol:a'), idx, idx.filesForNode('symbol:a'))[0].cells.Verification;
+  assert.equal(cell().label, '1 current rule-linked run');
+  run.staleRuleIds = ['read-rule'];
+  assert.equal(cell().label, '1 older rule-linked run');
+});
+
 test('click-through lenses filter findings and citations by the exact rule and selected subject', () => {
   const {view,idx}=fixture();
   const original = view.rules[0];

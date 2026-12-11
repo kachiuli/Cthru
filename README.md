@@ -101,7 +101,7 @@ For a first walkthrough, select the repository and choose **Use coding agent**. 
 
 The **Poteto summary** compares applicable rules across all four lenses. A feature shows how many member files are governed. A function inherits file rules and can also have assertion-specific evidence. **Show all rules** clears an active rule filter.
 
-The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
+The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. Rule-linked runs are pinned to both the source snapshot and the linked rule definition, so changing a requirement does not make an older run look current. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
 
 The Prose lens classifies guidance as current, proposed, historical, or unclassified. **Compare guidance with code** opens a cited passage and implementation together. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)
 
@@ -140,7 +140,7 @@ The `init` result includes an inventory and a prompt for investigating one featu
 
 For each inventory list, `inventory.pages` shows how many entries matched and how many remain. For example, if `inventory.pages.tests.nextOffset` is 100, run `cthru poteto init --repo . --offset 100 --snapshot <snapshotRevision>` to get the next page for the same checkout.
 
-Rule categories select the relevant Poteto lenses. Optional `instructions` provide task guidance for `implement`, `review`, and `test`. A `check` defines mechanical evaluation. The project profile's `authority` paths identify accepted guidance documents.
+Rule categories select the relevant Poteto lenses. Optional `instructions` provide task guidance for `implement`, `review`, and `test`. A `check` defines mechanical evaluation. The project profile's `authority` paths identify accepted guidance documents. If an authority path is missing or unreadable, `poteto init` reports a warning and refuses patch-only output until the plan is reviewed.
 
 Repeat `--path` for up to 32 paths, including files that do not exist yet. Add shared scan settings to `.poteto/project.yaml` when fresh clones need the same scope and budget.
 
@@ -152,7 +152,7 @@ scan:
 
 Command options override project settings for that run. Otherwise an adopted project uses its declared values and scanner defaults of 30 MiB and `**`. Responses report where each effective setting came from.
 
-The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
+The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Baseline acceptance is tied to the deterministic rule definition; changing its scope or check requires the current finding to be reviewed again. Files skipped outside every governed scope remain visible in coverage but do not block a fully evaluated rule. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
 
 `review --since <commit>` reports source finding changes, including changes from untracked source files. A governed file outside the parsing scope remains unevaluated. A stale checkout requires a retry.
 
@@ -200,7 +200,7 @@ node ./src/cli.js scan "C:\code\subject" --budget-mib 96 --scope "apps/**" --sco
 
 Default limits are 10,000 files, 2 MiB per analyzed or viewable file, and 30 MiB of parsed source. The scanner skips symlinks, dependencies, and build output. Bounded source requests verify the file's snapshot hash. Scan metadata reports the TypeScript version Cthru used and the root package's requested version when available.
 
-Workspace manifests and each importing file's TypeScript project supply package boundaries, inherited aliases, and public exports. When a public export names an unbuilt output, Cthru preserves that declaration and can associate source using configured `rootDir` and `outDir`.
+Workspace declarations in pnpm, npm and Yarn projects define which packages belong to the map. Each importing file’s TypeScript project supplies its aliases and module settings. If a file falls outside those projects, its dependency details explain where configuration is missing. When a public export names an unbuilt output, Cthru preserves that declaration and can associate source using configured `rootDir` and `outDir`.
 
 Cthru follows local TypeScript project references to find the configuration that owns a source file. Missing or ambiguous ownership can leave dependency resolution incomplete. An unmatched alias replacement still permits package resolution, including a package's own `#imports`. Executable references use implementation files, while erased type references can point at declarations.
 

@@ -1,5 +1,6 @@
 import {
   referenceBindingIdentityStatus,
+  referenceBaselineStatus,
   referenceIdentityLabel,
   referenceIdentityStatus,
 } from './reference-identity.js';
@@ -221,7 +222,7 @@ function moduleRecord(value, path) {
 function changeRecord(value, path) {
   exactObject(value, path, [
     'id', 'kind', 'sourceId', 'targetId', 'refIds', 'type', 'operation', 'description',
-    'inputs', 'outputs', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
+    'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
   ], ['id', 'kind', 'refIds']);
   identifier(value.id, `${path}.id`);
   if (!CHANGE_KINDS.has(value.kind)) fail(`${path}.kind is not supported.`);
@@ -231,7 +232,7 @@ function changeRecord(value, path) {
   strings(value.refIds, `${path}.refIds`, 10_000);
   if (value.type !== undefined && !REFERENCE_TYPES.has(value.type)) fail(`${path}.type is not supported.`);
   for (const key of [
-    'operation', 'description', 'inputs', 'outputs', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
+    'operation', 'description', 'inputs', 'outputs', 'effects', 'errors', 'constraints', 'preserve', 'nodeId', 'responsibility',
   ])
     text(value[key], `${path}.${key}`);
 }
@@ -311,6 +312,7 @@ function agentResult(value, path) {
   exactObject(value, path, [
     'id', 'kind', 'purpose', 'requirementId', 'text', 'designRevision', 'snapshotRevision',
     'stateRevision', 'designFingerprint', 'assessmentFingerprint', 'evidence', 'createdAt', 'stale', 'source', 'author', 'summary', 'outcome',
+    'ruleIds',
   ], ['id', 'kind', 'text', 'designRevision', 'snapshotRevision', 'createdAt']);
   identifier(value.id, `${path}.id`);
   if (!['prompt', 'assessment'].includes(value.kind)) fail(`${path}.kind is not supported.`);
@@ -328,12 +330,26 @@ function agentResult(value, path) {
   text(value.assessmentFingerprint, `${path}.assessmentFingerprint`, { maximum: 200 });
   timestamp(value.createdAt, `${path}.createdAt`);
   if (value.evidence !== undefined) evidence(value.evidence, `${path}.evidence`);
+  if (value.ruleIds !== undefined) {
+    strings(value.ruleIds, `${path}.ruleIds`, 5_000);
+    if (new Set(value.ruleIds).size !== value.ruleIds.length) fail(`${path}.ruleIds contains duplicate IDs.`);
+  }
   if (value.stale !== undefined && typeof value.stale !== 'boolean') fail(`${path}.stale must be a boolean.`);
   if (value.kind === 'assessment') {
     if (!value.requirementId) fail(`${path}.requirementId is required for an assessment.`);
     if (!value.outcome) fail(`${path}.outcome is required for an assessment.`);
     if (!value.evidence?.length) fail(`${path}.evidence must contain at least one exact source citation for an assessment.`);
   }
+}
+
+/** Serialize to an importable UTF-8 file, keeping indentation whenever it fits. */
+export function designFileText(doc) {
+  const valid = validateDesign(doc);
+  const formatted = JSON.stringify(valid, null, 2) + '\n';
+  if (new TextEncoder().encode(formatted).length <= MAX_DESIGN_BYTES) return formatted;
+  const compact = JSON.stringify(valid);
+  if (new TextEncoder().encode(compact).length > MAX_DESIGN_BYTES) fail('Architecture design is larger than 2 MiB.');
+  return compact;
 }
 
 /** Validate and clone one portable architecture design. */
@@ -416,6 +432,39 @@ export function validateDesign(value) {
     for (const id of visited) checked.add(id);
   }
   return design;
+}
+
+/**
+ * Report incomplete implementation decisions without making draft documents
+ * invalid. Drafts are intentionally saveable at every stage; these messages
+ * become readiness warnings when a user advances the document status.
+ */
+export function designReadinessIssues(design) {
+  const issues = [];
+  const present = value => Boolean(String(value ?? '').trim());
+  if (!present(design?.intent?.objective)) issues.push('State the architectural objective.');
+  if (present(design?.intent?.questions)) issues.push('Resolve or explicitly accept the outstanding questions.');
+  if (!(design?.modules?.length || design?.changes?.length))
+    issues.push('Add at least one proposed module or architectural change.');
+  for (const module of design?.modules ?? []) {
+    if (!present(module.path)) issues.push(`Choose an expected repository path for ${module.name}.`);
+    if (!present(module.responsibility)) issues.push(`Describe the responsibility of ${module.name}.`);
+  }
+  for (const change of design?.changes ?? []) {
+    const label = change.description || change.operation || change.id;
+    if (change.kind === 'add' && (!change.sourceId || !change.targetId))
+      issues.push(`Choose both endpoints for ${label}.`);
+    if (['remove', 'redirect', 'preserve'].includes(change.kind) && !change.refIds?.length)
+      issues.push(`Choose the underlying dependency references for ${label}.`);
+    if (['add', 'redirect'].includes(change.kind) && (!change.type || change.type === 'unknown'))
+      issues.push(`Choose a relationship type for ${label}.`);
+    if (change.kind === 'redirect' && change.refIds?.length &&
+        !Object.hasOwn(change, 'sourceId') && !Object.hasOwn(change, 'targetId'))
+      issues.push(`Choose a new source or target for ${label}.`);
+    if (['api', 'call', 'event', 'data-access'].includes(change.type) && !present(change.operation))
+      issues.push(`Name the operation for ${label}.`);
+  }
+  return [...new Set(issues)];
 }
 
 const id = () => globalThis.crypto?.randomUUID?.() ??
@@ -622,7 +671,7 @@ function repositoryCompatibility(saved, current, sameSnapshot, confirmRepository
 
 function refSignatureStatus(saved, current, nodeResults) {
   const mapped = oldId => nodeResults[oldId]?.id ?? oldId;
-  return referenceIdentityStatus(saved, current, {
+  return referenceBaselineStatus(saved, current, {
     sourceId: mapped(saved.sourceId),
     targetId: saved.targetId == null ? null : mapped(saved.targetId),
   });
@@ -709,10 +758,14 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
       const candidate = refsById.get(manualId);
       const importReference = ['import', 'runtime-import', 'type-import'].includes(saved.type) ||
         ['import', 'reexport', 're-export'].includes(saved.kind);
+      const importKindIdentity = !saved.kind ? 'matched' : !candidate.kind ? 'uncertain' :
+        saved.kind === candidate.kind ? 'matched' : 'different';
+      const importBindingIdentity = importReference ? referenceBindingIdentityStatus(saved, candidate) : 'matched';
       const bindingIdentity = approval
         ? refSignatureStatus(approval, candidate, nodeResults)
         : importReference
-          ? referenceBindingIdentityStatus(saved, candidate)
+          ? [importKindIdentity, importBindingIdentity].includes('different') ? 'different' :
+            [importKindIdentity, importBindingIdentity].includes('uncertain') ? 'uncertain' : 'matched'
           : 'matched';
       if (approval && bindingIdentity !== 'matched') {
         const alternatives = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id) &&
@@ -747,6 +800,10 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
     const available = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id));
     const candidates = available.filter(ref => refSignatureMatches(expected, ref, nodeResults));
     const uncertain = available.filter(ref => refSignatureStatus(expected, ref, nodeResults) === 'uncertain');
+    const withoutKind = { ...expected };
+    delete withoutKind.kind;
+    const changedKinds = expected.kind ? available.filter(ref => ref.kind && ref.kind !== expected.kind &&
+      refSignatureMatches(withoutKind, ref, nodeResults)) : [];
     const exactReusedBySibling = exact && Object.entries(design.baseline.refs).some(([otherId, other]) =>
       otherId !== savedId && referencesProvablyDistinct(saved, other) &&
       refSignatureMatches(other, exact, nodeResults)
@@ -754,8 +811,12 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
     const label = referenceIdentityLabel(expected);
     refResults[savedId] = uniqueCandidate(candidates, `${label} matched at a new record ID using its route and identifying evidence.`) ??
       (uncertain.length
-        ? { status: 'requires-review', detail: `${uncertain.length} relationship${uncertain.length === 1 ? '' : 's'} follow the same route as ${label}, but their operation identity is not established. Review their descriptions, contracts, and source evidence.`,
+        ? { status: 'requires-review', detail: `${uncertain.length} relationship${uncertain.length === 1 ? '' : 's'} follow the same route as ${label}, but their identifying details, contract, or supporting evidence changed. Review the current record before proceeding.`,
             candidates: uncertain.map(ref => ref.id) }
+        : null) ??
+      (changedKinds.length
+        ? { status: 'conflicting', detail: `${label} changed load syntax from ${expected.kind} to ${[...new Set(changedKinds.map(ref => ref.kind))].join(' or ')}.`,
+            candidates: changedKinds.map(ref => ref.id) }
         : null) ??
       (exactReusedBySibling
         ? { status: 'missing-reference', detail: 'The original dependency reference is absent; its ID was reused by a distinct captured reference.' }

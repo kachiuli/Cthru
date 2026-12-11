@@ -192,6 +192,18 @@ test('adoption refuses to rewrite binary agent files and the patch renderer pres
   assert.equal(await readFile(path.join(source, 'note.txt'), 'utf8'), 'manual text\nmanaged line\n');
 });
 
+test('adoption warns before emitting a profile that names missing authority', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-missing-authority-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, 'package.json'), '{"name":"missing-authority"}\n');
+  const plan = await buildAdoptionPlan(await context(root), {
+    authority: ['docs/missing.md'],
+  });
+  assert.deepEqual(plan.profile.authority, ['docs/missing.md']);
+  assert.match(plan.warnings.join(' '), /Authority document docs\/missing\.md does not exist/);
+  assert.match(plan.patch, /docs\/missing\.md/);
+});
+
 test('portable IDs remain stable, inferred numeric names become valid, and stale drafts cannot be promoted', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-ids-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));

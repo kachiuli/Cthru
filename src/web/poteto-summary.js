@@ -1,5 +1,8 @@
 import { evidenceLinkRelevant } from '../selection.js';
-import { verificationRecordApplies, verificationRecordIsStale } from '../verification-record.js';
+import {
+  verificationRecordApplies,
+  verificationRecordIsStaleForRules,
+} from '../verification-record.js';
 import { matchingCaseResults } from './poteto-evidence.js';
 import { action, cats, esc, proseFile, testFile } from './items.js';
 
@@ -30,7 +33,11 @@ export function discoverTests(view, idx, subjectIds) {
   return [...related].sort((a,b) => index.tests.get(a) - index.tests.get(b)).map(id => idx.files.get(id));
 }
 
-function staticCell(included, evaluations, findings) {
+function staticCell(included, evaluations, findings, ruleStale = false) {
+  if (ruleStale) {
+    const prior = staticCell(included, evaluations, findings, false);
+    return cell('Last valid check · rule needs repair', [prior.label, prior.detail].filter(Boolean).join(' · '), 'warning');
+  }
   const violations = findings.filter(f => f.status === 'violation-found').length;
   const unresolved = findings.filter(f => f.status === 'unresolved').length;
   const evaluated = evaluations.filter(e => e.status !== 'not-evaluated').length;
@@ -45,13 +52,14 @@ function staticCell(included, evaluations, findings) {
   return cell('No violation in evaluated scope', detail, evaluated === included.size ? 'current' : 'warning');
 }
 
-function verificationCell(links, runs, candidates, revision, ruleId, allLinks) {
+function verificationCell(links, runs, candidates, revision, ruleId, allLinks, ruleStale = false) {
   const statuses = new Map();
   const recorded = new Map();
   for (const link of links) {
     for (const { run, testCase } of matchingCaseResults(link, runs, allLinks)) {
       const key = JSON.stringify([run.id, testCase.fileId, testCase.id || testCase.title]);
-      const stale = link.stale || verificationRecordIsStale(run, revision);
+      const stale = ruleStale || link.stale ||
+        verificationRecordIsStaleForRules(run, revision, [ruleId]);
       if (!recorded.has(key) || !stale) recorded.set(key, { status: testCase.status, stale });
     }
   }
@@ -61,7 +69,8 @@ function verificationCell(links, runs, candidates, revision, ruleId, allLinks) {
     else statuses.set(result.status, (statuses.get(result.status) ?? 0) + 1);
   }
   const scoped = runs.filter(r => r.scope.ruleIds?.includes(ruleId));
-  const currentScoped = scoped.filter(run => !verificationRecordIsStale(run, revision));
+  const currentScoped = ruleStale ? [] : scoped.filter(run =>
+    !verificationRecordIsStaleForRules(run, revision, [ruleId]));
   const olderScoped = scoped.length - currentScoped.length;
   const evidenceDetail = [
     links.length && counted(links.length, 'assertion link'),
@@ -84,7 +93,11 @@ function verificationCell(links, runs, candidates, revision, ruleId, allLinks) {
   return cell('No linked test result');
 }
 
-function proseCell(links, citations, declaredEvidence) {
+function proseCell(links, citations, declaredEvidence, ruleStale = false) {
+  if (ruleStale) {
+    const prior = proseCell(links, citations, declaredEvidence, false);
+    return cell('Last valid prose evidence · rule needs repair', prior.label, 'warning');
+  }
   if (!links.length) {
     if (citations.length) {
       const stale = citations.filter(ref => ref.stale).length;
@@ -130,14 +143,18 @@ export function potetoRows(view, target, idx, subjectFileIds, relevant = selecti
       .filter(ref => proseFile(idx.files.get(ref.fileId)?.path ?? '')).map(ref => ({ ...ref, stale: a.stale })));
     const coverage = applies ? `${included.size} of ${counted(subjects.size, 'file')} governed` : 'Excluded from this rule';
     const cells = {
-      Codebase: cell(applies ? (included.size === subjects.size ? 'Applies' : 'Partial coverage') : 'Excluded', excluded ? `${excluded} explicitly excluded` : ''),
-      'Static analysis': staticCell(included, evaluations, findings),
-      Verification: verificationCell(assertions, runs, candidates, view.snapshot.revision, rule.id, analysis.evidenceLinks),
-      Prose: proseCell(guidance, citations, rule.evidence),
+      Codebase: entry.stale
+        ? cell(applies ? 'Last valid scope · rule needs repair' : 'Last valid exclusion · rule needs repair', excluded ? `${excluded} explicitly excluded` : '', 'warning')
+        : cell(applies ? (included.size === subjects.size ? 'Applies' : 'Partial coverage') : 'Excluded', excluded ? `${excluded} explicitly excluded` : ''),
+      'Static analysis': staticCell(included, evaluations, findings, entry.stale),
+      Verification: verificationCell(assertions, runs, candidates, view.snapshot.revision, rule.id, analysis.evidenceLinks, entry.stale),
+      Prose: proseCell(guidance, citations, rule.evidence, entry.stale),
     };
     for (const lens of cats) {
       if (!rule.categories.includes(lens)) cells[lens] = cell('Not requested');
-      else if (!applies) cells[lens] = cell('Excluded');
+      else if (!applies) cells[lens] = entry.stale
+        ? cell('Last valid exclusion · rule needs repair', '', 'warning')
+        : cell('Excluded');
     }
     return [{ entry, coverage, scope, included, assertions, guidance, evaluations, findings, runs, candidates, assessments, citations, cells }];
   });

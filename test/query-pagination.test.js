@@ -7,6 +7,24 @@ import test from 'node:test';
 import { pageRuleEvaluation, queryWorkspace } from '../src/server/query.js';
 import { createWorkspace } from '../src/server/workspace.js';
 
+test('endpoint search includes package roots and entry points and refreshes with the workspace', () => {
+  const state = {
+    repositoryId: 'repo', stateRevision: 'one', agentAnalysis: { groups: [], relationships: [] },
+    snapshot: { revision: 'first', files: [], components: [], packages: [], edges: [
+      { id: 'edge:lib', sourceId: 'file:main', resolution: 'external', specifier: '@scope/lib/browser' },
+    ] },
+  };
+  const query = { collection: 'endpoints', query: '@scope/lib', limit: 1 };
+  const first = queryWorkspace(state, query);
+  const second = queryWorkspace(state, { ...query, offset: first.nextOffset });
+  assert.equal(first.matched, 2);
+  assert.deepEqual(new Set([first.items[0].id, second.items[0].id]),
+    new Set(['external:@scope/lib', 'external:@scope/lib/browser']));
+  assert.equal(second.nextOffset, null);
+  const refreshed = { ...state, snapshot: { ...state.snapshot, revision: 'second', edges: [] } };
+  assert.equal(queryWorkspace(refreshed, query).matched, 0);
+});
+
 test('rule evaluation pages nested finding changes without leaking the full delta arrays', () => {
   const changes = Array.from({ length: 5 }, (_, index) => ({ fileId: `file:${index}` }));
   const page = pageRuleEvaluation({

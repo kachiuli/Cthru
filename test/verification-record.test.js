@@ -5,6 +5,7 @@ import {
   appendVerificationRecord,
   verificationRecordApplies,
   verificationRecordIsStale,
+  verificationRecordIsStaleForRules,
 } from '../src/verification-record.js';
 
 const files = Array.from({ length: 4_139 }, (_, index) => `file:${index}`);
@@ -16,6 +17,7 @@ const context = (stateRevision = 'state:one') => ({
   filePaths: new Map(files.map((id, index) => [id, index === 0 ? 'app.test.js' : `source-${index}.js`])),
   fileLineCounts: new Map([['file:0', 30]]),
   ruleIds: new Set(['repo-tests']),
+  ruleFingerprints: new Map([['repo-tests', 'sha256:rule-one']]),
   resolveEvidenceLink: (id) => id === 'evidence:returns-value' ? {
     id,
     kind: 'test-assertion',
@@ -51,6 +53,15 @@ test('compact repository records cover large inventories and retries are idempot
   assert.equal(verificationRecordApplies(first.record, new Set(['file:4138'])), true);
   assert.equal(verificationRecordIsStale(first.record, 'snapshot:one'), false);
   assert.equal(verificationRecordIsStale(first.record, 'snapshot:two'), true);
+  assert.deepEqual(first.record.scope.ruleFingerprints, { 'repo-tests': 'sha256:rule-one' });
+  assert.equal(
+    verificationRecordIsStale(first.record, 'snapshot:one', new Map([['repo-tests', 'sha256:rule-one']])),
+    false
+  );
+  assert.equal(
+    verificationRecordIsStale(first.record, 'snapshot:one', new Map([['repo-tests', 'sha256:rule-two']])),
+    true
+  );
 
   const retry = appendVerificationRecord(
     first.runs,
@@ -61,6 +72,60 @@ test('compact repository records cover large inventories and retries are idempot
   assert.equal(retry.changed, false);
   assert.equal(retry.record, first.record);
   assert.equal(retry.runs, first.runs);
+});
+
+test('older rule-linked records without fingerprints remain readable but need review', () => {
+  const legacy = {
+    ...repositoryRun,
+    scope: { kind: 'repository', fileIds: [], ruleIds: ['repo-tests'] },
+  };
+  assert.equal(verificationRecordIsStale(legacy, 'snapshot:one'), false);
+  assert.equal(
+    verificationRecordIsStale(legacy, 'snapshot:one', new Map([['repo-tests', 'sha256:rule-one']])),
+    true
+  );
+});
+
+test('an identical retry returns a legacy record without recertifying its rule version', () => {
+  const saved = appendVerificationRecord(
+    [], repositoryRun, context(), '2026-12-02T10:00:00.000Z'
+  );
+  const { ruleFingerprints, ...legacyScope } = saved.record.scope;
+  const legacy = Object.freeze({ ...saved.record, scope: Object.freeze(legacyScope) });
+  const changedRules = {
+    ...context('state:after-rule-change'),
+    ruleFingerprints: new Map([['repo-tests', 'sha256:rule-two']]),
+  };
+
+  const retry = appendVerificationRecord(
+    Object.freeze([legacy]),
+    repositoryRun,
+    changedRules,
+    '2026-12-02T10:05:00.000Z'
+  );
+
+  assert.equal(retry.changed, false);
+  assert.equal(retry.record, legacy);
+  assert.equal(retry.runs[0], legacy);
+  assert.equal(retry.record.scope.ruleFingerprints, undefined);
+  assert.equal(
+    verificationRecordIsStale(retry.record, 'snapshot:one', changedRules.ruleFingerprints),
+    true
+  );
+});
+
+test('multi-rule execution freshness is evaluated per linked rule', () => {
+  const run = {
+    ...repositoryRun,
+    scope: {
+      kind: 'repository', fileIds: [], ruleIds: ['rule-a', 'rule-b'],
+      ruleFingerprints: { 'rule-a': 'sha256:a', 'rule-b': 'sha256:b' },
+    },
+  };
+  const current = new Map([['rule-a', 'sha256:a'], ['rule-b', 'sha256:changed']]);
+  assert.equal(verificationRecordIsStale(run, 'snapshot:one', current), true);
+  assert.equal(verificationRecordIsStaleForRules(run, 'snapshot:one', ['rule-a'], current), false);
+  assert.equal(verificationRecordIsStaleForRules(run, 'snapshot:one', ['rule-b'], current), true);
 });
 
 test('recorded CI provenance survives a retry and validates the supplied link and commit', () => {

@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { basename } from 'node:path';
 import { open, writeFile } from 'node:fs/promises';
-import { MAX_DESIGN_BYTES, validateDesign } from './design/document.js';
+import { designFileText, MAX_DESIGN_BYTES, validateDesign } from './design/document.js';
 import { buildDesignCatalog } from './server/design-context.js';
 import { preparePotetoContext } from './server/poteto-program.js';
 import { assessmentContextFingerprint, compareDesigns, designAction } from './server/design-review.js';
@@ -34,9 +34,7 @@ async function readJson(file) {
 
 async function saveCopy(file, doc) {
   if (!file?.toLowerCase().endsWith('.cthru.json')) throw bad('Supply a new .cthru.json output filename.');
-  const raw = JSON.stringify(validateDesign(doc), null, 2) + '\n';
-  if (Buffer.byteLength(raw) > MAX_DESIGN_BYTES) throw bad('The design exceeds 2 MiB.');
-  await writeFile(file, raw, { flag:'wx' });
+  await writeFile(file, designFileText(doc), { flag:'wx' });
 }
 
 export async function runDesignCli(argv) {
@@ -93,6 +91,14 @@ export async function runDesignCli(argv) {
       throw bad('The agent result names an unknown requirement.');
     if (entry.kind === 'assessment' && (!entry.requirementId || !entry.evidence?.length))
       throw bad('An assessment needs a requirement ID and supporting source ranges.');
+    if (entry.kind === 'assessment') {
+      entry.ruleIds ??= [];
+      if (!Array.isArray(entry.ruleIds) || entry.ruleIds.some(id => typeof id !== 'string'))
+        throw bad('Assessment ruleIds must be an array of Poteto rule IDs.');
+      const availableRules = new Set((catalog.rules ?? []).map(rule => rule.id));
+      const missingRule = entry.ruleIds.find(id => !availableRules.has(id));
+      if (missingRule) throw bad(`The assessment relies on unavailable Poteto rule ${missingRule}.`);
+    }
     for (const ref of entry.evidence || []) {
       const file = context.snapshot.files.find(f => f.id === ref.fileId);
       if (!Number.isInteger(file?.lineCount) || ref.endLine > file.lineCount || !Number.isSafeInteger(ref.startLine) ||

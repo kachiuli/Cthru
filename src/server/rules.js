@@ -13,6 +13,11 @@ const MAX_RULE_BYTES = 256 * 1024;
 const IMPORT_KINDS = new Set(['import', 're-export', 'dynamic-import', 'require']);
 export const POTETO_TASKS = Object.freeze(['implement', 'review', 'test']);
 const COMPONENT_ROOTS = new Set(['src', 'app', 'lib', 'server', 'client', 'test', 'tests']);
+const RULE_FIELDS = new Set([
+  'id', 'title', 'requirement', 'categories', 'category', 'scope', 'include', 'exclude',
+  'rationale', 'check', 'evidence', 'instructions',
+]);
+const UNSAFE_FIELDS = new Set(['__proto__', 'prototype', 'constructor']);
 
 /** Parse and normalize one editable Cthru YAML rule. */
 export function parseRule(text) {
@@ -34,9 +39,25 @@ export function parseRule(text) {
     throw new RuleValidationError(['A rule must be a YAML object.']);
   }
 
-  const include = value.scope?.include ?? value.include;
-  const exclude = value.scope?.exclude ?? value.exclude ?? [];
   const errors = [];
+  rejectUnknownFields(value, RULE_FIELDS, 'rule', errors);
+  let scope = null;
+  if (value.scope !== undefined) {
+    if (!isRecord(value.scope)) {
+      errors.push('scope must be an object.');
+    } else {
+      scope = value.scope;
+      rejectUnknownFields(scope, new Set(['include', 'exclude']), 'scope', errors);
+    }
+  }
+  if (scope?.include !== undefined && value.include !== undefined)
+    errors.push('Use scope.include or the legacy include field, not both.');
+  if (scope?.exclude !== undefined && value.exclude !== undefined)
+    errors.push('Use scope.exclude or the legacy exclude field, not both.');
+  if (value.categories !== undefined && value.category !== undefined)
+    errors.push('Use categories or the legacy category field, not both.');
+  const include = scope?.include ?? value.include;
+  const exclude = scope?.exclude ?? value.exclude ?? [];
 
   requireString(value.id, 'id', errors);
   if (typeof value.id === 'string' && !RULE_ID.test(value.id)) {
@@ -69,6 +90,7 @@ export function parseRule(text) {
     if (!isRecord(value.check)) {
       errors.push('check must be an object.');
     } else {
+      rejectUnknownFields(value.check, new Set(['kind', 'targets']), 'check', errors);
       if (!['forbid-import', 'allow-import'].includes(value.check.kind)) {
         errors.push('check.kind must be "forbid-import" or "allow-import".');
       }
@@ -912,6 +934,13 @@ function requireString(value, field, errors) {
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function rejectUnknownFields(value, allowed, field, errors) {
+  for (const key of Object.keys(value)) {
+    if (UNSAFE_FIELDS.has(key)) errors.push(`${field} contains unsafe field "${key}".`);
+    else if (!allowed.has(key)) errors.push(`Unknown ${field} field "${key}".`);
+  }
 }
 
 function capitalize(value) {

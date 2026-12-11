@@ -273,6 +273,26 @@ test('rejects unknown categories and unsupported checks', () => {
   );
 });
 
+test('rejects unknown rule, scope, and check fields instead of silently changing governance', () => {
+  assert.throws(
+    () => parseRule(ruleText
+      .replace('exclude:', 'exlude:')
+      .replace('evidence:', 'instrutions:\n  implement: Do not edit generated files.\nevidence:')),
+    (error) => error instanceof RuleValidationError
+      && error.errors.some((message) => message.includes('Unknown scope field "exlude"'))
+      && error.errors.some((message) => message.includes('Unknown rule field "instrutions"')),
+  );
+  assert.throws(
+    () => parseRule(ruleText.replace('targets:', 'target:')),
+    (error) => error instanceof RuleValidationError
+      && error.errors.some((message) => message.includes('Unknown check field "target"')),
+  );
+  assert.throws(
+    () => parseRule(ruleText.replace('scope:\n  include:', 'include: [src/**]\nscope:\n  include:')),
+    /scope\.include or the legacy include field, not both/,
+  );
+});
+
 test('resolves scope without pulling dependency targets into scope', () => {
   const result = evaluateRule(snapshot, parseRule(ruleText));
   assert.deepEqual(result.included.sort(), ['file:asset', 'file:server']);

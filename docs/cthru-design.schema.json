@@ -110,7 +110,7 @@
         "sourceId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "refIds": { "$ref": "#/$defs/stringList" }, "type": { "enum": ["runtime-import", "type-import", "import", "call", "api", "event", "data-access", "unknown"] },
         "operation": { "$ref": "#/$defs/optionalText" }, "description": { "$ref": "#/$defs/optionalText" }, "inputs": { "$ref": "#/$defs/optionalText" }, "outputs": { "$ref": "#/$defs/optionalText" },
-        "errors": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" },
+        "effects": { "$ref": "#/$defs/optionalText" }, "errors": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" },
         "nodeId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" }
       }
     },
@@ -154,7 +154,8 @@
         "text": { "type": "string", "minLength": 1, "maxLength": 500000 }, "designRevision": { "type": "integer", "minimum": 1 }, "snapshotRevision": { "$ref": "#/$defs/id" },
         "stateRevision": { "$ref": "#/$defs/id" }, "designFingerprint": { "type": "string", "maxLength": 200 }, "assessmentFingerprint": { "type": "string", "maxLength": 200 }, "evidence": { "$ref": "#/$defs/evidence" },
         "createdAt": { "type": "string", "format": "date-time" }, "stale": { "type": "boolean" }, "source": { "type": "string", "maxLength": 2000 }, "author": { "type": "string", "maxLength": 2000 }, "summary": { "$ref": "#/$defs/optionalText" },
-        "outcome": { "enum": ["supported", "contradicted", "inconclusive"] }
+        "outcome": { "enum": ["supported", "contradicted", "inconclusive"] },
+        "ruleIds": { "$ref": "#/$defs/stringList", "uniqueItems": true }
       },
       "allOf": [{
         "if": { "properties": { "kind": { "const": "assessment" } }, "required": ["kind"] },

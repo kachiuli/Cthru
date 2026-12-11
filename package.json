@@ -12,7 +12,8 @@
     "examples",
     "docs",
     "AGENT-GUIDE.md",
-    "README.md"
+    "README.md",
+    "VERIFICATION.md"
   ],
   "description": "A local, source-linked architecture map for JavaScript and TypeScript repositories.",
   "engines": {

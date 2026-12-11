@@ -71,9 +71,16 @@ function evaluatePoteto(context, options) {
 
   const baseline = normalizeBaseline(context.baseline ?? null, profileId);
   const currentIds = new Set(confirmed.map((item) => item.id));
-  const baselineIds = new Set(baseline.findings.map((item) => item.id));
-  const existing = confirmed.filter((item) => baselineIds.has(item.id));
-  const introduced = confirmed.filter((item) => !baselineIds.has(item.id));
+  const baselineById = new Map(baseline.findings.map((item) => [item.id, item]));
+  const acceptedByCurrentRule = (item) => {
+    const accepted = baselineById.get(item.id);
+    return Boolean(
+      accepted?.ruleFingerprint &&
+      accepted.ruleFingerprint === item.ruleFingerprint
+    );
+  };
+  const existing = confirmed.filter(acceptedByCurrentRule);
+  const introduced = confirmed.filter((item) => !acceptedByCurrentRule(item));
   const resolved = [];
   const uncertain = [];
   const entriesByRule = new Map(entries.map((entry) => [entry.rule.id, entry]));
@@ -729,8 +736,8 @@ function filterCheck(check, affectedIds, affectedPaths, options, acceptanceChang
     ? collections.confirmed.length > 0
     : check.policy === 'new' && collections.introduced.length > 0);
   const policyConflict = collections.conflicts.length > 0;
-  const incomplete = collections.unresolved.length > 0 || collections.incompleteSubjects.length > 0 || collections.uncertain.length > 0 ||
-    (check.coverage.skippedFiles > 0 && affectedIds.size > 0);
+  const incomplete = collections.unresolved.length > 0 || collections.incompleteSubjects.length > 0 ||
+    collections.uncertain.length > 0 || (check.coverage.inventoryTruncated && affectedIds.size > 0);
   const { collections: ignored, ...summary } = check;
   return {
     ...summary,
@@ -885,6 +892,7 @@ function coverageSummary(snapshot, entries) {
   const evaluations = entries.flatMap((entry) => entry.evaluation.evaluations ?? []);
   return {
     inventoriedFiles: snapshot.coverage?.inventoriedFiles ?? snapshot.files.length,
+    inventoryTruncated: Boolean(snapshot.inventoryTruncated || snapshot.coverage?.inventoryTruncated),
     parsedFiles: snapshot.coverage?.parsedFiles ?? snapshot.files.filter((file) => file.supported).length,
     skippedFiles: (snapshot.coverage?.skippedByLimit ?? 0) + (snapshot.coverage?.skippedByError ?? 0),
     evaluatedSubjects: evaluations.length,
@@ -898,9 +906,7 @@ function coverageSummary(snapshot, entries) {
 function snapshotIncomplete(snapshot) {
   return Boolean(
     snapshot.inventoryTruncated ||
-    snapshot.coverage?.inventoryTruncated ||
-    (snapshot.coverage?.skippedByLimit ?? 0) > 0 ||
-    (snapshot.coverage?.skippedByError ?? 0) > 0
+    snapshot.coverage?.inventoryTruncated
   );
 }
 

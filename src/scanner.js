@@ -45,6 +45,13 @@ const SUPPORTED_EXTENSIONS = new Map([
   [".cts", ["typescript", ts.ScriptKind.TS]],
 ]);
 
+// TypeScript substitutes source extensions before JavaScript when resolving an
+// extensionless reference. Keep the extra executable extensions that Cthru has
+// historically inventoried after the TypeScript/JavaScript resolution order.
+const EXTENSIONLESS_RESOLUTION_EXTENSIONS = [
+  ".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
+];
+
 const READABLE_TEXT_EXTENSIONS = new Set([
   ...SUPPORTED_EXTENSIONS.keys(),
   ".c", ".conf", ".cpp", ".cs", ".css", ".csv", ".go", ".graphql", ".gql",
@@ -621,7 +628,7 @@ function isInventoriedCthruFile(relative) {
 
 async function findPackageDirectories(entries, warnings) {
   const packages = new Map();
-  const workspace = await readPnpmWorkspace(entries, warnings);
+  const workspace = await readWorkspaceDeclaration(entries, warnings);
   for (const entry of entries.filter((candidate) => path.posix.basename(candidate.relative) === "package.json")) {
     if (entry.size > MAX_SOURCE_BYTES) {
       warnings.push({ code: "package-json-error", path: entry.relative, message: "Package manifest exceeds the safe read limit" });
@@ -635,6 +642,7 @@ async function findPackageDirectories(entries, warnings) {
         moduleType: ["module", "commonjs"].includes(parsed.type) ? parsed.type : null,
         manifestPath: entry.relative,
         workspaceDeclared: directory === "." || !workspace.present || matchesWorkspace(directory, workspace.patterns),
+        workspaceKind: workspace.kind,
         workspacePatterns: workspace.patterns,
         legacyEntries: {
           types: typeof (parsed.types ?? parsed.typings) === "string" ? (parsed.types ?? parsed.typings) : null,
@@ -656,6 +664,7 @@ async function findPackageDirectories(entries, warnings) {
   if (!packages.has(".")) {
     packages.set(".", {
       workspaceDeclared: true,
+      workspaceKind: workspace.kind,
       workspacePatterns: workspace.patterns,
       legacyEntries: { types: null, module: null, main: null },
       publicExports: null,
@@ -664,6 +673,39 @@ async function findPackageDirectories(entries, warnings) {
     });
   }
   return packages;
+}
+
+async function readWorkspaceDeclaration(entries, warnings) {
+  const pnpm = await readPnpmWorkspace(entries, warnings);
+  if (pnpm.present) return { ...pnpm, kind: "pnpm" };
+  const manifest = entries.find((candidate) => candidate.relative === "package.json");
+  if (!manifest || manifest.size > MAX_SOURCE_BYTES) {
+    return { present: false, patterns: [], kind: null };
+  }
+  try {
+    const parsed = JSON.parse(await readFile(manifest.absolute, "utf8"));
+    if (!Object.hasOwn(parsed, "workspaces")) return { present: false, patterns: [], kind: null };
+    const declared = Array.isArray(parsed.workspaces)
+      ? parsed.workspaces
+      : Array.isArray(parsed.workspaces?.packages)
+        ? parsed.workspaces.packages
+        : [];
+    const patterns = declared
+      .filter((pattern) => typeof pattern === "string" && pattern.trim())
+      .map((pattern) => pattern.trim().replace(/^(!?)\.\//, "$1"));
+    if (patterns.length === 0) {
+      warnings.push({
+        code: "workspace-config-error",
+        path: "package.json",
+        message: "package.json workspaces declares no package patterns",
+      });
+    }
+    return { present: true, patterns, kind: "package" };
+  } catch {
+    // The package inventory reports malformed manifests through its existing
+    // package-json-error path. Avoid adding a duplicate warning here.
+    return { present: false, patterns: [], kind: null };
+  }
 }
 
 async function readPnpmWorkspace(entries, warnings) {
@@ -899,6 +941,7 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
   let inheritedOptions = {};
   let inheritedPathsBasePath = null;
   let inheritedFileSelection = null;
+  const inheritedFileSelectionFields = { files: false, include: false, exclude: false };
   let complete = true;
   const inheritedConfigPaths = [];
   const inheritedConfigs = Array.isArray(parsed.config.extends)
@@ -940,7 +983,17 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
     if (parent) {
       inheritedOptions = { ...inheritedOptions, ...parent.options };
       inheritedPathsBasePath = parent.pathsBasePath ?? inheritedPathsBasePath;
-      inheritedFileSelection = parent.fileSelection ?? inheritedFileSelection;
+      const parentSelectionFields = parent.fileSelectionDeclaredFields ?? {
+        files: parent.fileSelectionDeclared,
+        include: parent.fileSelectionDeclared,
+        exclude: parent.fileSelectionDeclared,
+      };
+      for (const field of ["files", "include", "exclude"]) {
+        if (!parentSelectionFields[field]) continue;
+        inheritedFileSelection ??= { files: null, include: null, exclude: [] };
+        inheritedFileSelection[field] = parent.fileSelection[field];
+        inheritedFileSelectionFields[field] = true;
+      }
       inheritedConfigPaths.push(toRelative(root, inheritedPath), ...parent.inheritedConfigPaths);
       complete &&= parent.complete;
     } else {
@@ -963,6 +1016,12 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
   }
   const options = { ...inheritedOptions, ...converted.options };
   const declaresPaths = Object.hasOwn(parsed.config.compilerOptions ?? {}, "paths");
+  const fileSelectionDeclaredFields = Object.fromEntries(
+    ["files", "include", "exclude"].map((field) => [
+      field,
+      Object.hasOwn(parsed.config, field) || inheritedFileSelectionFields[field],
+    ]),
+  );
   const references = Array.isArray(parsed.config.references)
     ? parsed.config.references
       .map((reference) => typeof reference?.path === "string"
@@ -984,10 +1043,11 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
       && fileSelection.include === null
       && references.length > 0,
     fileSelection,
+    fileSelectionDeclared: Object.values(fileSelectionDeclaredFields).some(Boolean),
+    fileSelectionDeclaredFields,
     inheritedConfigPaths: [...new Set(inheritedConfigPaths)],
-    pathsBasePath: declaresPaths
-      ? converted.options.baseUrl ?? path.dirname(configPath)
-      : inheritedPathsBasePath ?? converted.options.baseUrl ?? path.dirname(configPath),
+    pathsBasePath: options.baseUrl
+      ?? (declaresPaths ? path.dirname(configPath) : inheritedPathsBasePath),
   };
   cache.set(configPath, loaded);
   return loaded;
@@ -1048,16 +1108,11 @@ async function existingConfigPath(unresolved, inventoryPaths) {
 function compilerContextForFile(filePath, configIndex) {
   const cached = configIndex.contextCache.get(filePath);
   if (cached) return cached;
-  const nearby = configIndex.configs.filter((config) => (
-    config.directory === "." || filePath.startsWith(`${config.directory}/`)
-  ));
-  let eligible;
-  if (!configIndex.hasProjectReferences) {
-    eligible = nearby.filter((config) => !config.solutionOnly);
-  } else {
-    const ownership = configIndex.configs
-      .map((config) => ({ config, strength: configOwnershipStrength(config, filePath) }))
-      .filter((candidate) => candidate.strength > 0);
+  const ownership = configIndex.configs
+    .map((config) => ({ config, strength: configOwnershipStrength(config, filePath) }))
+    .filter((candidate) => candidate.strength > 0);
+  let eligible = ownership.map((candidate) => candidate.config);
+  if (configIndex.hasProjectReferences) {
     const strongest = Math.max(0, ...ownership.map((candidate) => candidate.strength));
     eligible = ownership
       .filter((candidate) => candidate.strength === strongest)
@@ -1111,7 +1166,9 @@ function compilerContextForFile(filePath, configIndex) {
 
 function configOwnershipStrength(config, filePath) {
   const selection = config.fileSelection;
-  if (!selection) return 0;
+  if (!selection) {
+    return config.directory === "." || filePath.startsWith(`${config.directory}/`) ? 1 : 0;
+  }
   if (selection.files?.includes(filePath)) return 3;
   if (selection.include === null) {
     if (selection.files !== null) return 0;
@@ -2313,7 +2370,10 @@ function resolveWorkspacePackage(
 ) {
   const packages = [...packageDirectories]
     .filter(([, details]) => typeof details.name === "string" && details.name.length > 0)
-    .sort((left, right) => right[1].name.length - left[1].name.length);
+    .sort((left, right) => (
+      right[1].name.length - left[1].name.length ||
+      Number(right[1].workspaceDeclared !== false) - Number(left[1].workspaceDeclared !== false)
+    ));
   for (const [packagePath, details] of packages) {
     if (specifier !== details.name && !specifier.startsWith(`${details.name}/`)) continue;
     const subpath = specifier === details.name ? "" : specifier.slice(details.name.length + 1);
@@ -2337,12 +2397,17 @@ function resolveWorkspacePackage(
       specifier: declaration?.specifier ?? null,
       workspaceProtocol: declaration?.workspaceProtocol ?? false,
     };
-    if (details.workspaceDeclared === false) {
+    if (details.workspaceDeclared === false && importer.path !== packagePath) {
+      // A same-named package outside the declared workspace must not turn an
+      // ordinary registry dependency into an internal edge.
+      if (declaration && !declaration.workspaceProtocol) return null;
       return {
         to: null,
         status: "unresolved",
         resolutionKind: "workspace-unresolved",
-        reason: "package-not-declared-by-pnpm-workspace",
+        reason: details.workspaceKind === "pnpm"
+          ? "package-not-declared-by-pnpm-workspace"
+          : "package-not-declared-by-workspace",
         workspaceDeclaration,
       };
     }
@@ -2652,14 +2717,12 @@ function associateLegacyEntryWithSource(
   importerCompilerContext,
   requireExecutable,
 ) {
-  const targetContext = compilerContextForFile(
-    `${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`,
-    configIndex,
-  );
+  const outputAbsolute = path.resolve(root, ...outputPath.split("/"));
+  const targetContext = compilerContextForOutput(outputAbsolute, configIndex);
+  if (!targetContext) return null;
   const rootDir = targetContext.config.options.rootDir;
   const outDir = targetContext.config.options.outDir;
   if (!targetContext.complete || !rootDir || !outDir) return null;
-  const outputAbsolute = path.resolve(root, ...outputPath.split("/"));
   if (!isWithin(outDir, outputAbsolute)) return null;
   const sourceAbsolute = path.resolve(rootDir, path.relative(outDir, outputAbsolute));
   if (!isWithin(root, sourceAbsolute)) return null;
@@ -3111,11 +3174,12 @@ function associateOutputWithSource(
   importerCompilerContext,
   requireExecutable,
 ) {
-  const targetContext = compilerContextForFile(`${packagePath === "." ? "" : `${packagePath}/`}__cthru__.ts`, configIndex);
+  const outputAbsolute = path.resolve(root, ...outputPath.split("/"));
+  const targetContext = compilerContextForOutput(outputAbsolute, configIndex);
+  if (!targetContext) return null;
   const rootDir = targetContext.config.options.rootDir;
   const outDir = targetContext.config.options.outDir;
   if (!targetContext.complete || !rootDir || !outDir) return null;
-  const outputAbsolute = path.resolve(root, ...outputPath.split("/"));
   if (!isWithin(outDir, outputAbsolute)) return null;
   const emittedRelative = path.relative(outDir, outputAbsolute);
   const sourceAbsolute = path.resolve(rootDir, emittedRelative);
@@ -3138,6 +3202,30 @@ function associateOutputWithSource(
     sourcePath: sourceResolution.path,
     ...moduleSuffixFields(sourceResolution, importerCompilerContext),
   };
+}
+
+function compilerContextForOutput(outputAbsolute, configIndex) {
+  const config = configIndex.configs
+    .filter((candidate) => (
+      candidate.complete
+      && candidate.options.rootDir
+      && candidate.options.outDir
+      && isWithin(candidate.options.outDir, outputAbsolute)
+    ))
+    .sort((left, right) => (
+      right.options.outDir.length - left.options.outDir.length
+      || right.directory.length - left.directory.length
+      || left.configPath.localeCompare(right.configPath)
+    ))[0];
+  return config
+    ? {
+        status: config.status,
+        complete: config.complete,
+        path: config.configPath,
+        inheritedConfigPaths: config.inheritedConfigPaths,
+        config,
+      }
+    : null;
 }
 
 function associateRelativeOutputWithSource(
@@ -3345,8 +3433,8 @@ function resolveKnownBaseDetails(base, knownFiles, configuredModuleSuffixes, req
   } else if (!extension) {
     candidates.push(
       base,
-      ...SUPPORTED_EXTENSIONS.keys().map((candidateExtension) => `${base}${candidateExtension}`),
-      ...SUPPORTED_EXTENSIONS.keys().map((candidateExtension) => `${base}/index${candidateExtension}`),
+      ...EXTENSIONLESS_RESOLUTION_EXTENSIONS.map((candidateExtension) => `${base}${candidateExtension}`),
+      ...EXTENSIONLESS_RESOLUTION_EXTENSIONS.map((candidateExtension) => `${base}/index${candidateExtension}`),
       `${base}.json`,
       `${base}/index.json`,
     );

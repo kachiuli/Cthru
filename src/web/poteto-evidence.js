@@ -1,4 +1,4 @@
-import { verificationRecordIsStale } from '../verification-record.js';
+import { verificationRecordIsStaleForRules } from '../verification-record.js';
 import { action, badge, esc, icon, words } from './items.js';
 
 function sourceButton(ref, view, label) {
@@ -56,12 +56,24 @@ function caseTone(status) {
   return 'amber';
 }
 
+function runFreshnessBadge(run, view, ruleIds) {
+  if (run.snapshotRevision !== view.snapshot.revision) return badge('Older source snapshot', 'amber');
+  const linkedRuleIds = ruleIds.filter((ruleId) => (run.scope.ruleIds ?? []).includes(ruleId));
+  if (verificationRecordIsStaleForRules(run, view.snapshot.revision, linkedRuleIds)) {
+    const untracked = new Set(run.untrackedRuleIds ?? []);
+    return badge(linkedRuleIds.some((ruleId) => untracked.has(ruleId))
+      ? 'Rule version untracked'
+      : 'Linked rule changed', 'amber');
+  }
+  return badge(linkedRuleIds.length ? 'Current source and rule' : 'Current source snapshot', 'blue');
+}
+
 export function renderTestAssertionCard(link, runs, view, allLinks = view.agentAnalysis?.evidenceLinks ?? []) {
   const results = matchingCaseResults(link, runs, allLinks).sort((a, b) =>
     (b.run.completedAt || b.run.importedAt || '').localeCompare(a.run.completedAt || a.run.importedAt || '')
   );
   const outcome = results.length
-    ? `<div class="poteto-case-results">${results.slice(0, 10).map(({ run, testCase }) => `<div><span>${badge(words(testCase.status), caseTone(testCase.status))}${verificationRecordIsStale(run, view.snapshot.revision) ? badge('Older run snapshot', 'amber') : badge('Current run snapshot', 'blue')}${link.stale ? badge('Association needs review', 'amber') : ''}</span><strong>${esc(run.scope.label || run.command)}</strong><small>${esc(run.completedAt || run.importedAt)}</small></div>`).join('')}${results.length > 10 ? `<p class="quiet">${results.length - 10} older outcomes remain available in Recorded execution results.</p>` : ''}</div>`
+    ? `<div class="poteto-case-results">${results.slice(0, 10).map(({ run, testCase }) => `<div><span>${badge(words(testCase.status), caseTone(testCase.status))}${runFreshnessBadge(run, view, link.ruleIds ?? [])}${link.stale ? badge('Association needs review', 'amber') : ''}</span><strong>${esc(run.scope.label || run.command)}</strong><small>${esc(run.completedAt || run.importedAt)}</small></div>`).join('')}${results.length > 10 ? `<p class="quiet">${results.length - 10} older outcomes remain available in Recorded execution results.</p>` : ''}</div>`
     : link.stale
       ? '<p class="poteto-evidence-empty">This assertion evidence needs refresh. It cannot establish current verification coverage.</p>'
       : '<p class="poteto-evidence-empty">No recorded execution names this exact test case. A discovered test or aggregate suite result does not establish its outcome.</p>';

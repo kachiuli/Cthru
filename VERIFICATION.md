@@ -1,5 +1,25 @@
 # Cthru verification
 
+## Dependency identity, draft recovery and rule evidence
+
+Tested on Windows with Node 24.18.1, starting at `b9f8a541b892d445479c6f242c0785ee8e8e0d56` with the correction changes in the working tree.
+
+| Case | Observed after the correction |
+|---|---|
+| Both `foo.js` and `foo.ts` exist, or multiple TypeScript bases contribute alias and selection settings. | Focused fixtures compare Cthru with the installed TypeScript resolver. The map selects the TypeScript source and preserves the originating configuration. Excluded source files carry a missing-context status. |
+| An npm workspace has an unrelated example package sharing an external dependency’s name. | The example stays outside the declared workspace. File-scoped warning queries include relevant compiler-config diagnostics. |
+| Preserve a lazy import or a named API operation whose response changes. | Eager loading and changed response contracts trigger review. Stale agent relationships leave removal and redirect questions open. |
+| A proposed route already exists, but its purpose, parent module or effects still need evidence. | Verification distinguishes each outstanding requirement. The design file, implementation instructions and comparison preserve the chosen bindings and parent. The objective remains visible alongside structural results. |
+| Type into a saved objective and reload Chrome immediately. | Chrome displayed **Unsaved changes**, warned on reload, and recovered the full text. A separate storage regression closed one of two sessions editing the same document and recovered the other session’s text. A near-limit design serialized within the 2 MiB import limit. |
+| Search for an external endpoint and a function beyond the first 30 matches. | In Chrome, `node:path` was selectable and paging reached `branchLeaf46` among 47 matches. Verification rendering retained both files’ exact citation ranges. Codebase used scanned declaration totals before lazy loading; Static analysis showed both function names. |
+| Edit a linked rule, misspell an exclusion, or skip an unrelated file. | Tests cover versioned execution and baseline evidence, rejection of the misspelled key, separate stale/current attribution for a run linked to two rules, and evaluation of a fully scanned rule scope. |
+
+The final read-only scanner v14 run used the clean local Shello checkout at `bf1f67d462702e6178d5928a4e19798ceb494672`, scope `**`, and a 96 MiB parsing budget. It took **71.1 seconds**, inventoried **4,157 files**, parsed **2,292** (61,783,338 bytes), and classified **1,865** as unsupported. Excluded, partial and skipped counts were all zero. Of **17,647** references, **13,046** resolved internally, **3,941** were external, **26** were unresolved internally (including two workspace targets), **550** lacked sufficient compiler context and **84** were computed. Separately, 18 references had uncertain runtime loading. The compiler-context count includes 546 references in test files outside the discovered TypeScript projects and four with incomplete configuration. Independent test-runner aliases and unreferenced test-only configurations require further evidence. The compatibility check covered scanning that checkout; the end-to-end implementation and drift tests used Checkout.
+
+On the same saved Shello snapshot used during review, repeated repository-wide no-match searches took **32–33 ms** server-side after a **264 ms** first query. The pre-correction measurements were **227–284 ms** per query. These measurements cover search processing on this machine.
+
+The final `npm test` run passed **389 tests** with zero failures and one Windows symlink-permission skip. `npm run typecheck` and `npm run build` passed. Both `node scripts/check-map-history-browser.mjs` and `node scripts/check-design-browser.mjs` passed in Chrome. The design walkthrough used a disposable Checkout copy and the existing agent CLI. It kept receipt retrieval direct, opened its source, recovered typed edits, saved and reopened a selective order redirect, and retained valid assessments after an unrelated rule edit. After implementation it reached 100% verification, ran the receipt check, then detected the deliberately restored direct order import and generated a follow-up. Independent review also reproduced an older tab being offered ahead of a newer edit after restart. Regression tests now cover recovery ordering and retaining a draft when recovery is declined. `npm pack --dry-run --ignore-scripts --json` included this verification record.
+
 ## Reading and verifying the exact dependency
 
 Tested the working changes based on `30792df7c96268e03347de480afb005caafd810f` with Node 24.18.1 on Windows. The Checkout walkthrough used a disposable copy and a local coding-agent submission. It required no model key.

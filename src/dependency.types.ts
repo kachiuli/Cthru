@@ -32,6 +32,8 @@ export interface DependencyReference {
   specifier?: string;
   operation?: string;
   description?: string;
+  basis?: string;
+  stale?: boolean;
   bindings?: Array<string | Binding>;
   bindingNames?: string[];
   typeOnly?: boolean;

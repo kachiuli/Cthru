@@ -7,7 +7,7 @@ import { createFilesForNode } from '../selection.js';
 import {
   appendVerificationRecord,
   freezeVerificationRecords,
-  verificationRecordIsStale,
+  verificationRecordValidity,
 } from '../verification-record.js';
 import { effectiveScanSettings, scanSettings, scannerOptions } from './scan-settings.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
@@ -17,6 +17,7 @@ import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
 import { loadPotetoProject, readProjectProfile } from './poteto-project.js';
 import { readPotetoBaseline } from './poteto-check.js';
+import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -357,6 +358,17 @@ export function createWorkspace(
     return state();
   }
 
+  function verificationView() {
+    const ruleFingerprints = governanceRuleFingerprints(current.rules);
+    const verificationRuns = current.verificationRuns.map((record) => {
+      const validity = verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints);
+      Object.freeze(validity.staleRuleIds);
+      Object.freeze(validity.untrackedRuleIds);
+      return Object.freeze({ ...record, ...validity });
+    });
+    return { verificationRuns, verificationRuleFingerprints: Object.fromEntries(ruleFingerprints) };
+  }
+
   function state() {
     if (!current) return { snapshot: null, model: modelSettings(), workspace: basePath, scannerVersion: SCANNER_VERSION };
     const relationships = analyzeRuleRelationships(
@@ -365,6 +377,7 @@ export function createWorkspace(
     );
     return {
       ...current,
+      ...verificationView(),
       relationships,
       scannerVersion: SCANNER_VERSION,
       model: modelSettings(),
@@ -638,7 +651,8 @@ export function createWorkspace(
   }
 
   function query(request) {
-    return queryWorkspace(current, request);
+    const state = request?.collection === 'investigations' ? { ...current, ...verificationView() } : current;
+    return queryWorkspace(state, request);
   }
 
   function verificationContext() {
@@ -664,6 +678,7 @@ export function createWorkspace(
           .map((file) => [file.id, file.lineCount])
       ),
       ruleIds: new Set(current.rules.map((entry) => entry.rule.id)),
+      ruleFingerprints: governanceRuleFingerprints(current.rules),
       resolveEvidenceLink: (id) =>
         (current.agentAnalysis.evidenceLinks ?? []).find((record) => record.id === id) ?? null,
       resolveNodeFileIds: (nodeId) => {
@@ -727,10 +742,11 @@ export function createWorkspace(
       throw new Error('Verification offset must be a non-negative integer.');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30)
       throw new Error('Verification limit must be an integer from 1 to 30.');
+    const ruleFingerprints = governanceRuleFingerprints(current.rules);
     const records = [...current.verificationRuns].reverse();
     const items = records.slice(offset, offset + limit).map((record) => ({
       ...record,
-      staleSnapshot: verificationRecordIsStale(record, current.snapshot.revision),
+      ...verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints),
     }));
     const nextOffset = offset + items.length < records.length ? offset + items.length : null;
     return {

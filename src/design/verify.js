@@ -1,4 +1,4 @@
-import { reconcileDesign } from './document.js';
+import { designReadinessIssues, reconcileDesign } from './document.js';
 import { referenceIdentityLabel, referenceIdentityStatus } from './reference-identity.js';
 import { dependencyBindingNames } from '../dependency-description.js';
 import { ruleScopeForPath } from '../server/rules.js';
@@ -16,6 +16,7 @@ const endpointValue = (change, key, original) => Object.hasOwn(change, key) ? ch
 const SEMANTIC_TYPES = new Set(['call', 'api', 'event', 'data-access']);
 const RUNTIME_TYPES = new Set(['runtime-import', 'import']);
 const HIGH_LEVEL_CHANGE_FIELDS = ['constraints', 'preserve'];
+const PARENT_KINDS = new Set(['repository', 'package', 'component', 'directory', 'group']);
 
 function result(change, status, reason, detail = {}) {
   return { id: change.id, kind: change.kind, status, reason, ...detail };
@@ -76,7 +77,11 @@ function referenceMatches(reference, refs, endpoints = null, reconciliation = nu
 const usableReference = reference => !reference?.stale && reference?.basis !== 'unresolved';
 
 function requestedContract(change) {
-  return ['inputs', 'outputs', 'errors'].filter(key => String(change[key] ?? '').trim());
+  const fields = ['inputs', 'outputs', 'effects', 'errors'];
+  // Add and redirect forms present description as Purpose, so it is a
+  // requirement. Removal reasons and preservation labels remain explanatory.
+  if (['add', 'redirect'].includes(change.kind)) fields.unshift('description');
+  return fields.filter(key => String(change[key] ?? '').trim());
 }
 
 function contractMatches(change, reference) {
@@ -338,6 +343,9 @@ function designWarnings(design, catalog) {
   }
   if (design?.baseline?.snapshotRevision !== catalog?.snapshotRevision)
     warnings.push('The repository has changed since the design baseline; results use the current snapshot.');
+  if (design?.status !== 'draft') {
+    for (const issue of designReadinessIssues(design)) warnings.push(`Readiness: ${issue}`);
+  }
   return warnings;
 }
 
@@ -383,7 +391,7 @@ function verifyAdd(change, design, nodes, refs, reconciliation) {
   if (matches.length === 1) {
     const method = SEMANTIC_TYPES.has(desired.type) ? 'agent' : 'deterministic';
     if (requestedContract(change).length && !contractMatches(change, matches[0]))
-      return result(change, PARTIAL, 'The relationship exists, but its requested communication contract is not fully supported by current evidence.', {
+      return result(change, PARTIAL, 'The relationship exists, but its requested purpose or contract details are not fully supported by current evidence.', {
         method,
         assessmentEligible: true,
         evidence: { referenceIds: [matches[0].id], nodeIds: [source.id, target.id] },
@@ -417,7 +425,8 @@ function verifyRemove(change, design, catalog, nodes, refs, reconciliation) {
     return result(change, REVIEW, 'One or more selected baseline dependencies reconcile ambiguously or conflict with a reused identity.', {
       evidence: { referenceIds: uncertain.map(item => item.id) },
     });
-  const remaining = selected.flatMap(item => referenceMatches(item.reference, refs, null, reconciliation));
+  const remaining = selected.flatMap(item =>
+    referenceMatches(item.reference, refs, null, reconciliation).filter(usableReference));
   if (!remaining.length) {
     const semantic = selected.some(item => SEMANTIC_TYPES.has(item.reference.type));
     const incomplete = selected.some(item => {
@@ -456,11 +465,15 @@ function companionReferences(change, design, refs, reconciliation) {
   return Object.values(design.baseline?.refs ?? {})
     .filter(ref => !selectedIds.has(ref.id) && !changedElsewhere.has(ref.id) &&
       pairs.has(`${ref.sourceId}\0${ref.targetId}`))
-    .map(reference => ({
-      reference,
-      uncertain: ['requires-review', 'conflicting'].includes(reconciliation?.refs?.[reference.id]?.status),
-      present: referenceMatches(reference, refs, null, reconciliation).length > 0,
-    }));
+    .map(reference => {
+      const matches = referenceMatches(reference, refs, null, reconciliation);
+      return {
+        reference,
+        uncertain: ['requires-review', 'conflicting'].includes(reconciliation?.refs?.[reference.id]?.status) ||
+          matches.some(match => !usableReference(match)),
+        present: matches.some(usableReference),
+      };
+    });
 }
 
 function verifyRedirect(change, design, catalog, nodes, refs, reconciliation) {
@@ -473,7 +486,8 @@ function verifyRedirect(change, design, catalog, nodes, refs, reconciliation) {
   const details = selected.map(item => {
     const source = resolveNode(design, nodes, endpointValue(change, 'sourceId', item.reference.sourceId), reconciliation);
     const target = resolveNode(design, nodes, endpointValue(change, 'targetId', item.reference.targetId), reconciliation);
-    const originalIds = referenceMatches(item.reference, refs, null, reconciliation).map(ref => ref.id);
+    const originalIds = referenceMatches(item.reference, refs, null, reconciliation)
+      .filter(usableReference).map(ref => ref.id);
     if (source.status !== 'matched' || target.status !== 'matched')
       return { refId: item.id, source, target, originalIds, incomplete: true };
     const desired = desiredReference(change, {
@@ -516,7 +530,7 @@ function verifyRedirect(change, design, catalog, nodes, refs, reconciliation) {
   if (details.some(item => item.duplicated))
     return result(change, CONFLICTING, 'The redirected dependency exists, but its original route also remains.', { details });
   if (details.some(item => item.contractIncomplete))
-    return result(change, PARTIAL, 'The redirected relationship exists, but its requested communication contract is not fully supported.', {
+    return result(change, PARTIAL, 'The redirected relationship exists, but its requested purpose or contract details are not fully supported.', {
       method: SEMANTIC_TYPES.has(change.type ?? selected[0]?.reference?.type) ? 'agent' : 'deterministic',
       assessmentEligible: true,
       details,
@@ -552,8 +566,9 @@ function verifyPreserve(change, design, catalog, nodes, refs, reconciliation) {
   );
   if (uncertain.length) {
     const candidates = uncertain.flatMap(item => reconciliation.refs[item.id]?.candidates ?? []);
+    const reconciliationDetail = reconciliation?.refs?.[uncertain[0].id]?.detail;
     return result(change, REVIEW,
-      `${referenceIdentityLabel(uncertain[0].reference)} could not be identified reliably in the current repository. Review the candidate operation and its source evidence before confirming preservation.`,
+      `${referenceIdentityLabel(uncertain[0].reference)} could not be identified reliably in the current repository. ${reconciliationDetail ?? 'Review the candidate operation and its source evidence before confirming preservation.'}`,
       { evidence: { referenceIds: [...new Set(candidates)] } });
   }
   const matches = new Map(selected.map(item => [
@@ -620,6 +635,31 @@ function verifyModule(module, design, nodes, reconciliation) {
   if (node.status !== 'matched')
     return { id: module.id, kind: 'module', status: node.status === 'ambiguous' ? REVIEW : OUTSTANDING,
       reason: 'The proposed module is not conservatively matched in the current repository.', node };
+  if (module.parentId) {
+    const parent = resolveNode(design, nodes, module.parentId, reconciliation);
+    if (parent.status !== 'matched')
+      return { id: module.id, kind: 'module', status: PARTIAL,
+        reason: 'The module exists, but its requested parent area is not matched in the current repository.',
+        node, parent };
+    if (!PARENT_KINDS.has(parent.node.kind) || node.id === parent.id)
+      return { id: module.id, kind: 'module', status: REVIEW,
+        reason: 'The requested parent must identify a distinct repository, application, package, directory, or feature area.',
+        node, parent };
+    const withinParent = (() => {
+      for (let current = node.node; current?.parentId && nodes.has(current.parentId); current = nodes.get(current.parentId)) {
+        if (current.parentId === parent.id) return true;
+      }
+      if (node.node.path && parent.node.path &&
+          (node.node.path === parent.node.path || node.node.path.startsWith(parent.node.path + '/'))) return true;
+      const children = node.node.fileIds ?? (node.node.fileId ? [node.node.fileId] : []);
+      const members = new Set(parent.node.fileIds ?? (parent.node.fileId ? [parent.node.fileId] : []));
+      return children.length > 0 && children.every(id => members.has(id));
+    })();
+    if (!withinParent)
+      return { id: module.id, kind: 'module', status: PARTIAL,
+        reason: 'The module exists, but it is not contained by the requested parent area.',
+        node, parent };
+  }
   if (module.responsibility) {
     if (node.node.roleStale || normalized(node.node.responsibility) !== normalized(module.responsibility))
       return { id: module.id, kind: 'module', status: PARTIAL,
@@ -705,7 +745,6 @@ function highLevelChangeRequirement(current, change) {
 
 function intentRequirements(design, options, catalog, incompatible = false) {
   const requirements = [];
-  const hasConcreteRequirements = Boolean((design.modules ?? []).length || (design.changes ?? []).length);
   const semantic = (field, reason) => {
     if (!normalized(design.intent?.[field])) return;
     let current = {
@@ -722,8 +761,7 @@ function intentRequirements(design, options, catalog, incompatible = false) {
     if (!incompatible) current = applyAssessment(current, options, design, catalog);
     requirements.push(current);
   };
-  if (!hasConcreteRequirements)
-    semantic('objective', 'The free-standing objective needs a current source-backed assessment; no concrete module or change establishes it.');
+  semantic('objective', 'The design objective is user intent, not a conclusion established by structural matching; it needs a current source-backed assessment.');
   semantic('constraints', 'High-level constraints are not established by structural matching and need a current source-backed assessment.');
   semantic('preserve', 'High-level preserved behavior is not established by structural matching and needs a current source-backed assessment.');
   if (normalized(design.intent?.questions)) {

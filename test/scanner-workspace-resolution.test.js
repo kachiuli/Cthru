@@ -196,3 +196,45 @@ test("nearest one-level TypeScript config takes precedence over the repository c
   assert.equal(toolsEdge.to, "tools/src/value.ts");
   assert.equal(toolsEdge.configContext.path, "tools/tsconfig.json");
 });
+
+test("npm workspaces do not turn out-of-workspace packages into internal dependencies", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-npm-workspaces-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({
+    name: "npm-workspace-root",
+    type: "module",
+    workspaces: ["packages/*"],
+    dependencies: { internal: "1.0.0", shared: "^2.0.0" },
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "ESNext", moduleResolution: "Bundler" },
+    include: ["src", "packages"],
+  }));
+  await write(root, "src/main.ts", [
+    "import { internal } from 'internal';",
+    "import { shared } from 'shared';",
+    "export { internal, shared };",
+  ].join("\n"));
+  await write(root, "packages/internal/package.json", JSON.stringify({
+    name: "internal",
+    type: "module",
+    exports: "./src/index.ts",
+  }));
+  await write(root, "packages/internal/src/index.ts", "export const internal = true;\n");
+  await write(root, "examples/fake/package.json", JSON.stringify({
+    name: "shared",
+    type: "module",
+    exports: "./src/index.ts",
+  }));
+  await write(root, "examples/fake/src/index.ts", "export const shared = 'fixture';\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = (specifier) => snapshot.edges.find((candidate) => candidate.specifier === specifier);
+  assert.equal(edge("internal").to, "packages/internal/src/index.ts");
+  assert.equal(edge("internal").resolutionKind, "workspace-export");
+  assert.equal(edge("shared").targetId, null);
+  assert.equal(edge("shared").status, "external");
+  assert.equal(edge("shared").resolutionKind, "package-dependency");
+  assert.equal(snapshot.packages.find((pkg) => pkg.name === "shared").workspaceDeclared, false);
+  assert.equal(snapshot.literalResolutionComplete, true);
+});

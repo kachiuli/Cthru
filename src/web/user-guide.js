@@ -72,7 +72,8 @@ export function renderUserGuide() {
           <ol>
             <li>Explore the affected area, then open <strong>Architecture design</strong>. Compare Current, Proposed and Changes.</li>
             <li>Add a module. Select a connection and choose the individual imports or operations you want to redirect. Dragging a module only changes its position.</li>
-            <li>Record the objective and behaviour to preserve. You can switch views to check a source line and return to your draft. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file. Open it again later, or use Save As to try another design.</li>
+            <li>Record the objective and behaviour to preserve. Typing updates this tab’s recovery copy. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file, or <strong>Save As</strong> to try an alternative. After a reload, choose your draft in the recovery prompt.</li>
+            <li>Use <strong>Browse all endpoints</strong> or search by package, file or function when drawing a connection. <strong>Next</strong> shows later matches. Describe what the dependency should do and any effects the agent should verify.</li>
             <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>
             <li>After implementation, rescan and verify. Open the source beside a result to see the import or citation that supports it. Save a verification checkpoint to detect later drift, or generate a follow-up prompt.</li>
           </ol>

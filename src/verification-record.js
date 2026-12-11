@@ -2,7 +2,7 @@
 /** @typedef {'passed' | 'failed' | 'skipped' | 'todo'} VerificationCaseStatus */
 
 /** @typedef {{total:number, passed:number, failed:number, skipped:number, todo:number}} VerificationCounts */
-/** @typedef {{kind:'repository'|'files', fileIds:readonly string[], ruleIds:readonly string[], nodeId:string|undefined, label:string|undefined}} VerificationScope */
+/** @typedef {{kind:'repository'|'files', fileIds:readonly string[], ruleIds:readonly string[], ruleFingerprints?:Readonly<Record<string,string>>, nodeId:string|undefined, label:string|undefined}} VerificationScope */
 /**
  * @typedef {object} VerificationRecord
  * @property {1} schemaVersion
@@ -23,6 +23,10 @@
  * @property {number | undefined} exitCode
  * @property {string} importedAt
  * @property {string} importedStateRevision
+ * @property {readonly string[]} [staleRuleIds] Transient current-state annotation.
+ * @property {readonly string[]} [untrackedRuleIds] Transient annotation for older records.
+ * @property {boolean} [staleSnapshot] Transient current-state annotation.
+ * @property {boolean} [stale] Transient current-state annotation.
  */
 /**
  * @typedef {object} VerificationContext
@@ -31,6 +35,7 @@
  * @property {string} stateRevision
  * @property {ReadonlySet<string>} fileIds
  * @property {ReadonlySet<string>} ruleIds
+ * @property {ReadonlyMap<string, string>} [ruleFingerprints]
  * @property {(nodeId:string) => readonly string[] | null} resolveNodeFileIds
  * @property {ReadonlyMap<string, number>} [fileLineCounts]
  * @property {(id:string) => object | null} [resolveEvidenceLink]
@@ -250,9 +255,20 @@ function scope(value, context) {
     if (!context.fileIds.has(fileId))
       throw new VerificationRecordError(`scope.fileIds names an unknown file ID: ${fileId}`);
   const ruleIds = stringList(input.ruleIds ?? [], 'scope.ruleIds', 100);
-  for (const ruleId of ruleIds)
+  /** @type {Record<string, string>} */
+  const ruleFingerprints = {};
+  for (const ruleId of ruleIds) {
     if (!context.ruleIds.has(ruleId))
       throw new VerificationRecordError(`scope.ruleIds names an unknown rule ID: ${ruleId}`);
+    if (context.ruleFingerprints) {
+      const fingerprint = context.ruleFingerprints.get(ruleId);
+      if (!fingerprint)
+        throw new VerificationRecordError(
+          `scope.ruleIds names a rule whose current definition is unavailable: ${ruleId}`
+        );
+      ruleFingerprints[ruleId] = fingerprint;
+    }
+  }
   if (nodeId && !repositoryScope) {
     const resolved = context.resolveNodeFileIds(nodeId);
     if (!resolved)
@@ -265,6 +281,7 @@ function scope(value, context) {
     kind: /** @type {'repository'|'files'} */ (repositoryScope ? 'repository' : 'files'),
     fileIds,
     ruleIds,
+    ...(context.ruleFingerprints ? { ruleFingerprints: Object.freeze(ruleFingerprints) } : {}),
     nodeId,
     label: optionalString(input.label, 'scope.label', 500),
   });
@@ -376,16 +393,27 @@ function normalize(value, context) {
   return { record, expectedStateRevision };
 }
 
-/** @param {VerificationRecord} record */
+/** @param {Partial<VerificationRecord> & {scope:VerificationScope}} record */
 function comparable(record) {
-  const { importedAt, importedStateRevision, ...value } = record;
-  return value;
+  const {
+    importedAt,
+    importedStateRevision,
+    staleRuleIds,
+    untrackedRuleIds,
+    staleSnapshot,
+    stale,
+    scope,
+    ...value
+  } = record;
+  const { ruleFingerprints, ...userScope } = scope;
+  return { ...value, scope: userScope };
 }
 
 /** @param {VerificationRecord} record @returns {VerificationRecord} */
 function freezeRecord(record) {
   Object.freeze(record.scope.fileIds);
   Object.freeze(record.scope.ruleIds);
+  if (record.scope.ruleFingerprints) Object.freeze(record.scope.ruleFingerprints);
   Object.freeze(record.scope);
   if (record.counts) Object.freeze(record.counts);
   for (const item of record.testCases ?? []) Object.freeze(item);
@@ -405,7 +433,7 @@ export function appendVerificationRecord(existing, value, context, importedAt) {
   const normalized = normalize(value, context);
   const prior = existing.find((record) => record.id === normalized.record.id);
   if (prior) {
-    if (JSON.stringify(comparable(prior)) === JSON.stringify(normalized.record))
+    if (JSON.stringify(comparable(prior)) === JSON.stringify(comparable(normalized.record)))
       return { runs: existing, record: prior, changed: false };
     throw new VerificationRecordError(
       `Verification ID ${normalized.record.id} already identifies an immutable result.`,
@@ -435,8 +463,58 @@ export function freezeVerificationRecords(records = []) {
 }
 
 /** @param {VerificationRecord} record @param {string} snapshotRevision */
-export function verificationRecordIsStale(record, snapshotRevision) {
-  return record.snapshotRevision !== snapshotRevision;
+/**
+ * @param {VerificationRecord} record
+ * @param {string} snapshotRevision
+ * @param {ReadonlyMap<string,string>|Record<string,string>|undefined} [currentRuleFingerprints]
+ */
+export function verificationRecordValidity(record, snapshotRevision, currentRuleFingerprints = undefined) {
+  const staleSnapshot = record.snapshotRevision !== snapshotRevision;
+  const current = currentRuleFingerprints instanceof Map
+    ? currentRuleFingerprints
+    : currentRuleFingerprints && typeof currentRuleFingerprints === 'object'
+      ? new Map(Object.entries(currentRuleFingerprints))
+      : null;
+  const linked = record.scope?.ruleIds ?? [];
+  const captured = record.scope?.ruleFingerprints;
+  const staleRuleIds = current
+    ? linked.filter((ruleId) => !captured?.[ruleId] || captured[ruleId] !== current.get(ruleId))
+    : [...(record.staleRuleIds ?? [])];
+  const untrackedRuleIds = current
+    ? linked.filter((ruleId) => !captured?.[ruleId])
+    : [...(record.untrackedRuleIds ?? [])];
+  return {
+    staleSnapshot,
+    staleRuleIds,
+    untrackedRuleIds,
+    stale: staleSnapshot || staleRuleIds.length > 0,
+  };
+}
+
+/** @param {VerificationRecord} record @param {string} snapshotRevision @param {ReadonlyMap<string,string>|Record<string,string>} [currentRuleFingerprints] */
+export function verificationRecordIsStale(record, snapshotRevision, currentRuleFingerprints = undefined) {
+  return verificationRecordValidity(record, snapshotRevision, currentRuleFingerprints).stale;
+}
+
+/**
+ * Check one rule attribution within a possibly multi-rule execution. A change
+ * to rule B must not invalidate the same run's still-matching attribution to A.
+ * @param {VerificationRecord} record
+ * @param {string} snapshotRevision
+ * @param {readonly string[]} ruleIds
+ * @param {ReadonlyMap<string,string>|Record<string,string>|undefined} [currentRuleFingerprints]
+ */
+export function verificationRecordIsStaleForRules(
+  record,
+  snapshotRevision,
+  ruleIds,
+  currentRuleFingerprints = undefined
+) {
+  if (record.snapshotRevision !== snapshotRevision) return true;
+  const relevant = new Set(ruleIds ?? []);
+  if (!relevant.size) return false;
+  return verificationRecordValidity(record, snapshotRevision, currentRuleFingerprints)
+    .staleRuleIds.some((ruleId) => relevant.has(ruleId));
 }
 
 /**

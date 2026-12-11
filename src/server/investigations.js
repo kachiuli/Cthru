@@ -1,4 +1,5 @@
 import { evidenceLinkRelevant, recordRelevantToSelection } from '../selection.js';
+import { verificationRecordIsStaleForRules } from '../verification-record.js';
 
 const text = (value, maximum) => String(value ?? '').slice(0, maximum);
 const words = (value) => String(value ?? '').replaceAll('-', ' ');
@@ -552,8 +553,8 @@ export function buildInvestigationQueue(state, scope) {
     if (entry.rule.categories.includes('Verification')) {
       const recorded = (state.verificationRuns ?? []).some(
         (run) =>
-          run.snapshotRevision === snapshot.revision &&
-          (run.scope?.ruleIds ?? []).includes(entry.rule.id)
+          (run.scope?.ruleIds ?? []).includes(entry.rule.id) &&
+          !verificationRecordIsStaleForRules(run, snapshot.revision, [entry.rule.id])
       );
       if (!recorded) {
         items.push(item({

@@ -13,6 +13,31 @@ import { captureBaseline, newDesign } from '../src/design/document.js';
 const run = promisify(execFile);
 const example = new URL('../examples/checkout/', import.meta.url);
 
+test('a scanner-backed lazy import cannot pass preservation after becoming eager', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'cthru-load-kind-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = path.join(base, 'subject'), spec = path.join(base, 'lazy.cthru.json');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'load-kind', type: 'module' }));
+  await writeFile(path.join(repo, 'storage.js'), 'export const value = 1;\n');
+  await writeFile(path.join(repo, 'app.js'),
+    "export async function load(){ return (await import('./storage.js')).value; }\n");
+  const snapshot = await scanRepository(repo);
+  const catalog = await buildDesignCatalog({ repositoryId: 'repository:fixture', snapshot, rules: [] });
+  const reference = catalog.refs.find(item => item.sourcePath === 'app.js' && item.targetPath === 'storage.js');
+  assert.deepEqual({ kind: reference.kind, bindings: reference.bindings }, { kind: 'dynamic-import', bindings: [] });
+  const design = captureBaseline(newDesign(catalog, 'Keep lazy loading'), catalog, [reference.id]);
+  design.intent.objective = 'Keep Storage loading lazy.';
+  design.changes.push({ id: 'change:keep-lazy', kind: 'preserve', refIds: [reference.id] });
+  await writeFile(spec, JSON.stringify(design));
+
+  await writeFile(path.join(repo, 'app.js'), "import './storage.js';\nexport function load(){ return 1; }\n");
+  const report = await runDesignCli(['verify', spec, '--repo', repo]);
+  const current = report.results.find(item => item.id === 'change:keep-lazy');
+  assert.notEqual(current.status, 'implemented');
+  assert.match(current.reason, /missing|changed|conflict/i);
+});
+
 test('a changed imported function cannot pass preservation by keeping the same local alias', async t => {
   const base = await mkdtemp(path.join(os.tmpdir(), 'cthru-binding-identity-'));
   t.after(() => rm(base, { recursive: true, force: true }));
@@ -121,11 +146,49 @@ test('a portable Checkout design finds a selective redirect, preserves receipts 
   await writeFile(path.join(repo,'services','order-service.js'),"export { submitOrder } from '../storage/storage.js';\n");
   await writeFile(checkout,revised);
   assert.match((await run(process.execPath,['check.mjs'],{cwd:repo})).stdout,/receipt retrieval/);
+
+  const changed = await cli('verify', spec);
+  assert.equal(status(changed, 'change:route-orders'), 'partial',
+    'the structural redirect alone does not prove its stated purpose');
+  assert.equal(status(changed, 'change:service-to-storage'), 'partial',
+    'the structural import alone does not prove its stated purpose');
+  const assessedRoute = path.join(base, 'assessed-route.cthru.json');
+  const assessedService = path.join(base, 'assessed-service.cthru.json');
+  const assessedObjective = path.join(base, 'assessed-objective.cthru.json');
+  const attachAssessment = async (input, output, result) => {
+    await writeFile(assessmentPath, JSON.stringify({
+      ...result,
+      kind: 'assessment', outcome: 'supported', ruleIds: [],
+      designId: changed.designId, designRevision: changed.designRevision,
+      designFingerprint: changed.designFingerprint, snapshotRevision: changed.snapshotRevision,
+      stateRevision: changed.stateRevision, createdAt: '2026-12-10T00:05:00.000Z',
+    }));
+    await cli('attach', input, assessmentPath, '--out', output);
+  };
+  await attachAssessment(spec, assessedRoute, {
+    id: 'assessment:route-order-purpose', requirementId: 'change:route-orders',
+    text: 'Checkout now routes submitOrder through Order Service.',
+    evidence: [{ fileId: 'file:checkout%2Fcheckout.js', startLine: 1, endLine: 1 }],
+  });
+  await attachAssessment(assessedRoute, assessedService, {
+    id: 'assessment:service-storage-purpose', requirementId: 'change:service-to-storage',
+    text: 'Order Service delegates submitOrder to Storage.',
+    evidence: [{ fileId: 'file:services%2Forder-service.js', startLine: 1, endLine: 1 }],
+  });
+  await attachAssessment(assessedService, assessedObjective, {
+    id: 'assessment:objective', requirementId: 'intent:objective',
+    text: 'The intended Order Service boundary is present on the order submission path.',
+    evidence: [
+      { fileId: 'file:checkout%2Fcheckout.js', startLine: 1, endLine: 1 },
+      { fileId: 'file:services%2Forder-service.js', startLine: 1, endLine: 1 },
+    ],
+  });
   const recorded = path.join(base,'checkpoint.cthru.json');
-  const implemented = await cli('verify',spec,'--record',recorded);
+  const implemented = await cli('verify',assessedObjective,'--record',recorded);
   assert.equal(status(implemented,'change:route-orders'),'implemented');
   assert.equal(status(implemented,'change:service-to-storage'),'implemented');
   assert.equal(status(implemented,'change:keep-receipts'),'implemented');
+  assert.equal(status(implemented,'intent:objective'),'implemented');
   assert.equal(status(implemented,'proposed:order-service'),'partial');
   await assert.rejects(cli('verify',spec,'--record',recorded),{code:'EEXIST'});
   // Restore the original direct submission while keeping the receipt operation intact.

@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { verificationRecordValidity } from '../verification-record.js';
+import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { portableDependencyBindings } from '../design/document.js';
 import { packageSpecifier } from '../dependency-description.js';
 
@@ -284,10 +286,22 @@ function catalogRules(entries) {
   });
 }
 
+export function externalNodes(edges) {
+  const names = new Set();
+  for (const edge of edges) {
+    if (edge.resolution === 'external' && edge.specifier) {
+      names.add(edge.specifier);
+      names.add(packageSpecifier(edge.specifier));
+    }
+  }
+  return [...names].map(name => ({ id: 'external:' + name, kind: 'external', name }));
+}
+
 /** Build the complete observed catalog used by design editing, reconciliation and verification. */
 export async function buildDesignCatalog(state) {
   const snapshot = state?.snapshot;
   if (!snapshot) throw new Error('Scan a repository before using architecture designs.');
+  const ruleFingerprints = governanceRuleFingerprints(state.rules ?? []);
   const remote = await repositoryRemote(snapshot.root);
   const localId = await localCheckoutId(snapshot.root);
   const declaredPackages = (snapshot.packages ?? [])
@@ -297,9 +311,7 @@ export async function buildDesignCatalog(state) {
   const anchor = declaredPackages.length ? hash(declaredPackages) : null;
   const analysis = state.agentAnalysis ?? { groups: [], roles: [], relationships: [] };
   const nodes = catalogNodes(snapshot, analysis);
-  const externalSpecifiers = new Set((snapshot.edges ?? []).filter(edge => edge.resolution === 'external' && edge.specifier)
-    .flatMap(edge => [edge.specifier, packageSpecifier(edge.specifier)]));
-  for (const name of externalSpecifiers) nodes.push({id:'external:' + name, kind:'external', name});
+  nodes.push(...externalNodes(snapshot.edges ?? []));
   return {
     schemaVersion: 1,
     repository: {
@@ -316,8 +328,14 @@ export async function buildDesignCatalog(state) {
     refs: catalogReferences(snapshot, analysis, nodes),
     coverage: snapshot.coverage,
     rules: catalogRules(state.rules),
-    executions: (state.verificationRuns ?? []).map(({ id, command, status, scope, snapshotRevision }) =>
-      ({ id, command, status, scope, snapshotRevision })),
+    executions: (state.verificationRuns ?? []).map((record) => ({
+      id: record.id,
+      command: record.command,
+      status: record.status,
+      scope: record.scope,
+      snapshotRevision: record.snapshotRevision,
+      ...verificationRecordValidity(record, snapshot.revision, ruleFingerprints),
+    })),
   };
 }
 

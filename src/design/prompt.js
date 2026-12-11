@@ -1,4 +1,5 @@
 import { dependencyBindingLabel } from '../dependency-description.js';
+import { designReadinessIssues } from './document.js';
 
 const PURPOSES = new Set(['investigation', 'implementation', 'follow-up']);
 const MAX_PROMPT_CHARS = 28_000;
@@ -11,10 +12,22 @@ const safeFileName = value => {
   return `${base}.cthru.json`;
 };
 
-function endpoint(id, design) {
+function endpoint(id, design, fallback = '') {
   const module = design.modules?.find(item => item.id === id);
+  if (module) return module.name;
+  for (const [referenceId, approval] of Object.entries(design.referenceApprovals ?? {})) {
+    const baselineReference = design.baseline?.refs?.[referenceId];
+    for (const side of ['source', 'target']) {
+      const key = `${side}Id`, pathKey = `${side}Path`;
+      if (baselineReference?.[key] !== id || !approval?.[key]) continue;
+      const approvedNode = design.baseline?.nodes?.[approval[key]];
+      return approvedNode?.name || approvedNode?.path || approval[pathKey] || approval[key];
+    }
+  }
+  const mapped = design.bindings?.[id];
+  if (mapped && mapped !== id) return design.baseline?.nodes?.[mapped]?.name || mapped;
   const baseline = design.baseline?.nodes?.[id];
-  return module?.name || baseline?.name || baseline?.path || id || 'undecided endpoint';
+  return baseline?.name || baseline?.path || fallback || id || 'undecided endpoint';
 }
 
 function referenceSummary(id, design) {
@@ -31,13 +44,15 @@ function referenceSummary(id, design) {
     ref.sourcePath && ref.targetPath ? `${ref.sourcePath} → ${ref.targetPath}` : '',
   ]
     .filter(Boolean).join(' · ');
-  return `${id} (${endpoint(ref.sourceId, design)} → ${endpoint(ref.targetId, design)}${identity ? `; ${identity}` : ''})`;
+  return `${id} (${endpoint(ref.sourceId, design, ref.sourcePath)} → ${endpoint(ref.targetId, design, ref.targetPath)}${identity ? `; ${identity}` : ''})`;
 }
 
 function changeEndpoint(change, key, design) {
   if (Object.hasOwn(change, key)) return endpoint(change[key], design);
-  const first = design.baseline?.refs?.[change.refIds?.[0]];
-  return endpoint(first?.[key], design);
+  const id = change.refIds?.[0];
+  const first = design.referenceApprovals?.[id] ?? design.baseline?.refs?.[id];
+  const pathKey = key === 'sourceId' ? 'sourcePath' : 'targetPath';
+  return endpoint(first?.[key], design, first?.[pathKey]);
 }
 
 function changeSummary(change, design) {
@@ -56,6 +71,7 @@ function changeSummary(change, design) {
     change.type ? `Relationship type: ${change.type}` : '',
     list(change.inputs).length ? `Inputs: ${list(change.inputs).join(', ')}` : '',
     list(change.outputs).length ? `Outputs: ${list(change.outputs).join(', ')}` : '',
+    list(change.effects).length ? `Effects: ${list(change.effects).join(', ')}` : '',
     list(change.errors).length ? `Errors: ${list(change.errors).join(', ')}` : '',
     list(change.constraints).length ? `Constraints: ${list(change.constraints).join('; ')}` : '',
     list(change.preserve).length ? `Preserve: ${list(change.preserve).join('; ')}` : '',
@@ -121,9 +137,10 @@ function purposeTask(purpose) {
   return 'Implement this architecture design in the current repository. Inspect the actual source before editing, preserve unaffected functionality, run appropriate tests, rescan, and verify every requirement against the design.';
 }
 
-function moduleSummary(module) {
+function moduleSummary(module, design) {
   return [
     `${module.name} (${module.id})`,
+    module.parentId ? `parent area: ${endpoint(module.parentId, design)}` : '',
     module.path ? `suggested path ${module.path}` : '',
     module.responsibility ? `responsibility: ${module.responsibility}` : 'responsibility still open',
     module.notes,
@@ -136,6 +153,7 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
   const changes = changesFor(design, report, purpose);
   const modules = modulesFor(design, report, purpose);
   const designFile = /^[\w .-]+\.cthru\.json$/i.test(filename) ? filename : safeFileName(design.name || design.id);
+  const readiness = designReadinessIssues(design);
   const prompt = [
     `# Cthru architecture ${purpose} request`,
     '',
@@ -160,9 +178,10 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
     bullets(design.intent?.questions),
     `Scope: ${text(design.intent?.scope) || 'No additional scope note recorded.'}`,
     `Design notes: ${text(design.intent?.notes) || 'No additional notes recorded.'}`,
+    ...(readiness.length ? ['', '## Readiness warnings', bullets(readiness)] : []),
     '',
     '## Proposed modules',
-    bullets(modules.map(moduleSummary)),
+    bullets(modules.map(module => moduleSummary(module, design))),
     '',
     '## Requested architecture changes',
     changes.length ? changes.map(change => changeSummary(change, design)).join('\n\n') : 'No applicable changes remain in this prompt.',
@@ -182,7 +201,7 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
     )),
     '',
     '## Acceptance',
-    'Use the selected underlying reference IDs to avoid changing parallel relationships. Treat unresolved endpoints, intent requirements and questions as decisions requiring investigation. Editor layout does not authorize source changes. Source-supported contract structure does not establish runtime behavior or passing tests. A source-backed assessment must cite exact current file IDs and one-based line ranges; citations do not establish that a test passed. Apply the actual current Poteto rules reported by the checkout, including unlinked rules that govern an affected path. Cite changed files and functions, record test execution separately, rescan with Cthru, and verify this exact design revision.',
+    'Use the selected underlying reference IDs to avoid changing parallel relationships. Treat unresolved endpoints, intent requirements and questions as decisions requiring investigation. Editor layout does not authorize source changes. Source-supported contract structure does not establish runtime behavior or passing tests. A source-backed assessment must cite exact current file IDs and one-based line ranges and list only the Poteto rule IDs it actually relied on; citations do not establish that a test passed. Apply the actual current Poteto rules reported by the checkout, including unlinked rules that govern an affected path. Cite changed files and functions, record test execution separately, rescan with Cthru, and verify this exact design revision.',
     '',
     'Run:',
     `cthru design diff "${designFile}" --repo <checkout>`,

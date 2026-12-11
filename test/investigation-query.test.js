@@ -190,6 +190,25 @@ test('a stale team-rule assertion re-enters the attached area’s investigation 
   assert.ok(from(client.id).items.every(item => !item.title.includes(link.title)));
 });
 
+test('verification investigation freshness follows the relevant rule in a multi-rule run', () => {
+  const view = state();
+  view.verificationRuns = [{
+    id: 'verification:multi-rule',
+    snapshotRevision: view.snapshot.revision,
+    scope: {
+      kind: 'files', fileIds: [client.id],
+      ruleIds: ['verified-behavior', 'other-rule'],
+    },
+    staleRuleIds: ['other-rule'],
+    untrackedRuleIds: [],
+  }];
+  const verificationItems = () => request(view).items.filter((item) =>
+    item.id === 'investigation:verification:verified-behavior');
+  assert.equal(verificationItems().length, 0);
+  view.verificationRuns[0].staleRuleIds = ['verified-behavior'];
+  assert.equal(verificationItems().length, 1);
+});
+
 test('investigation queries page honest dependency, contract, freshness, coverage, and rule gaps', () => {
   const first = request(state(), 0, 3);
   assert.equal(first.returned, 3);

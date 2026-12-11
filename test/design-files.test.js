@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { newDesign } from '../src/design/document.js';
+import { designFileText, newDesign } from '../src/design/document.js';
 import { createDesignFiles } from '../src/web/design-files.js';
 
 function file(name, text = '') {
@@ -17,7 +17,8 @@ function platform() {
   return {
     storage,
     confirm: () => true, addEventListener() {}, removeEventListener() {},
-    localStorage: { getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k) },
+    localStorage: { get length() { return storage.size; }, key:i=>[...storage.keys()][i],
+      getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k) },
     async showSaveFilePicker() { return this.file; }, async showOpenFilePicker() { return [this.file]; },
   };
 }
@@ -87,9 +88,10 @@ test('corrupt recovery is non-blocking and remains recoverable until explicitly 
   assert.equal(session.recoveryError, null);
   assert.notEqual(browser.storage.get(key), corrupt, 'opening a valid design is an explicit replacement');
 
-  browser.storage.set(key, corrupt);
+  const currentKey = [...browser.storage.keys()].find(key => key.startsWith('cthru.design.recovery.v2:'));
+  browser.storage.set(currentKey, corrupt);
   assert.equal(session.discardRecovery(), true);
-  assert.equal(browser.storage.has(key), false);
+  assert.equal(browser.storage.has(currentKey), false);
   session.dispose();
 });
 
@@ -105,7 +107,8 @@ test('legacy recovery migrates only after a strong repository check and keeps th
   assert.equal(session.recover(), true);
   assert.equal(session.doc.name, 'Matching draft');
   assert.ok(browser.storage.has('cthru.design.recovery.v1:fixture'), 'the legacy draft remains recoverable');
-  assert.ok(browser.storage.has('cthru.design.recovery.v1:repository:strong'), 'the continuing draft uses the strong key');
+  assert.ok([...browser.storage.keys()].some(key => key.startsWith('cthru.design.recovery.v2:repository%3Astrong:')),
+    'the continuing draft uses a private slot for the strong repository identity');
   session.dispose();
 
   const unrelated = platform();
@@ -125,9 +128,9 @@ test('legacy recovery migrates only after a strong repository check and keeps th
 test('recovery write failures are visible without blocking file saves or replacing the last good draft', async () => {
   const browser = platform();
   const savedFile = browser.file = file('Recovery-warning.cthru.json');
-  const key = 'cthru.design.recovery.v1:recovery-warning';
   const session = createDesignFiles('recovery-warning', { platform: browser });
   session.replace(newDesign(catalog, 'Recovery warning'));
+  const [key] = browser.storage.keys();
   const lastGoodRecovery = browser.storage.get(key);
 
   const setItem = browser.localStorage.setItem;
@@ -146,4 +149,70 @@ test('recovery write failures are visible without blocking file saves or replaci
   assert.equal(session.recoveryWarning, null);
   assert.equal(JSON.parse(browser.storage.get(key)).doc.intent.notes, 'Browser recovery is available again.');
   session.dispose();
+});
+
+test('independent tabs retain their own draft even when both edit the same document', () => {
+  const browser = platform();
+  const original = newDesign(catalog, 'Checkout service');
+  const a = createDesignFiles('checkout', { platform: browser });
+  const b = createDesignFiles('checkout', { platform: browser });
+  a.replace(original); b.replace(original);
+  a.edit(d => { d.intent.objective = 'Keep receipts direct'; }, 'objective');
+  a.edit(d => { d.intent.objective += '.'; }, 'objective');
+  a.undo(); assert.equal(a.doc.intent.objective, '');
+  a.redo();
+  b.edit(d => { d.intent.notes = 'Try another boundary'; });
+  b.close(); a.dispose(); b.dispose();
+  const reopened = createDesignFiles('checkout', { platform: browser });
+  assert.equal(reopened.recover(), true);
+  assert.equal(reopened.doc.intent.objective, 'Keep receipts direct.');
+  assert.equal(reopened.doc.intent.notes, '');
+  reopened.dispose();
+});
+
+test('restarting offers the most recently edited tab before an older draft', () => {
+  const browser = platform();
+  const a = createDesignFiles('checkout', { platform: browser });
+  const b = createDesignFiles('checkout', { platform: browser });
+  a.replace(newDesign(catalog, 'First tab'));
+  const olderDraft = newDesign(catalog, 'Second tab');
+  olderDraft.updatedAt = olderDraft.createdAt = '2025-01-01T00:00:00Z';
+  b.replace(olderDraft);
+  a.edit(d => { d.intent.notes = 'Latest edit'; });
+  a.dispose(); b.dispose();
+  const reopened = createDesignFiles('checkout', { platform: browser });
+  assert.equal(reopened.recover(), true);
+  assert.equal(reopened.doc.intent.notes, 'Latest edit');
+  reopened.dispose();
+});
+
+test('declining recovery on reload keeps the draft when another design is started', () => {
+  const browser = platform(), sessionStorage = new Map();
+  browser.sessionStorage = { getItem: k => sessionStorage.get(k), setItem: (k, v) => sessionStorage.set(k, v) };
+  browser.performance = { getEntriesByType: () => [{ type: 'reload' }] };
+  const first = createDesignFiles('checkout', { platform: browser });
+  first.replace(newDesign(catalog, 'Keep my draft'));
+  first.dispose();
+  browser.confirm = () => false;
+  const second = createDesignFiles('checkout', { platform: browser });
+  assert.equal(second.recover(), false);
+  second.replace(newDesign(catalog, 'Explore another option'), '', false);
+  second.dispose();
+  browser.confirm = () => true;
+  const third = createDesignFiles('checkout', { platform: browser });
+  assert.equal(third.recover(), true);
+  assert.equal(third.doc.name, 'Keep my draft');
+  third.dispose();
+});
+
+test('near-limit design downloads round-trip even when pretty printing exceeds the import limit', () => {
+  const design = newDesign(catalog);
+  design.modules = Array.from({ length: 8000 }, (_, i) => ({
+    id: 'proposed:m' + i, name: 'Module ' + i, notes: 'x'.repeat(190),
+  }));
+  const limit = 2 * 1024 * 1024;
+  assert.ok(Buffer.byteLength(JSON.stringify(design, null, 2)) > limit);
+  const saved = designFileText(design);
+  assert.ok(Buffer.byteLength(saved) <= limit);
+  assert.deepEqual(JSON.parse(saved), design);
 });

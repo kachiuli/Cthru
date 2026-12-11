@@ -413,6 +413,15 @@ export async function buildAdoptionPlan(context, options = {}) {
   const profileHash = profileFingerprint(profile, rules);
   const files = [];
   const warnings = [];
+  for (const authority of profile.authority) {
+    const source = await safeText(root, authority);
+    if (source.issue) warnings.push(source.issue);
+    else if (source.text === null) {
+      warnings.push(
+        `Authority document ${authority} does not exist. Add it in the same reviewed change or remove it from the Poteto profile before applying this plan.`
+      );
+    }
+  }
   const desiredProfile = profileYaml(profile);
   const profileOptionsChanged = Boolean(options.agents?.length || options.authority || options.ci);
   if (!existingProfileFile.issue && (!existingProfile || profileOptionsChanged) && existingProfileFile.text !== desiredProfile)

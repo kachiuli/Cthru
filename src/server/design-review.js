@@ -101,7 +101,11 @@ export function assessmentContextFingerprint(doc, result, catalog, legacyBinding
   }
   const requirement = designRequirement(doc, result.requirementId);
   const approvals = (requirement.refIds ?? []).map(id => doc.referenceApprovals?.[id]).filter(Boolean);
-  const governance = (doc.governance?.ruleIds ?? []).map(id => ({
+  // Older saved assessments implicitly depended on every design-linked rule.
+  // New assessments carry an explicit (possibly empty) list, so an unrelated
+  // rule edit does not invalidate otherwise current source evidence.
+  const governedRuleIds = Array.isArray(result.ruleIds) ? result.ruleIds : (doc.governance?.ruleIds ?? []);
+  const governance = governedRuleIds.map(id => ({
     id,
     fingerprint: rules.get(id)?.fingerprint ?? null,
   }));
@@ -150,8 +154,11 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   const executions = reconciliation.compatible ? (catalog.executions ?? []).filter(run =>
     executionIds.has(run.id) || verificationRecordApplies(run, files) ||
     run.scope.ruleIds.some(rule => design.governance.ruleIds.includes(rule)))
-    .map(({id,command,status,scope,snapshotRevision}) => ({id,command,status,scope:scope.kind,
-      snapshotRevision, stale:snapshotRevision !== catalog.snapshotRevision})) : [];
+    .map(({id,command,status,scope,snapshotRevision,stale,staleRuleIds,untrackedRuleIds}) => ({
+      id, command, status, scope:scope.kind, snapshotRevision,
+      stale: Boolean(stale) || snapshotRevision !== catalog.snapshotRevision,
+      staleRuleIds: staleRuleIds ?? [], untrackedRuleIds: untrackedRuleIds ?? [],
+    })) : [];
   const output = { ...report, reconciliation, executions, designId: design.id, designRevision: design.revision,
     designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision,
     agentResults };
@@ -196,6 +203,39 @@ export function compareDesigns(a, b) {
     };
   }
   const changedIntent = Object.keys(left.intent).filter(key => left.intent[key] !== right.intent[key]);
-  return { left: left.name, right: right.name, ...deltas, changedIntent, governanceChanged:
-    JSON.stringify(canonical(left.governance)) !== JSON.stringify(canonical(right.governance)) };
+  const recordDelta = (before, after) => {
+    const beforeKeys = new Set(Object.keys(before ?? {}));
+    const afterKeys = new Set(Object.keys(after ?? {}));
+    return {
+      added: [...afterKeys].filter(key => !beforeKeys.has(key)).map(key => ({ id: key, value: after[key] })),
+      removed: [...beforeKeys].filter(key => !afterKeys.has(key)).map(key => ({ id: key, value: before[key] })),
+      modified: [...afterKeys].filter(key => beforeKeys.has(key) &&
+        JSON.stringify(canonical(before[key])) !== JSON.stringify(canonical(after[key])))
+        .map(key => ({ id: key, before: before[key], after: after[key] })),
+    };
+  };
+  const governance = recordDelta(
+    Object.fromEntries((left.governance?.ruleIds ?? []).map(id => [id, {
+      fingerprint: left.governance.ruleFingerprints?.[id] ?? null,
+      exception: left.governance.exceptions?.find(item => item.ruleId === id)?.reason ?? null,
+    }])),
+    Object.fromEntries((right.governance?.ruleIds ?? []).map(id => [id, {
+      fingerprint: right.governance.ruleFingerprints?.[id] ?? null,
+      exception: right.governance.exceptions?.find(item => item.ruleId === id)?.reason ?? null,
+    }])),
+  );
+  const governanceChanged = governance.added.length > 0 || governance.removed.length > 0 ||
+    governance.modified.length > 0;
+  return {
+    left: left.name,
+    right: right.name,
+    ...deltas,
+    changedIntent,
+    identity: {
+      bindings: recordDelta(left.bindings, right.bindings),
+      referenceApprovals: recordDelta(left.referenceApprovals, right.referenceApprovals),
+    },
+    governanceChanged,
+    governance,
+  };
 }

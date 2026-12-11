@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { designPrompt } from '../src/design/prompt.js';
 import { verifyDesign } from '../src/design/verify.js';
-import { assessmentContextFingerprint, designAction, designFingerprint } from '../src/server/design-review.js';
+import { assessmentContextFingerprint, compareDesigns, designAction, designFingerprint } from '../src/server/design-review.js';
 
 const checkout = { id: 'component:checkout', kind: 'component', name: 'Checkout', path: 'src/checkout' };
 const storage = { id: 'component:storage', kind: 'component', name: 'Storage', path: 'src/storage' };
@@ -116,11 +116,15 @@ test('recorded execution stays separate from architectural conformance', () => {
 test('verifies selected redirects and preserves the parallel receipt dependency', () => {
   const current = verifyDesign(design(), catalog([submit, receipt]));
   assert.deepEqual(current.results.map(item => item.status), [
-    'outstanding', 'outstanding', 'outstanding', 'implemented', 'unverifiable', 'unverifiable',
+    'outstanding', 'outstanding', 'outstanding', 'implemented', 'unverifiable', 'unverifiable', 'unverifiable',
   ]);
-  assert.equal(current.summary.percent, 17);
+  assert.equal(current.summary.percent, 14);
 
   const implementedDesign = design();
+  // This case exercises structural redirect drift; semantic purpose is covered
+  // separately below with source-backed relationships and assessments.
+  implementedDesign.changes[0].description = '';
+  implementedDesign.changes[1].description = '';
   implementedDesign.bindings['proposed:order-service'] = service.id;
   const redirected = {
     ...submit, id: 'edge:checkout-service', targetId: service.id, specifier: '../order-service/index.js',
@@ -134,9 +138,9 @@ test('verifies selected redirects and preserves the parallel receipt dependency'
     catalog([redirected, receipt, serviceStorage], true)
   );
   assert.deepEqual(complete.results.map(item => item.status), [
-    'implemented', 'implemented', 'implemented', 'implemented', 'unverifiable', 'unverifiable',
+    'implemented', 'implemented', 'implemented', 'implemented', 'unverifiable', 'unverifiable', 'unverifiable',
   ]);
-  assert.equal(complete.summary.percent, 67);
+  assert.equal(complete.summary.percent, 57);
 
   const drift = verifyDesign(
     { ...implementedDesign, verification: {
@@ -469,9 +473,125 @@ test('preservation reports an explicitly requested contract that changed on the 
     evidence:[{fileId:'file:checkout',startLine:5,endLine:8}],
   };
   const report = verifyDesign(value, catalog([changed]));
-  assert.equal(report.results[0].status, 'partial');
-  assert.match(report.results[0].reason, /requested inputs, outputs contract/);
-  assert.deepEqual(report.results[0].evidence.referenceIds, [changed.id]);
+  assert.equal(report.results[0].status, 'requires-review');
+  assert.match(report.results[0].reason, /identify|operation|evidence/i);
+});
+
+test('stale interpreted relationships cannot prove removal or redirect state', () => {
+  const baseline = {
+    id: 'relationship:legacy', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders', description: 'Submits an order.',
+    basis: 'inferred', stale: false,
+  };
+  const removing = design();
+  removing.intent = { objective: '', reasoning: '', constraints: '', preserve: '', questions: '', scope: '', notes: '' };
+  removing.modules = [];
+  removing.baseline.refs = { [baseline.id]: baseline };
+  removing.changes = [{ id: 'change:remove-legacy', kind: 'remove', refIds: [baseline.id] }];
+  const staleOld = { ...baseline, stale: true };
+  const removal = verifyDesign(removing, catalog([staleOld])).results.find(item => item.id === 'change:remove-legacy');
+  assert.equal(removal.status, 'unverifiable');
+
+  const redirecting = structuredClone(removing);
+  redirecting.modules = [];
+  redirecting.changes = [{ id: 'change:redirect-legacy', kind: 'redirect', refIds: [baseline.id],
+    targetId: service.id, type: 'api', operation: baseline.operation }];
+  const redirected = { ...baseline, id: 'relationship:service', targetId: service.id,
+    description: baseline.description, stale: false };
+  const redirect = verifyDesign(redirecting, catalog([staleOld, redirected], true)).results
+    .find(item => item.id === 'change:redirect-legacy');
+  assert.equal(redirect.status, 'partial');
+  assert.doesNotMatch(redirect.reason, /original route also remains/i);
+});
+
+test('relationship purpose and effects remain open until current evidence supports them', () => {
+  const value = design();
+  value.intent = { objective: '', reasoning: '', constraints: '', preserve: '', questions: '', scope: '', notes: '' };
+  value.modules = [];
+  value.changes = [{
+    id: 'change:encrypted-submit', kind: 'add', refIds: [], sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders', description: 'Encrypts and submits an order.',
+    effects: 'Writes an audit record',
+  }];
+  const observed = {
+    id: 'relationship:encrypted-submit', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders', description: 'Encrypts and submits an order.',
+    effects: ['Writes an audit record'], basis: 'documented', stale: false,
+  };
+  assert.equal(verifyDesign(value, catalog([observed])).results[0].status, 'implemented');
+  const changed = { ...observed, description: 'Submits an order.', effects: ['Writes metrics'] };
+  const partial = verifyDesign(value, catalog([changed])).results[0];
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.assessmentEligible, true);
+});
+
+test('module parent areas are included in prompts and verified against current containment', () => {
+  const value = design();
+  value.intent.objective = '';
+  value.intent.constraints = '';
+  value.intent.preserve = '';
+  value.changes = [];
+  value.modules = [{ id: 'proposed:order-service', name: 'Order Service', path: 'src/order-service',
+    parentId: storage.id, responsibility: '' }];
+  value.bindings['proposed:order-service'] = service.id;
+  value.baseline.nodes[storage.id] = storage;
+  const contained = catalog([], true);
+  contained.nodes = contained.nodes.map(node => node.id === service.id ? { ...node, parentId: storage.id } : node);
+  assert.equal(verifyDesign(value, contained).results[0].status, 'implemented');
+  const moved = structuredClone(contained);
+  moved.nodes = moved.nodes.map(node => node.id === service.id ? { ...node, parentId: checkout.id } : node);
+  assert.equal(verifyDesign(value, moved).results[0].status, 'partial');
+  assert.match(designPrompt(value), /parent area: Storage/);
+
+  const legacyFileParent = structuredClone(value);
+  legacyFileParent.modules[0].parentId = 'file:legacy-parent';
+  legacyFileParent.baseline.nodes['file:legacy-parent'] = {
+    id: 'file:legacy-parent', kind: 'file', name: 'legacy.ts', path: 'src/legacy.ts',
+  };
+  const fileCatalog = structuredClone(contained);
+  fileCatalog.nodes.push({ id: 'file:legacy-parent', kind: 'file', name: 'legacy.ts', path: 'src/legacy.ts' });
+  fileCatalog.nodes = fileCatalog.nodes.map(node => node.id === service.id
+    ? { ...node, parentId: 'file:legacy-parent', fileId: 'file:legacy-parent' }
+    : node);
+  assert.equal(verifyDesign(legacyFileParent, fileCatalog).results[0].status, 'requires-review',
+    'a legacy file/function parent remains inspectable but cannot certify containment');
+
+  const sameObservedNode = structuredClone(value);
+  sameObservedNode.modules[0].parentId = 'component:parent-alias';
+  sameObservedNode.baseline.nodes['component:parent-alias'] = {
+    id: 'component:parent-alias', kind: 'component', name: 'Order Service alias', path: service.path,
+  };
+  sameObservedNode.bindings['component:parent-alias'] = service.id;
+  assert.equal(verifyDesign(sameObservedNode, contained).results[0].status, 'requires-review',
+    'a second portable ID bound to the child itself is not a parent');
+});
+
+test('design comparison reports approved identity changes', () => {
+  const left = design();
+  const right = structuredClone(left);
+  const approved = { ...submit, id: 'edge:approved-submit', bindings: [{ imported: 'saveOrder', local: 'submitOrder' }] };
+  right.bindings[submit.id] = approved.id;
+  right.referenceApprovals = { [submit.id]: approved };
+  right.governance.exceptions = [{ ruleId: 'layers', reason: 'Approved migration window.' }];
+  const compared = compareDesigns(left, right);
+  assert.equal(compared.identity.bindings.added.length, 1);
+  assert.equal(compared.identity.referenceApprovals.added.length, 1);
+  assert.equal(compared.governance.modified.length, 1);
+  assert.equal(compared.governanceChanged, true);
+});
+
+test('generated routes use explicitly approved current endpoints', () => {
+  const value = design();
+  value.modules = [{ id: 'proposed:order-service', name: 'Order Service', path: 'src/order-service' }];
+  value.changes = [{ id: 'change:redirect', kind: 'redirect', refIds: [submit.id],
+    sourceId: checkout.id, targetId: 'proposed:order-service', type: submit.type }];
+  const approved = { ...submit, id: 'edge:current-submit', sourceId: 'component:current-client',
+    sourcePath: 'apps/web/current.js', bindings: submit.bindings };
+  value.bindings[submit.id] = approved.id;
+  value.referenceApprovals = { [submit.id]: approved };
+  const prompt = designPrompt(value);
+  assert.match(prompt, /apps\/web\/current\.js → Order Service\./);
+  assert.doesNotMatch(prompt, /Checkout → Order Service\./);
 });
 
 test('another explicit redirect does not become an implicit preservation requirement', () => {
@@ -674,11 +794,18 @@ test('assessment freshness follows its requirement, cited files and linked rules
     responsibility: 'Collects payment details.',
   }];
   const current = catalog([]);
-  value.governance.ruleIds = ['rule:linked'];
-  value.governance.ruleFingerprints = { 'rule:linked': 'sha256:rule' };
+  value.governance.ruleIds = ['rule:linked', 'rule:unrelated'];
+  value.governance.ruleFingerprints = {
+    'rule:linked': 'sha256:rule',
+    'rule:unrelated': 'sha256:unrelated',
+  };
   current.rules = [{
     id: 'rule:linked', fingerprint: 'sha256:rule', title: 'Checkout responsibility',
     requirement: 'Checkout owns payment collection.', include: ['src/checkout/**'], exclude: [],
+    evaluation: { status: 'not-evaluated', includedFileIds: [], findings: [] },
+  }, {
+    id: 'rule:unrelated', fingerprint: 'sha256:unrelated', title: 'Unrelated storage policy',
+    requirement: 'Storage owns backups.', include: ['src/storage/**'], exclude: [],
     evaluation: { status: 'not-evaluated', includedFileIds: [], findings: [] },
   }];
   current.nodes.push({
@@ -707,6 +834,7 @@ test('assessment freshness follows its requirement, cited files and linked rules
       { fileId: 'file:checkout.ts', startLine: 1, endLine: 8 },
       { fileId: 'file:helper.ts', startLine: 1, endLine: 8 },
     ],
+    ruleIds: ['rule:linked'],
     createdAt: '2026-01-01T00:00:00.000Z',
   };
   assessment.assessmentFingerprint = assessmentContextFingerprint(value, assessment, current);
@@ -728,7 +856,13 @@ test('assessment freshness follows its requirement, cited files and linked rules
   modified.nodes.find(node => node.id === 'file:helper.ts').hash = 'hash:modified';
   assert.equal(designAction(value, modified).agentResults[0].stale, true);
 
-  const linkedRuleRemoved = { ...unrelatedWorkspaceChange, rules: [] };
+  const unrelatedRuleChanged = structuredClone(unrelatedWorkspaceChange);
+  unrelatedRuleChanged.rules.find(rule => rule.id === 'rule:unrelated').fingerprint = 'sha256:changed';
+  assert.equal(designAction(value, unrelatedRuleChanged).agentResults[0].stale, false,
+    'An assessment remains current when a Poteto rule it did not rely on changes');
+
+  const linkedRuleRemoved = { ...unrelatedWorkspaceChange,
+    rules: unrelatedWorkspaceChange.rules.filter(rule => rule.id !== 'rule:linked') };
   assert.equal(designAction(value, linkedRuleRemoved).agentResults[0].stale, true);
 
   const citedDependencyChanged = structuredClone(unrelatedWorkspaceChange);

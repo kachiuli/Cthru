@@ -48,14 +48,13 @@ export function showDesignEditor(placeholder, options) {
   const loadCatalog = (areaId = focus.id, hierarchy = mode, showAll = options.allAreas, design = null,
     nodeLimit = options.nodeLimit ?? 30) =>
     options.request('design-catalog', { scope: catalogScope(areaId, hierarchy, showAll, design, nodeLimit) });
-  const endpointKinds = new Set(['repository', 'group', 'package', 'component', 'directory', 'file', 'symbol']);
-  async function searchCatalog(query, limit = 40) {
-    const result = await options.request('query', { collection: 'nodes', query, offset: 0, limit });
-    const ids = result.items.filter(item => endpointKinds.has(item.kind)).map(item => item.id);
+  async function searchCatalog(query, limit = 30, offset = 0) {
+    const result = await options.request('query', { collection: 'endpoints', query, offset, limit });
+    const ids = result.items.map(item => item.id);
     const catalog = ids.length
       ? await options.request('design-catalog', { scope: { nodeIds: ids, refIds: [], exactNodes: true } })
       : null;
-    return { catalog, ids, hasMore: Boolean(result.hasMore), matched: result.matched };
+    return { catalog, ids, matched: result.matched };
   }
   function filesFor(repository, checkDocument, recoveryOptions = {}) {
     let session = filesByCheckout.get(view.repositoryId);

@@ -133,6 +133,33 @@ test("uses TypeScript extension substitution before JavaScript with real-JS fall
   assert.equal(workspace.association.sourcePath, "src/dual.ts");
 });
 
+test("extensionless TypeScript imports prefer TypeScript sources before JavaScript siblings", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-extensionless-order-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await write(root, "package.json", JSON.stringify({ name: "extensionless-order", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { allowJs: true, module: "ESNext", moduleResolution: "Bundler" },
+    include: ["src/**/*"],
+  }));
+  await write(root, "src/main.ts", "import { value } from './dual'; export { value };\n");
+  await write(root, "src/dual.ts", "export const value = 'typescript';\n");
+  await write(root, "src/dual.js", "export const value = 'javascript';\n");
+
+  const configPath = path.join(root, "tsconfig.json");
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath);
+  assert.equal(
+    resolveWithTypeScript(root, "src/main.ts", "./dual", parsed.options, ts.ModuleKind.ESNext),
+    "src/dual.ts",
+  );
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find((candidate) => candidate.specifier === "./dual");
+  assert.equal(edge.to, "src/dual.ts");
+  assert.equal(snapshot.literalResolutionComplete, true);
+});
+
 test("baseUrl resolution precedes workspace package resolution and still falls through", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-base-url-order-"));
   t.after(() => rm(root, { recursive: true, force: true }));

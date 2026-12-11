@@ -5,6 +5,7 @@ import {
   approveReferenceBinding,
   captureBaseline,
   DesignDocumentError,
+  designReadinessIssues,
   MAX_DESIGN_BYTES,
   newDesign,
   reconcileDesign,
@@ -401,6 +402,49 @@ test('semantic relationships without an operation do not match a different contr
   });
   assert.equal(refreshed.refs[saved.id].status, 'matched');
   assert.match(refreshed.refs[saved.id].detail, /Submits an order.*identifying evidence/i);
+});
+
+test('reconciliation distinguishes lazy and eager imports with the same route and bindings', () => {
+  const dynamic = {
+    id: 'edge:lazy', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'runtime-import', kind: 'dynamic-import', specifier: './storage.js', bindings: [],
+  };
+  const original = { ...catalog, refs: [dynamic] };
+  const design = captureBaseline(newDesign(original, 'Keep lazy loading'), original, [dynamic.id]);
+  const current = {
+    ...original,
+    snapshotRevision: 'sha256:eager',
+    refs: [{ ...dynamic, id: 'edge:eager', kind: 'import' }],
+  };
+  const result = reconcileDesign(design, current);
+  assert.notEqual(result.refs[dynamic.id].status, 'matched');
+});
+
+test('named semantic relationships require review when captured contract evidence regresses', () => {
+  const saved = {
+    id: 'relationship:receipt', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'api', operation: 'GET /receipt', description: 'Returns a receipt.', outputs: ['Receipt'],
+    basis: 'documented', evidence: [{ fileId: 'file:checkout', startLine: 4, endLine: 6 }],
+  };
+  const original = { ...catalog, refs: [saved] };
+  const design = captureBaseline(newDesign(original, 'Keep receipt behavior'), original, [saved.id]);
+  const current = {
+    ...original,
+    snapshotRevision: 'sha256:changed-contract',
+    refs: [{ ...saved, id: 'relationship:receipt-current', description: 'Returns a flag.',
+      outputs: ['boolean'], basis: 'inferred', evidence: [{ fileId: 'file:checkout', startLine: 8, endLine: 9 }] }],
+  };
+  const result = reconcileDesign(design, current);
+  assert.equal(result.refs[saved.id].status, 'requires-review');
+});
+
+test('readiness warnings preserve unfinished drafts while explaining why they are not ready', () => {
+  const design = newDesign(catalog, 'Unfinished service');
+  design.modules.push({ id: 'proposed:service', name: 'Service' });
+  design.changes.push({ id: 'change:route', kind: 'add', refIds: [], type: 'unknown',
+    sourceId: 'proposed:service', targetId: null });
+  assert.doesNotThrow(() => validateDesign(design));
+  assert.match(designReadinessIssues(design).join(' '), /objective|repository path|responsibility|endpoint|type/i);
 });
 
 test('a bare repository is compatible at its exact source fingerprint', () => {

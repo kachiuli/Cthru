@@ -19,7 +19,7 @@ function parsedOptions(root, configName) {
   const configPath = path.join(root, configName);
   const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
   assert.equal(loaded.error, undefined);
-  return ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath).options;
+  return ts.parseJsonConfigFileContent(loaded.config, ts.sys, path.dirname(configPath), {}, configPath).options;
 }
 
 function typescriptTarget(root, importer, specifier, options) {
@@ -149,6 +149,37 @@ test("a missing referenced TypeScript project leaves dependency coverage incompl
   assert.ok(snapshot.warnings.some((warning) => warning.code === "config-reference-skipped"));
 });
 
+test("a compiler config does not claim excluded importers when no project references exist", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-config-membership-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "config-membership", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      baseUrl: ".",
+      paths: { "@data": ["src/data.ts"] },
+    },
+    include: ["src/**/*.ts"],
+    exclude: ["scripts/**"],
+  }));
+  await write(root, "src/data.ts", "export const value = 'data';\n");
+  await write(root, "scripts/job.ts", "import { value } from '@data'; export { value };\n");
+
+  const configPath = path.join(root, "tsconfig.json");
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, path.dirname(configPath), {}, configPath);
+  assert.equal(parsed.fileNames.includes(path.join(root, "scripts/job.ts")), false);
+
+  const snapshot = await scanRepository(root);
+  const job = snapshot.files.find((file) => file.path === "scripts/job.ts");
+  const edge = snapshot.edges.find((candidate) => candidate.from === "scripts/job.ts");
+  assert.equal(job.configContext.status, "missing");
+  assert.equal(edge.targetId, null);
+  assert.equal(edge.resolutionKind, "missing-config");
+  assert.equal(snapshot.literalResolutionComplete, false);
+});
+
 test("project ownership follows explicit and inherited membership without choosing a conflicting sibling", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multi-project-reference-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -224,6 +255,60 @@ test("project ownership follows explicit and inherited membership without choosi
   assert.equal(excluded.targetId, null);
   assert.equal(excluded.resolutionKind, "missing-config");
   assert.equal(snapshot.dependencyResolutionComplete, false);
+});
+
+test("multiple config inheritance merges file-selection fields and preserves path/baseUrl provenance", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multiple-extends-provenance-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "multiple-extends", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    files: [],
+    references: [{ path: "./project" }],
+  }));
+  await write(root, "configs/a.json", JSON.stringify({
+    compilerOptions: {
+      baseUrl: ".",
+      paths: { "@value/*": ["lib/*"] },
+    },
+    include: ["../src"],
+  }));
+  await write(root, "configs/b.json", JSON.stringify({
+    exclude: ["../src/excluded"],
+  }));
+  await write(root, "configs/c.json", JSON.stringify({
+    compilerOptions: { strict: true },
+    files: [],
+  }));
+  await write(root, "project/tsconfig.json", JSON.stringify({
+    extends: ["../configs/a.json", "../configs/b.json", "../configs/c.json"],
+    compilerOptions: { composite: true, module: "ESNext", moduleResolution: "Bundler" },
+  }));
+  await write(root, "src/app.ts", "import { value } from '@value/item'; export { value };\n");
+  await write(root, "src/excluded/skip.ts", "import { value } from '@value/item'; export { value };\n");
+  await write(root, "configs/lib/item.ts", "export const value = 'correct';\n");
+  await write(root, "project/lib/item.ts", "export const value = 'wrong';\n");
+
+  const configPath = path.join(root, "project/tsconfig.json");
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, path.dirname(configPath), {}, configPath);
+  assert.deepEqual(
+    parsed.fileNames.map((filename) => path.relative(root, filename).replaceAll("\\", "/")),
+    ["src/app.ts"],
+  );
+
+  assert.equal(
+    typescriptTarget(root, "src/app.ts", "@value/item", parsedOptions(root, "project/tsconfig.json")),
+    "configs/lib/item.ts",
+  );
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find((candidate) => candidate.from === "src/app.ts");
+  assert.equal(edge.configContext.path, "project/tsconfig.json");
+  assert.equal(edge.configContext.complete, true);
+  assert.equal(edge.to, "configs/lib/item.ts");
+  const excluded = snapshot.edges.find((candidate) => candidate.from === "src/excluded/skip.ts");
+  assert.equal(excluded.targetId, null);
+  assert.equal(excluded.resolutionKind, "missing-config");
+  assert.equal(snapshot.literalResolutionComplete, false);
 });
 
 test("an explicit declaration-file specifier cannot certify a runtime dependency", async (t) => {

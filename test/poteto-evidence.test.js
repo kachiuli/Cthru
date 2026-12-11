@@ -63,8 +63,8 @@ test('named outcomes match exact assertion identity while aggregate results rema
   assert.match(html, /aggregate suite result does not establish its outcome/);
   assert.doesNotMatch(html, />Passed</);
   const history = renderTestAssertionCard(link, [old, current], view);
-  assert.match(history, /Older run snapshot/);
-  assert.match(history, /Current run snapshot/);
+  assert.match(history, /Older source snapshot/);
+  assert.match(history, /Current source snapshot/);
 });
 
 test('same-title assertions require a link ID or exact source range when ranges differ', () => {
@@ -106,7 +106,7 @@ test('stale assertion evidence never adopts a current run but retains its older 
     ['failed']
   );
   const html = renderTestAssertionCard(stale, [old], view);
-  assert.match(html, /Older run snapshot/);
+  assert.match(html, /Older source snapshot/);
   assert.match(html, /Needs refresh/);
 });
 
@@ -114,9 +114,25 @@ test('semantic staleness labels a same-snapshot execution as an association need
   const stale = { ...link, stale: true };
   const current = run(currentRevision, [result()]);
   const html = renderTestAssertionCard(stale, [current], view);
-  assert.match(html, /Current run snapshot/);
+  assert.match(html, /Current source snapshot/);
   assert.match(html, /Association needs review/);
   assert.match(html, /Needs refresh/);
+});
+
+test('assertion execution freshness follows its own rule in a multi-rule run', () => {
+  const governed = { ...link, ruleIds: ['rule-a'] };
+  const multiRule = run(currentRevision, [result()], {
+    scope: {
+      kind: 'files', fileIds: [link.assertionRef.fileId],
+      ruleIds: ['rule-a', 'rule-b'], label: 'Governed behavior',
+    },
+    staleRuleIds: ['rule-b'],
+    untrackedRuleIds: [],
+  });
+
+  assert.match(renderTestAssertionCard(governed, [multiRule], view), /Current source and rule/);
+  multiRule.staleRuleIds = ['rule-a'];
+  assert.match(renderTestAssertionCard(governed, [multiRule], view), /Linked rule changed/);
 });
 
 test('guidance card keeps classification, authority, disagreement, and paired source actions visible', () => {

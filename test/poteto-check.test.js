@@ -77,6 +77,60 @@ test('check separates accepted debt, newly introduced findings, unresolved evide
   assert.equal(incomplete.exitCode, 2);
 });
 
+test('changed deterministic rules cannot inherit accepted debt by finding ID alone', () => {
+  const base = { snapshot: subject([violation]), rules: [boundary], project: { projectId: 'demo' } };
+  const baseline = capturePotetoBaseline(base);
+  const changedRule = {
+    ...boundary,
+    exclude: ['unrelated/**'],
+  };
+  const result = potetoCheck({
+    ...base,
+    rules: [changedRule],
+    baseline,
+    project: { projectId: 'demo', ci: 'new' },
+  });
+  assert.notEqual(result.confirmed.items[0].ruleFingerprint, baseline.findings[0].ruleFingerprint);
+  assert.equal(result.existing.total, 0);
+  assert.equal(result.introduced.total, 1);
+  assert.equal(result.gateFailed, true);
+  assert.equal(result.exitCode, 4);
+});
+
+test('scanner skips outside every governed scope do not block an otherwise complete gate', () => {
+  const snapshot = subject([]);
+  snapshot.files.push({
+    id: 'file:vendor-big', path: 'vendor/big.js', supported: false, analysisStatus: 'skipped-limit',
+  });
+  snapshot.coverage = {
+    ...snapshot.coverage,
+    inventoriedFiles: snapshot.files.length,
+    skippedByLimit: 1,
+  };
+  const result = potetoCheck({
+    snapshot,
+    rules: [boundary],
+    project: { projectId: 'demo', ci: 'all' },
+  });
+  assert.equal(result.coverage.skippedFiles, 1);
+  assert.equal(result.coverage.inventoryTruncated, false);
+  assert.equal(result.status, 'clear');
+  assert.equal(result.exitCode, 0);
+
+  const governedSkipped = structuredClone(snapshot);
+  governedSkipped.files = governedSkipped.files.map((file) =>
+    file.id === 'file:app' ? { ...file, supported: false, analysisStatus: 'skipped-limit' } : file
+  );
+  governedSkipped.coverage.skippedByLimit = 2;
+  const incomplete = potetoCheck({
+    snapshot: governedSkipped,
+    rules: [boundary],
+    project: { projectId: 'demo', ci: 'all' },
+  });
+  assert.equal(incomplete.status, 'incomplete');
+  assert.equal(incomplete.exitCode, 2);
+});
+
 test('natural-language and allow-import rules do not turn unevaluated evidence into a failed gate', () => {
   const prose = parseRule(`
 id: explain-result

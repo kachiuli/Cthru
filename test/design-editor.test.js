@@ -72,7 +72,8 @@ test('contract and verification citations expose readable source links', () => {
     ...catalog,
     nodes: [source, target],
     refs: [{ ...submit, sourceId: source.id, targetId: target.id, description: 'Submits the order.',
-      evidence: [{ fileId: source.id, startLine: 12, endLine: 14 }] }],
+      evidence: [{ fileId: source.id, startLine: 12, endLine: 14 },
+        { fileId: target.id, startLine: 30, endLine: 35 }] }],
   };
   const design = newDesign(citedCatalog, 'Evidence links');
   const contract = designContractDetails(citedCatalog.refs[0], citedCatalog);
@@ -95,6 +96,8 @@ test('contract and verification citations expose readable source links', () => {
   }, design, citedCatalog);
   assert.match(report, /POST \/orders · API request · line 12 · checkout\.ts → storage\.ts/);
   assert.match(report, /src\/checkout\.ts:20–22/);
+  assert.match(report, /data-design-source="file:storage" data-line="30" data-end="35"/);
+  assert.match(report, /src\/checkout\.ts:12–14/);
   assert.equal((report.match(/data-design-source="file:checkout"/g) ?? []).length, 2);
 
   design.baseline.refs[submit.id] = citedCatalog.refs[0];
@@ -443,6 +446,14 @@ test('recognizes a structural addition by an imported binding when the raw opera
   const projected = designProjection(design, observed, 'proposed');
   assert.equal(projected.edges.some(edge => edge.id === 'change:submit-binding'), false,
     'the displayed binding identifies the already observed structural import');
+
+  design.changes[0].description = 'Encrypt the order before submission.';
+  const withPurpose = designProjection(design, observed, 'proposed');
+  const pendingPurpose = withPurpose.edges.find(edge => edge.id === 'change:submit-binding');
+  assert.ok(pendingPurpose,
+    'an existing route does not conceal a new purpose that lacks supporting evidence');
+  assert.deepEqual(pendingPurpose.observedRefIds, ['edge:checkout-storage']);
+  assert.match(designReferenceInspector(pendingPurpose, observed, design), /Observed route.*purpose or contract still pending/);
 });
 
 test('a redirect matches its new file route without retaining the old import specifier', () => {

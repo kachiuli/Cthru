@@ -184,7 +184,7 @@ test("uses Bundler custom browser conditions without assuming the Node environme
       customConditions: ["browser"],
       strict: true,
     },
-    include: ["src/entry.ts"],
+    include: ["src/entry.ts", "src/common-entry.cts"],
   }));
   await write(root, "src/node.ts", "export default 'NODE_BRANCH';\n");
   await write(root, "src/browser.ts", "export default 'BROWSER_BRANCH';\n");

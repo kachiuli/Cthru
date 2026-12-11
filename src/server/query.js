@@ -10,6 +10,7 @@ import {
 } from '../selection.js';
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
 import { buildInvestigationQueue } from './investigations.js';
+import { externalNodes } from './design-context.js';
 
 export const analysisCapabilities = Object.freeze({
   remove: true,
@@ -21,6 +22,7 @@ export const analysisCapabilities = Object.freeze({
 
 const COLLECTIONS = new Set([
   'nodes',
+  'endpoints',
   'files',
   'symbols',
   'edges',
@@ -115,6 +117,23 @@ function fileItem(file) {
     dependenciesConfigComplete: file.dependenciesConfigComplete,
     configContext: file.configContext,
   };
+}
+
+function selectedCompilerConfigPaths(snapshot, selectedFileIds) {
+  const paths = new Set();
+  for (const file of snapshot.files) {
+    if (!selectedFileIds.has(file.id)) continue;
+    if (file.configContext?.path) paths.add(file.configContext.path);
+    for (const inherited of file.configContext?.inheritedConfigPaths ?? []) paths.add(inherited);
+  }
+  return paths;
+}
+
+function warningSelectionRelevance(warning, selectedFileIds, filesByPath, compilerConfigPaths) {
+  if (!warning.path) return 'repository';
+  const warningFileId = filesByPath.get(warning.path) ?? null;
+  if (warningFileId && selectedFileIds.has(warningFileId)) return 'file';
+  return compilerConfigPaths.has(warning.path) ? 'compiler-context' : null;
 }
 
 function symbolItems(snapshot, fileIds, preferredSymbolId = null) {
@@ -361,7 +380,7 @@ function directoryItems(snapshot, fileIds) {
   }));
 }
 
-function nodeItems(state, scope) {
+function nodeItems(state, scope, endpointsOnly = false) {
   const { snapshot, agentAnalysis } = state;
   const fileIds = scope?.subjectFileIds;
   const intersects = (ids) => !fileIds || ids.some((id) => fileIds.has(id));
@@ -386,9 +405,8 @@ function nodeItems(state, scope) {
       fileCount: item.fileIds.length,
     }));
   const edges = snapshot.edges
-    .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId))
-    .map(edgeItem);
-  const relationships = agentAnalysis.relationships
+    .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId));
+  const relationships = endpointsOnly ? [] : agentAnalysis.relationships
     .filter(
       (record) =>
         !scope ||
@@ -403,9 +421,25 @@ function nodeItems(state, scope) {
     ...directoryItems(snapshot, fileIds),
     ...files.map(fileItem),
     ...symbolItems(snapshot, fileIds, scope?.preferredSymbolId),
-    ...edges,
+    ...(endpointsOnly ? externalNodes(edges) : edges.map(edgeItem)),
     ...relationships,
   ];
+}
+
+// The workspace replaces its state on refresh and on each successful write.
+// Reuse normalized search text across keystrokes and pages of the same revision.
+const nodeSearchCache = new WeakMap();
+function searchableNodes(state, collection) {
+  let cache = nodeSearchCache.get(state);
+  if (!cache) nodeSearchCache.set(state, cache = new Map());
+  if (!cache.has(collection)) {
+    const items = nodeItems(state, null, collection === 'endpoints');
+    const searchable = items.map(item => (collection === 'endpoints'
+      ? [item.kind, item.id, item.name, item.path, item.declarationKind].join('\n')
+      : JSON.stringify(item)).toLowerCase());
+    cache.set(collection, { items, searchable });
+  }
+  return cache.get(collection);
 }
 
 function analysisItems(state, collection, scope) {
@@ -492,7 +526,8 @@ function recordsFor(state, request, scope) {
         .map(relationshipItem);
     return [];
   }
-  if (request.collection === 'nodes') return nodeItems(state, scope);
+  if (request.collection === 'nodes' || request.collection === 'endpoints')
+    return nodeItems(state, scope, request.collection === 'endpoints');
   if (request.collection === 'files') {
     let ids = fileIds;
     if (request.ruleId) {
@@ -548,7 +583,7 @@ function recordsFor(state, request, scope) {
   }
   if (request.collection === 'warnings') {
     const filesByPath = new Map(snapshot.files.map(file => [file.path, file.id]));
-    return (snapshot.warnings ?? []).map((warning, index) => ({
+    const warnings = (snapshot.warnings ?? []).map((warning, index) => ({
       kind: 'scanner-warning',
       id: `warning:${index}`,
       code: warning.code,
@@ -556,7 +591,20 @@ function recordsFor(state, request, scope) {
       path: warning.path ?? null,
       fileId: filesByPath.get(warning.path) ?? null,
       line: warning.line ?? null,
-    })).filter(warning => !scope || scope.resolved.kind === 'repository' || fileIds.has(warning.fileId));
+    }));
+    if (!scope || scope.resolved.kind === 'repository') return warnings;
+    const compilerConfigPaths = selectedCompilerConfigPaths(snapshot, fileIds);
+    return warnings.flatMap((warning) => {
+      const selectionRelevance = warningSelectionRelevance(
+        warning,
+        fileIds,
+        filesByPath,
+        compilerConfigPaths
+      );
+      return selectionRelevance
+        ? [{ ...warning, appliesToSelection: true, selectionRelevance }]
+        : [];
+    });
   }
   return (state.validationErrors ?? []).map((error, index) => ({
     kind: 'validation-error',
@@ -614,7 +662,11 @@ export function queryWorkspace(state, request) {
   const offset = integer(request.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
   const limit = integer(request.limit, 40, 1, 200, 'limit');
   const scope = selectionScope(state, request.selection);
-  let records = recordsFor(state, request, scope);
+  const query = clipped(request.query, 1_000).toLowerCase();
+  const index = !scope && !request.kind && !request.stale &&
+    (request.collection === 'endpoints' || (request.collection === 'nodes' && query))
+    ? searchableNodes(state, request.collection) : null;
+  let records = index?.items ?? recordsFor(state, request, scope);
   if (request.collection === 'evidence-links' && request.ruleId) {
     if (!state.rules.some((entry) => entry.rule.id === request.ruleId))
       throw new AgentAnalysisError(`Unknown rule ID ${request.ruleId}.`);
@@ -627,8 +679,8 @@ export function queryWorkspace(state, request) {
   }
   if (request.stale === true) records = records.filter((record) => record.stale === true);
   const available = records.length;
-  const query = clipped(request.query, 1_000).toLowerCase();
-  if (query) records = records.filter((record) => JSON.stringify(record).toLowerCase().includes(query));
+  if (query) records = records.filter((record, position) =>
+    (index?.searchable[position] ?? JSON.stringify(record).toLowerCase()).includes(query));
   const total = records.length;
   const candidates = records.slice(offset, offset + limit);
   const responseByteLimit = 512 * 1024;
