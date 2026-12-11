@@ -41,6 +41,14 @@ To try the design workflow on a small example, run `node src/cli.js viewer examp
 
 The browser and CLI share one analysis workspace. **Refresh** loads saved agent analysis and rule edits. **Rescan source** rebuilds the structural map after code changes.
 
+## Review a change before or after coding
+
+In **Architecture design**, use **Add module** to sketch a boundary or **Combine modules** to bring two or more boundaries together. Keep a selected module as the destination or name a new one. To remove an existing boundary, select it and choose **Plan module removal**. **Current** still shows the original structure. **Proposed** shows the new boundaries and flags connections needing a route. Save the proposal as a `.cthru.json` file to reopen it or give it to your coding agent. [Design walkthrough](docs/architecture-design.md)
+
+Choose **Review my changes** on the map, or select a connection and choose **Review**. Pick an individual reference to focus on just that operation. **Mark reviewed** sets a local comparison point. Rescan after editing to see changed routes, rule coverage and interpretations that need attention. A second dependency hop shows files that import a direct participant. Its label explains how much that tells you about behavior.
+
+In **Architecture design**, **Review changes** adds the proposal's requirements and linked acceptance checks to the same report. Checkout's order redirect, its direct receipt import, and a recorded passing receipt test have separate results. **Download Markdown** exports the displayed page with its revision and counts. Source excerpts are optional. [Change review walkthrough](docs/change-review.md)
+
 ## Ask your coding agent
 
 Codex with shell access is supported. Give it the path to the installed `src/cli.js`, or run `npm link` in the Cthru checkout to make the `cthru` command available on your PATH. The CLI `help` output points to the [host-agent guide](AGENT-GUIDE.md).
@@ -142,6 +150,8 @@ For each inventory list, `inventory.pages` shows how many entries matched and ho
 
 Rule categories select the relevant Poteto lenses. Optional `instructions` provide task guidance for `implement`, `review`, and `test`. A `check` defines mechanical evaluation. The project profile's `authority` paths identify accepted guidance documents. If an authority path is missing or unreadable, `poteto init` reports a warning and refuses patch-only output until the plan is reviewed.
 
+Rules can also include `examples.allowed` and `examples.forbidden` so their intent is readable before a check exists. To track an exact authority passage, add an `authority` record containing its project-declared path, one-based start and end lines, and the `sha256` fingerprint shown by Cthru. The rule page reports when that passage changes and shows the current fingerprint for reaffirmation. This is a review signal. It does not silently rewrite or disable the rule.
+
 Repeat `--path` for up to 32 paths, including files that do not exist yet. Add shared scan settings to `.poteto/project.yaml` when fresh clones need the same scope and budget.
 
 ```yaml
@@ -152,7 +162,9 @@ scan:
 
 Command options override project settings for that run. Otherwise an adopted project uses its declared values and scanner defaults of 30 MiB and `**`. Responses report where each effective setting came from.
 
-The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Baseline acceptance is tied to the deterministic rule definition; changing its scope or check requires the current finding to be reviewed again. Files skipped outside every governed scope remain visible in coverage but do not block a fully evaluated rule. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
+The rule page presents rollout as **candidate → team advisory → new findings gate → full gate**. These stages compose the existing local-rule and `ci` settings; promotion remains a deliberate team decision. Cthru reports whether contradictory rules or incomplete evaluation should be addressed first. The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Baseline acceptance is tied to the deterministic rule definition; changing its scope or check requires the current finding to be reviewed again. Files skipped outside every governed scope remain visible in coverage but do not block a fully evaluated rule. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
+
+An accepted finding may carry a `waiver` with a required reason plus optional `owner`, `approvedBy`, `issue`, and `reviewAfter` date. An overdue review stays accepted until the team deliberately changes its baseline, while Cthru calls it out for review. This avoids quietly changing the gate because a calendar date passed.
 
 `review --since <commit>` reports source finding changes, including changes from untracked source files. A governed file outside the parsing scope remains unevaluated. A stale checkout requires a retry.
 

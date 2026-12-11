@@ -25,6 +25,24 @@ test('endpoint search includes package roots and entry points and refreshes with
   assert.equal(queryWorkspace(refreshed, query).matched, 0);
 });
 
+test('repository search ranks exact names and paths before broad substring matches', () => {
+  const state = {
+    repositoryId: 'repo', stateRevision: 'one', agentAnalysis: { groups: [], relationships: [] },
+    snapshot: {
+      revision: 'first', name: 'Search fixture', edges: [], packages: [],
+      files: [
+        { id: 'file:broad', path: 'src/order-service-helper.js', symbols: [] },
+        { id: 'file:exact', path: 'src/order.js', symbols: [] },
+      ],
+      components: [],
+    },
+  };
+  const result = queryWorkspace(state, { collection: 'nodes', query: 'order.js', limit: 10 });
+  assert.deepEqual(result.items.map(item => item.id), ['file:exact']);
+  const broad = queryWorkspace(state, { collection: 'nodes', query: 'order', limit: 10 });
+  assert.equal(broad.items[0].id, 'file:exact');
+});
+
 test('rule evaluation pages nested finding changes without leaking the full delta arrays', () => {
   const changes = Array.from({ length: 5 }, (_, index) => ({ fileId: `file:${index}` }));
   const page = pageRuleEvaluation({

@@ -1,5 +1,32 @@
 # Cthru verification
 
+## Change review and planning module boundaries
+
+Tested the working changes on Windows with Node 24.18.1, starting at `a0fd6efd3a5f81c634d008ef57a53774a01c9fe3`. The Checkout walkthrough used independent disposable checkouts, an external analysis workspace and the existing coding-agent CLI.
+
+| Interaction | Evidence checked |
+|---|---|
+| Review one Storage operation | The browser and CLI used the same report. Redirecting order submission changed its source dependency while the receipt import remained direct. The report distinguished the named receipt test from an inferred call and kept its outcome after an unrelated rule edit. |
+| Return to a review | The marked comparison, ordered workflows, questions, source-backed replies and maintainer decisions survived reopening. Changed support flagged a saved interpretation for review. A stale mutation was rejected. |
+| Combine or retire a boundary | Projection tests exercised both module-level relationships and imports between their child files. Current retained the original identities. Proposed flagged affected connections. Verification checked retirement against scan coverage and required source evidence for responsibility transfer. |
+| Start from an empty project | Chrome created a draft boundary, recorded a behavior to preserve, saved a local rule and opened the exact optional Poteto adoption patch. Browser navigation also covered search filters, individual reference actions, in-file search and scan settings. |
+
+`npm test` passed 408 tests with zero failures and one Windows symlink-permission skip. `npm run typecheck` and `npm run build` passed. See the Shello measurement below for read-only compatibility and the remaining unresolved references. The module-editing acceptance fixture was Checkout.
+
+Both Chrome walkthroughs passed: `node scripts/check-map-history-browser.mjs` and `node scripts/check-design-browser.mjs`. The design walkthrough combined two draft modules, undid and redid the combination, downloaded and reopened the proposal, compared a planned Storage removal in Current and Proposed, and deleted and restored a draft. The fixture sources matched their pre-edit contents. The separate implementation phase recorded a passing named receipt check, verified the selective order redirect, then detected the direct order route when it was deliberately reintroduced.
+
+## Authority continuity, reviewed exceptions and warm rescans
+
+The implementation based on `a0fd6ef` adds exact authority-passage review, readable allowed/forbidden rule examples, accepted-debt ownership and review dates, and an in-memory parsed-fact cache. Authority changes keep the valid rule active while marking its passage for review; they also change the Poteto agent-projection fingerprint. An overdue exception stays explicitly accepted until a person updates the baseline and appears in `waiversNeedingReview`.
+
+A disposable 1,200-file TypeScript fixture with 1,199 internal aliases measured 6.43 seconds cold, 2.32 seconds warm, 3.22 seconds after one source edit, and 12.29 seconds after a compiler-option edit on this shared development machine. The warm and one-file runs reused 1,200 and 1,199 parsed records. The compiler-option edit deliberately reused none. Dependency resolution ran on every scan; a regression changes a path alias and confirms the resolved edge changes. These timings are a relative local benchmark and not a Shello acceptance measurement.
+
+The final read-only compatibility measurement used the clean local Shello checkout at `bf1f67d462702e6178d5928a4e19798ceb494672`, scope `**`, and a 96 MiB parsing budget. A cold scan took **146.431 seconds** and the immediately repeated warm scan took **34.206 seconds** (76.6% less elapsed time) on the shared development machine. Both produced snapshot `sha256:6792ba1a04ec2c86e70583f4d3c32990b2ffb52fc44d628591bf6a0f0104a8c4` and the same independent structural digest. The warm scan reused all 2,292 parsed-fact entries. Both runs inventoried 4,157 files, parsed 2,292 (61,783,338 bytes), classified 1,865 as unsupported, and excluded or skipped zero. They resolved 13,046 internal references; reported 26 unresolved internal references (including two unresolved workspace targets), 550 unresolved configuration-context references, 84 computed references, 18 uncertain module loads and 3,941 external references. Shello remained unchanged and none of its dependencies, applications, tests or CI ran.
+
+A structural-only **Review change** used the normalized Shello snapshot, empty agent analysis, no rules and no recorded verification runs. Selecting the public `createHomeClient` operation in `apps/web/app/home-client.ts` returned exactly one direct structural reference and zero investigated relationships. The report also retained the incomplete-coverage counts above instead of presenting the result as exhaustive. No private source text was copied into this repository.
+
+Focused rule, project, baseline, adoption, scanner, and workspace regressions cover authority drift, projection drift, exception validation, expiry reporting, staged rollout, cache equality, one-file invalidation, configuration re-resolution, and bounded cache pruning. The focused run passed 74 tests with zero failures and one Windows symbolic-link-permission skip. `npm run typecheck` and `npm run build` passed.
+
 ## Dependency identity, draft recovery and rule evidence
 
 Tested on Windows with Node 24.18.1, starting at `b9f8a541b892d445479c6f242c0785ee8e8e0d56` with the correction changes in the working tree.

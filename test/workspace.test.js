@@ -28,6 +28,8 @@ test('scan settings retain inventory, distinguish parse limits, and survive refr
   const second = await workspace.scan(repo, { budgetMiB: 2 });
   assert.equal(second.snapshot.coverage.parsedFiles, 2);
   assert.notEqual(second.snapshot.revision, first.snapshot.revision);
+  const warm = await workspace.scan(repo);
+  assert.equal(warm.snapshot.coverage.reusedParsedFiles, warm.snapshot.coverage.parsedFiles);
   assert.deepEqual((await workspace.refresh()).snapshot.scanSettings, { budgetMiB: 2, scope: ['*.ts'] });
   const reopened = createWorkspace(store);
   await reopened.initialize(repo);

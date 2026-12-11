@@ -39,7 +39,7 @@ export function workflowChoices(records, path) {
   return { choices, reason: choices.length ? '' : 'No further investigated step starts at this endpoint.' };
 }
 
-export function openWorkflowTrace({ records, idx, selection, showDialog, readSource }) {
+export function openWorkflowTrace({ records, idx, selection, showDialog, readSource, saveWorkflow }) {
   const byId = new Map(records.filter(record => communicationTypes.has(record.type)).map(record => [record.id, record]));
   const path = byId.has(selection?.id) ? [byId.get(selection.id)] : [];
   const starts = workflowStarts(records, selection, idx);
@@ -81,8 +81,23 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
         (matches.length > pageSize ? '<div class="dialog-actions"><button type="button" data-prev ' + (offset ? '' : 'disabled') +
           '>Previous</button><span>' + (offset + 1) + '–' + (offset + page.length) + ' of ' + matches.length +
           '</span><button type="button" data-next ' + (offset + page.length < matches.length ? '' : 'disabled') + '>Next</button></div>' : '')) +
-      (scoped ? '<button type="button" class="subtle-button" data-trace-all>Browse all workflows</button>' : '');
+      (scoped ? '<button type="button" class="subtle-button" data-trace-all>Browse all workflows</button>' : '') +
+      (timeline && saveWorkflow ? '<details><summary>Save this workflow</summary><form data-save-trace><label>Workflow name<input name="title" maxlength="300" required></label>'+
+        '<label>Gap or open question (optional)<textarea name="gap" maxlength="1000"></textarea></label>'+
+        '<p>This saves the steps you selected. Each step keeps its evidence and freshness.</p><button class="button">Save workflow</button></form><p role="status" data-save-status></p></details>' : '');
   }
+  host.addEventListener('submit', async event => {
+    if (!event.target.hasAttribute('data-save-trace')) return;
+    event.preventDefault();
+    const fields = new FormData(event.target);
+    const status = host.querySelector('[data-save-status]'), submit = event.target.querySelector('button');
+    submit.disabled=true;
+    try {
+      const gap=String(fields.get('gap')).trim();
+      await saveWorkflow({title:fields.get('title'),steps:path.map(step=>step.id),gaps:gap?[gap]:[]});
+      status.textContent='Workflow saved. Open Review change to see it after reopening.';
+    } catch(error) {status.textContent=error.message;submit.disabled=false;}
+  });
   host.addEventListener('input', event => {
     if (!event.target.matches('[data-trace-search]')) return;
     query = event.target.value; offset = 0;

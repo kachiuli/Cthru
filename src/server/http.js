@@ -9,7 +9,8 @@ import { createWorkspace } from './workspace.js';
 import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
-import { deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
+import { confirmPotetoRevision, deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
+import { buildAdoptionPlan } from './poteto-adoption.js';
 import { buildDesignCatalog, sliceDesignCatalog } from './design-context.js';
 import { designAction } from './design-review.js';
 import packageInfo from '../../package.json' with { type: 'json' };
@@ -122,7 +123,7 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
         return send(503, { error: 'Opening repository. Wait for the initial scan to finish.', code: 'SCAN_IN_PROGRESS' });
       }
       if (url.pathname === '/api/meta' && request.method === 'GET')
-        return send(200, { ...workspace.metadata(), initialError });
+        return send(200, { ...workspace.metadata(), changeReviewVersion:1, initialError });
       if (url.pathname === '/api/state' && request.method === 'GET')
         return send(200, { ...workspace.state(), analysisCapabilities, initialError });
       if (url.pathname === '/api/browser-state' && request.method === 'GET')
@@ -162,6 +163,17 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
           }
           workspace.guard(data);
           switch (url.pathname) {
+            case '/api/review-action':
+              return workspace.reviewAction(data);
+            case '/api/change-review': {
+              let design;
+              if (data.design) {
+                const catalog = await buildDesignCatalog(workspace.state());
+                workspace.guard(data);
+                design = designAction(data.design,catalog,null,'',{confirmRepository:data.confirmRepository === true});
+              }
+              return workspace.changeReview(data,design);
+            }
             case '/api/design-catalog':
             case '/api/design-report':
             case '/api/design-prompt': {
@@ -211,6 +223,17 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
                 : workspace.preview(data.raw, data.name);
             case '/api/poteto-delivery':
               return deliveryPreview(workspace.state(), data);
+            case '/api/poteto-adoption-preview': {
+              const state = workspace.state();
+              if (state.ruleErrors.length) throw new Error('Refresh or repair invalid rules before preparing project adoption.');
+              const context = { root:state.snapshot.root, snapshot:state.snapshot, project:state.potetoProject?.profile,
+                rules:state.rules.filter(entry => entry.source === 'project'),
+                localRules:state.rules.filter(entry => entry.source !== 'project') };
+              const plan = await buildAdoptionPlan(context,{promote:data.ruleId ? [data.ruleId] : []});
+              await confirmPotetoRevision(context);
+              return {patch:plan.patch,profile:plan.profile,warnings:plan.warnings,investigationPrompt:plan.investigationPrompt,
+                files:plan.files.map(({path,kind}) => ({path,kind}))};
+            }
             case '/api/poteto-maintenance':
               return projectMaintenance(workspace.state(), data);
             case '/api/poteto-rule-patch':

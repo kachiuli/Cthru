@@ -191,6 +191,10 @@ async function submitCheckoutTrace(workspace) {
     snapshotRevision:state.snapshot.revision,relationships:steps});
 }
 async function exploreCheckout({ev, click}) {
+  async function saveTrace(title) {
+    await ev('(()=>{const f=document.querySelector("[data-save-trace]");f.closest("details").open=true;f.elements.title.value='+JSON.stringify(title)+';f.requestSubmit()})()');
+    await until(()=>ev('document.querySelector("[data-save-status]")?.textContent.includes("Workflow saved")'),'saved workflow '+title);
+  }
   const selector = '.connections [data-action="select-graph"]';
   await until(() => ev('Array.from(document.querySelectorAll(' + JSON.stringify(selector) +
     ')).some(e=>e.textContent.includes("submitOrder") && e.textContent.includes("readReceipt"))'), 'named import bundle');
@@ -214,6 +218,7 @@ async function exploreCheckout({ev, click}) {
   assert.match(await ev('document.querySelector(".workflow-trace").innerText'), /Evidence ends here/);
   await click('[data-source-step="1"][data-citation="0"]');
   await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("return submitOrder(order)"))'), 'cited Checkout implementation');
+  await saveTrace('Submit an order');
   await click('#dialog [data-action=close]');
   await click('[data-action=search]');
   await ev('(()=>{const input=document.querySelector("#search-query");input.value="receipt";input.dispatchEvent(new Event("input",{bubbles:true}));})()');
@@ -227,6 +232,15 @@ async function exploreCheckout({ev, click}) {
   await click('[data-step="relationship:retrieve-example-receipt"]');
   await click('[data-source-step="0"][data-citation="0"]');
   await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("readReceipt"))'), 'cited receipt implementation');
+  await saveTrace('Retrieve a receipt');
+  await click('#dialog [data-action=close]');
+  await click('.map-toolbar [data-action=review-change]');
+  await until(()=>ev('document.querySelector(".change-review")?.textContent.includes("Retrieve a receipt")'),'saved receipt workflow in scoped review');
+  assert.doesNotMatch(await ev('document.querySelector(".change-review").textContent'),/Submit an order/);
+  await click('[data-mark]');
+  await until(()=>ev('document.querySelector(".change-review")?.textContent.includes("Compared with the scan marked reviewed")'),'explicit comparison baseline');
+  await ev('(()=>{const f=document.querySelector("[data-ask]");f.elements.question.value="Who provides direct receipt lookup?";f.requestSubmit()})()');
+  await until(()=>ev('document.querySelector(".change-review textarea[readonly]")?.value.includes("cthru review-save")'),'tracked investigation handoff');
   await click('#dialog [data-action=close]');
   await click('.crumbs [data-id="repository"]');
   await until(() => ev('document.querySelector(".crumbs [aria-current]").dataset.id === "repository"'), 'return to the application overview');
@@ -425,6 +439,14 @@ try {
   const completedDesign = JSON.parse(await readFile(completeFile, 'utf8'));
   const serviceRequirementId = completedDesign.modules.find(module => module.path === 'services/order-service.js')?.id;
   assert.ok(serviceRequirementId, 'The completed design retains its proposed service requirement');
+  completedDesign.acceptanceChecks = [{
+    id: 'acceptance:receipt-behavior', requirementId: 'intent:preserve',
+    title: 'Receipt retrieval behavior remains unchanged', level: 'required',
+    executionId: 'verification:checkout-browser', testCaseId: 'case:receipt-retrieval',
+  }];
+  completedDesign.revision += 1;
+  completedDesign.updatedAt = new Date().toISOString();
+  await writeFile(completeFile, JSON.stringify(completedDesign, null, 2));
   const assessedReport = await runDesignCli(['verify', completeFile, '--repo', subject, '--confirm-repository']);
   const assessmentPath = path.join(temp, 'service-assessment.json');
   const assessedFile = path.join(temp, 'receipt-specific-assessed.cthru.json');
@@ -466,6 +488,28 @@ try {
   await session(async({ev, click, action, importFile, workspace}) => {
     await importFile(completeFile);
     await until(() => ev('document.querySelector(".design-report")?.innerText.includes("100% implemented")'), 'all Checkout requirements, including purpose and objective');
+    assert.match(await ev('document.querySelector(".design-report").innerText'), /Evidence verdict · Verified/);
+    const acceptanceText = await ev('document.querySelector(".design-acceptance").innerText');
+    assert.match(acceptanceText, /Receipt retrieval behavior remains unchanged/);
+    assert.match(acceptanceText, /IMPLEMENTED/);
+    await action('review-changes');
+    await until(() => ev('document.querySelector("#dialog[open]")?.innerText.includes("Design verification")'), 'shared change review from Design');
+    const sharedReview = await ev('document.querySelector("#dialog[open]").innerText');
+    assert.match(sharedReview, /verified/i);
+    assert.match(sharedReview, /Receipt retrieval behavior remains unchanged[\s\S]*implemented/i);
+    await click('#dialog [data-action=close]');
+    const previousWorkspace = process.env.CTHRU_WORKSPACE;
+    process.env.CTHRU_WORKSPACE = path.join(temp, 'workspace');
+    let cliReview;
+    try {
+      cliReview = await runDesignCli(['verify', completeFile, '--repo', subject, '--confirm-repository']);
+    } finally {
+      if (previousWorkspace === undefined) delete process.env.CTHRU_WORKSPACE;
+      else process.env.CTHRU_WORKSPACE = previousWorkspace;
+    }
+    assert.equal(cliReview.evidenceVerdict.status, 'verified');
+    assert.equal(cliReview.acceptanceChecks.find(item => item.id === 'acceptance:receipt-behavior')?.status,
+      'implemented', 'browser and CLI use the same requirement-specific evidence verdict');
     assert.match(await ev('document.querySelector(".design-report").innerText'), /submitOrder/);
     assert.doesNotMatch(await ev('document.querySelector(".design-agent-result").textContent'), /Needs refresh/);
     const proposedSelector = await until(() => ev('Array.from(document.querySelectorAll("[data-design-select-node]"),node=>node).find(node=>node.textContent.includes("Order Service"))?.dataset.designSelectNode'), 'verified Order Service node');
@@ -523,13 +567,33 @@ try {
     receiptsPass();
     await action('rescan');
     await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Architectural drift")'), 'regressed order route');
+    assert.doesNotMatch(await ev('document.querySelector(".design-report")?.innerText'), /Evidence verdict · Verified/,
+      'architectural drift prevents a false verified verdict even when receipt behavior still passes');
     await ev('(()=>{const p=document.querySelector("[data-design-purpose]");p.value="follow-up";p.dispatchEvent(new Event("change",{bubbles:true}))})()');
     await action('prompt');
     await until(() => ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("follow-up") && t.value.includes("submitOrder"))'), 'targeted follow-up');
     console.log('Verified the implementation in Chrome, preserved receipt retrieval, detected the restored order import and generated its follow-up.');
-  });
+  }, { prepare: async workspace => {
+    const verificationState = workspace.state();
+    await workspace.importVerification({
+      schemaVersion: 1, id: 'verification:checkout-browser',
+      repositoryId: verificationState.repositoryId,
+      snapshotRevision: verificationState.snapshot.revision,
+      stateRevision: verificationState.stateRevision,
+      command: 'node check.mjs', status: 'passed', scope: { nodeId: 'repository' },
+      summary: 'Checkout order and receipt behavior passed in the disposable acceptance fixture.',
+      testCases: [{
+        id: 'case:receipt-retrieval', title: 'receipt retrieval behavior',
+        fileId: 'file:check.mjs', status: 'passed', startLine: 4, endLine: 7,
+      }],
+    });
+  } });
   await session(async({ev, importFile, expectConfirmation, action}) => {
+    const initialStages = await ev('Array.from(document.querySelectorAll("select[name=status] option"), option => option.textContent)');
+    assert.deepEqual(initialStages, ['Draft', 'Ready', 'Implementing'],
+      'new designs offer author workflow stages rather than evidence verdicts');
     const old = JSON.parse(await readFile(completeFile, 'utf8'));
+    old.status = 'verified';
     delete old.baseline.repository.localId;
     old.baseline.snapshotRevision = 'sha256:older-checkout-snapshot';
     const legacyPath = path.join(temp, 'portable-layout-only.cthru.json');
@@ -543,6 +607,10 @@ try {
     expectConfirmation(/same package layout/, true);
     await importFile(legacyPath);
     await until(() => ev('!!document.querySelector(".design-node.proposed")'), 'explicitly matched older design');
+    const legacyStages = await ev('Array.from(document.querySelectorAll("select[name=status] option"), option => option.textContent)');
+    assert.ok(legacyStages.includes('Verified · legacy saved stage'));
+    assert.equal(legacyStages.includes('Partial'), false,
+      'legacy verdict-like stages remain readable but are not offered for a new author choice');
     await action('prompt');
     await until(() => ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("submitOrder"))'), 'confirmed prompt');
   });
@@ -575,6 +643,109 @@ try {
       Array.from({length:47}, (_, i) => 'export function branchLeaf'+String(i).padStart(2,'0')+'() {}').join('\n'));
     await workspace.scan(subject);
   } });
+
+  const lifecycleSources = [
+    path.join(subject, 'checkout/checkout.js'),
+    path.join(subject, 'storage/storage.js'),
+    path.join(subject, 'services/order-service.js'),
+  ];
+  const lifecycleSourceBefore = await Promise.all(lifecycleSources.map(file => readFile(file, 'utf8')));
+  const existingDownloads = new Set((await readdir(downloads)).filter(name => name.endsWith('.cthru.json')));
+  await session(async({ ev, click, action, form, importFile }) => {
+    await action('add-module');
+    await form('new-module', {
+      name: 'Billing draft', path: 'services/billing',
+      responsibility: 'Prepare checkout charges.', notes: 'First half of the planned boundary.',
+    });
+    const billing = await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
+      .find(node => node.textContent.includes('Billing draft'))?.dataset.designNode`), 'billing draft module');
+    await action('add-module');
+    await form('new-module', {
+      name: 'Order draft', path: 'services/orders',
+      responsibility: 'Coordinate order submission.', notes: 'Second half of the planned boundary.',
+    });
+    const orders = await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
+      .find(node => node.textContent.includes('Order draft'))?.dataset.designNode`), 'order draft module');
+
+    await action('combine-modules');
+    await until(() => ev('!!document.querySelector("form[data-design-form=combine-modules]")'), 'combine modules form');
+    await ev(`(()=>{const ids=${JSON.stringify([billing, orders])}; for(const id of ids){
+      const box=Array.from(document.querySelectorAll('form[data-design-form="combine-modules"] [name="moduleId"]'))
+        .find(input=>input.value===id); if(!box) throw Error('Missing module '+id); if(!box.checked) box.click(); }})()`);
+    assert.equal(await ev(`document.querySelectorAll('form[data-design-form="combine-modules"] [name="moduleId"]:checked').length`), 2);
+    await form('combine-modules', {
+      targetId: '__new__', name: 'Commerce service', path: 'services/commerce',
+      responsibility: 'Own checkout charging and order submission.',
+      preserve: 'Keep receipt retrieval direct.',
+      description: 'Unify two planned service boundaries before implementation.',
+    });
+    const commerce = await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
+      .find(node => node.textContent.includes('Commerce service'))?.dataset.designNode`), 'combined module');
+    let design = await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith("cthru.design")))).doc');
+    assert.deepEqual(design.changes.find(change => change.kind === 'combine-modules').moduleIds.sort(), [billing, orders].sort());
+    assert.equal(design.changes.find(change => change.kind === 'combine-modules').targetId, commerce);
+
+    await action('undo');
+    design = await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith("cthru.design")))).doc');
+    assert.equal(design.changes.some(change => change.kind === 'combine-modules'), false,
+      'Undo should remove the combined-boundary change. Current changes: ' + design.changes.map(change => change.kind).join(', '));
+    assert.equal(await ev(`Array.from(document.querySelectorAll('.design-node.proposed'), node=>node.textContent)
+      .filter(text=>text.includes('Billing draft')||text.includes('Order draft')).length`), 2);
+    await action('redo');
+    await until(() => ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.changes.some(change=>change.kind==='combine-modules')`), 'redo module combination');
+
+    await ev(`(()=>{const input=document.querySelector('.design-name');input.value='Module lifecycle acceptance';
+      input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await action('save');
+    const names = await downloaded(existingDownloads.size + 1);
+    const lifecycleName = names.find(name => !existingDownloads.has(name));
+    const lifecycleFile = path.join(downloads, lifecycleName);
+    const portable = JSON.parse(await readFile(lifecycleFile, 'utf8'));
+    assert.equal(portable.changes.find(change => change.kind === 'combine-modules').targetId, commerce);
+    assert.match(portable.intent.preserve + portable.changes.map(change => change.preserve).join(' '), /receipt retrieval direct/i);
+    await action('close');
+    await importFile(lifecycleFile);
+    await until(() => ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.changes.some(change=>change.kind==='combine-modules')`), 'reopened module combination');
+    await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
+      .some(node=>node.textContent.includes('Commerce service'))`), 'reopened combined module');
+
+    await click('[data-design-mode=current]');
+    const observedStorage = await until(() => ev(`Array.from(document.querySelectorAll('.design-node:not(.proposed)'))
+      .find(node=>node.textContent.toLowerCase().includes('storage'))?.dataset.designNode`), 'observed storage module');
+    await click('[data-design-select-node="' + CSSescape(observedStorage) + '"]');
+    await action('retire-module');
+    await form('retire-module', {
+      description: 'Fold the old storage boundary into the new ownership model.',
+      preserve: 'Keep receipt retrieval behavior available.',
+    });
+    assert.equal(await ev(`!!document.querySelector('[data-design-node="${CSSescape(observedStorage)}"]')`), false,
+      'Proposed view removes the observed boundary');
+    await click('[data-design-mode=current]');
+    assert.equal(await ev(`!!document.querySelector('[data-design-node="${CSSescape(observedStorage)}"]')`), true,
+      'Current view keeps the observed boundary');
+    await click('[data-design-mode=proposed]');
+
+    await action('add-module');
+    await form('new-module', {
+      name: 'Temporary draft', path: 'services/temporary', responsibility: 'Explore a discarded alternative.', notes: '',
+    });
+    const temporary = await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
+      .find(node=>node.textContent.includes('Temporary draft'))?.dataset.designNode`), 'temporary draft module');
+    await action('remove-module');
+    await until(() => ev('!!document.querySelector("form[data-design-form=discard-module]")'), 'delete draft confirmation');
+    await form('discard-module', {});
+    assert.equal(await ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
+    await action('undo');
+    await until(() => ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.modules.some(module=>module.id===${JSON.stringify(temporary)})`), 'undo draft deletion');
+    await action('redo');
+    assert.equal(await ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
+    console.log('Combined and reopened planned modules, compared an observed retirement, and safely deleted a draft module.');
+  });
+  assert.deepEqual(
+    await Promise.all(lifecycleSources.map(file => readFile(file, 'utf8'))),
+    lifecycleSourceBefore,
+    'Architecture module editing leaves repository source unchanged',
+  );
 } finally {
   if (process.argv.includes('--keep')) {
     console.log('Browser artifacts:',temp);

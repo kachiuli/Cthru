@@ -1,0 +1,47 @@
+.change-review {
+  overflow-wrap: anywhere;
+}
+.change-review details {
+  padding: 0.65rem 0;
+  border-top: 1px solid #d9dfe8;
+}
+.change-review summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.change-review ul,
+.change-review ol {
+  padding-inline-start: 1.4rem;
+}
+.change-review li {
+  margin-block: 0.55rem;
+}
+.change-review li div,
+.change-review small {
+  color: #4c586b;
+}
+.review-actions,
+.change-review form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.55rem;
+  margin-block: 0.75rem;
+}
+.change-review label {
+  display: grid;
+  gap: 0.2rem;
+}
+.change-review [type='checkbox'] {
+  vertical-align: middle;
+}
+.change-review .review-actions label {
+  display: inline-block;
+}
+.change-review textarea {
+  width: 100%;
+  min-height: 7rem;
+}
+.change-review pre {
+  white-space: pre-wrap;
+}

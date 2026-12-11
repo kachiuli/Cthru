@@ -6,6 +6,8 @@ The browser has a **User guide** for the person exploring the map. This file is 
 
 ## Map or enrich a repository
 
+For a change-impact question, use `cthru review --selection ID`. Use `--member REF` for the exact underlying import, `--depth 2` for one additional file-dependency hop, or `--design FILE` for the design requirements and acceptance checks. A review handoff can include a request ID. Return a source-backed answer with `cthru review-save` after your ordinary analysis submission. Read the new state revision first. [Tracked investigation example](docs/change-review.md)
+
 1. Run `cthru scan <subject-path>`. If using an unlinked checkout, substitute `node <Cthru-installation>/src/cli.js` for `cthru` throughout. Verify the returned root. The viewer URL is loopback on the machine running that command. Installation and build commands belong in the **Cthru checkout**.
 2. Find IDs with `cthru snapshot --kind component` or `cthru snapshot --query <name>`. Page with `--offset` and `--limit`. Get `cthru context <id>` for the selection’s files, incident edges, evidence and rules. Read specific lines with `cthru source <file-id> --start 80 --end 115`, or search within a file with `cthru search <literal> --file <file-id>`. Follow the returned cursor when an excerpt or search window spans multiple responses. Cite the raw IDs returned by Cthru.
 3. For a first overview, describe the main applications or services and trace one representative user action. Explain a function when its role in that workflow, inputs or effects need interpretation. For a proxied request, follow the call into the client, the proxy's forwarding operation, the receiving route, and the storage adapter. Use the most specific endpoint established by source for each hop. A containing feature can then show exactly which member participates.
@@ -26,9 +28,13 @@ Before editing an adopted project, retrieve guidance for the paths you expect to
 
 Inspect each path's scope reason, authority references, and `conflicts`. When two requirements contradict each other, report their IDs and disputed target to the project owner. Continue with unaffected rules. A governed path in `skippedTask` still has an applicable requirement but supplies no extra instruction for that task.
 
+When `authorityReview` reports `changed`, read the current passage and compare it with the rule before proceeding. Do not treat a new fingerprint as automatic approval. Report the changed authority, follow the still-valid parts of the rule, and ask the owner to reaffirm or revise it. `examples.allowed` and `examples.forbidden` explain intent; deterministic `check` results remain separate evidence.
+
 A conflict with `status: potential` carries an example future target. Treat it as guidance while planning the file. In `poteto review`, inspect `baselineChanges` to distinguish changes in approved debt from changes in source findings.
 
 After a meaningful batch of edits, run `cthru poteto review --repo <checkout> --since <commit>` at the Git root. Read `sourceFindingChanges` for changes since that commit and the baseline counts for previously accepted debt. Use `--limit` and `--offset` to page results. Refresh stale interpretations against cited source. Inspect agent-file drift with `cthru poteto sync --check --repo <checkout>` and use `init` to prepare a repair patch. Submit recorded execution outcomes with `verification-import`.
+
+Accepted-debt findings may include a `waiver`. Report its reason, owner, issue, and review date. A `review-overdue` or `review-soon` status requests human review and does not by itself revoke the accepted baseline.
 
 ## Larger workspaces
 
@@ -195,6 +201,8 @@ Use the active subject as the working directory for the check. The importer stor
 
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.
 ## Use a portable architecture design
+
+For a `combine-modules` change, read the selected `moduleIds`, the destination `targetId`, and each module’s saved responsibility. A selected destination survives. Check incoming and outgoing contracts individually, including which behaviors the user wants preserved. A `retire-module` change identifies the boundary in `nodeId`. Use the old and new source evidence to account for the affected behavior. An observed boundary can disappear while its callers still need migration.
 
 If the comparison reports that only the package layout matches, establish which checkout the user intended before supplying `--confirm-repository` for that comparison. Inspect the reported match basis. For an ambiguous API call, compare the operation, contract and source citations before accepting a replacement.
 

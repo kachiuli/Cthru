@@ -16,8 +16,10 @@ import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
 import { loadPotetoProject, readProjectProfile } from './poteto-project.js';
-import { readPotetoBaseline } from './poteto-check.js';
+import { readPotetoBaseline, safeGit } from './poteto-check.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
+import { updateReviewMemory } from './review-memory.js';
+import { buildChangeReview } from './change-review.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -185,6 +187,10 @@ export function createWorkspace(
   let dir;
   let scanProgress = null;
   let serverToken;
+  // Parsed facts contain plain declarations and references only. Resolution is
+  // recomputed for every scan so compiler and package configuration changes
+  // cannot reuse an old dependency target.
+  const parsedFactsCache = new Map();
   const basePath = path.resolve(base);
   const lastFile = path.join(basePath, 'last.json');
 
@@ -262,6 +268,7 @@ export function createWorkspace(
         profilePath: project.profilePath,
         rulesPath: project.rulesPath,
         profileRaw: project.profileRaw,
+        authorityDocuments: project.authorityDocuments ?? [],
         errors: project.errors,
       },
     };
@@ -305,7 +312,9 @@ export function createWorkspace(
     const header = await readProjectProfile(canonical);
     const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
     const startedAt = performance.now();
-    const snapshot = await scanRepository(canonical, { ...scannerOptions(settings), onProgress });
+    const snapshot = await scanRepository(canonical, {
+      ...scannerOptions(settings), onProgress, parseCache: parsedFactsCache, parseCacheLimit: 20_000,
+    });
     onProgress({ phase: 'saving' });
     snapshot.scanSettings = settings;
     snapshot.scanSettingsSource = sources;
@@ -330,8 +339,8 @@ export function createWorkspace(
       throw new Error('The project profile changed during the scan. Rescan the checkout.');
     const sameStructuralState =
       previous?.snapshot?.revision === snapshot.revision &&
-      digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale])) ===
-        digest(rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale])) &&
+      digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.authorityReview])) ===
+        digest(rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.authorityReview])) &&
       digest(previous?.potetoProject ?? null) === digest(potetoProject);
     const candidate = withCacheState(
       {
@@ -348,6 +357,7 @@ export function createWorkspace(
         verificationRuns: previous?.verificationRuns ?? [],
         explanations: previous?.explanations ?? {},
         investigations: previous?.investigations ?? {},
+        reviewMemory: previous?.reviewMemory,
       },
       previous?.snapshot ?? null
     );
@@ -375,8 +385,9 @@ export function createWorkspace(
       current.snapshot,
       current.rules.map((entry) => entry.rule)
     );
+    const { reviewMemory, ...publicState } = current;
     return {
-      ...current,
+      ...publicState,
       ...verificationView(),
       relationships,
       scannerVersion: SCANNER_VERSION,
@@ -876,6 +887,28 @@ export function createWorkspace(
     }
   }
 
+  async function reviewAction(input) {
+    if (!input.stateRevision || current.repositoryId !== input.repositoryId || input.stateRevision !== current.stateRevision)
+      throw new AgentAnalysisError('Read the current change review before saving.', 'STATE_STALE');
+    if ((input.snapshotRevision ?? input.revision) !== current.snapshot.revision)
+      throw new AgentAnalysisError('The review belongs to a different source snapshot. Refresh it before saving.', 'SNAPSHOT_STALE');
+    const started = current;
+    let commit = null;
+    if (input.action === 'mark-reviewed') {
+      try { commit = (await safeGit(started.snapshot.root,['rev-parse','--verify','HEAD'])).stdout.trim(); }
+      catch { /* An uncommitted or non-Git repository still has a source fingerprint. */ }
+    }
+    await assertAnalysisInputsCurrent();
+    if (current !== started) throw new AgentAnalysisError('Workspace changed while reviewing. Reload the review.', 'STATE_STALE');
+    const reviewMemory = updateReviewMemory(started,input,commit);
+    const candidate = {...started,reviewMemory,stateRevision:nextStateRevision()};
+    await persist(candidate);
+    current = candidate;
+    return { repositoryId:current.repositoryId, stateRevision:current.stateRevision, snapshotRevision:current.snapshot.revision,
+      ...(input.action === 'ask' && {requestId:reviewMemory.requests[0].id}),
+      ...(input.action === 'save-workflow' && {workflowId:reviewMemory.workflows[0].id}) };
+  }
+
   async function acquireServerLock(subjectRoot) {
     let selectedRoot = subjectRoot;
     if (!selectedRoot) {
@@ -974,6 +1007,8 @@ export function createWorkspace(
     importVerification,
     listVerifications,
     submitAnalysis,
+    reviewAction,
+    changeReview: (input,design) => buildChangeReview({...current,...verificationView()},input,{design,source}),
     acquireServerLock,
     ownsServerLock: token => Boolean(serverToken && token === serverToken),
     progress: () => scanProgress,

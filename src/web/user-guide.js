@@ -12,6 +12,7 @@ export function renderUserGuide() {
     <nav class="user-guide-jump" aria-label="Guide sections">
       <button type="button" data-guide-section="guide-first-map">First map</button>
       <button type="button" data-guide-section="guide-explore">Explore</button>
+      <button type="button" data-guide-section="guide-review">Review changes</button>
       <button type="button" data-guide-section="guide-design">Design and verify</button>
       <button type="button" data-guide-section="guide-agent">Use your agent</button>
       <button type="button" data-guide-section="guide-poteto">Poteto</button>
@@ -27,6 +28,8 @@ export function renderUserGuide() {
             <li><strong>Wait for the scan.</strong> Cthru reads source and configuration without installing or running the repository.</li>
             <li><strong>Check Repository totals.</strong> Coverage notices tell you which files the scanner skipped and which references it could not resolve.</li>
           </ol>
+          <p>Use the three starting actions to understand the main structure, find a function that begins a user action, or review changes since a saved baseline. If coverage needs attention, open <strong>Scan settings</strong> beside the notice to adjust source scopes and parsing budget.</p>
+          <p>For a repository with no supported source yet, choose <strong>Design the first boundary</strong>. Add its responsibility and the behaviour that future code must preserve. <strong>Preview Poteto setup</strong> shows the optional project and coding-agent files as a patch without changing the repository.</p>
         </section>
 
         <section>
@@ -35,6 +38,18 @@ export function renderUserGuide() {
           <p>A reference is one import or investigated relationship. A connection can group several references. A contract describes what the two sides send, expect or provide. Select a function and choose <strong>Follow a workflow</strong> to see its investigated calls and requests. Open a source citation to check a step. <strong>Browse all workflows</strong> shows the other starting points in the repository.</p>
           <p>In <strong>Structure</strong>, click or tap a folder, then a file with declarations. The count shows how many items you can explore. Open a class to see its methods, or select a function with no children to read its signature, inputs, and explanation. Choose <strong>Details</strong> to inspect a node at the current level. <strong>Back</strong> restores your previous selection and zoom.</p>
           <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. Use <strong>Browse hidden nodes</strong> to open an omitted folder or inspect a dependency outside the repository.</p>
+          <p>Repository search ranks exact names and paths first. Filter it to features, areas, folders, files, declarations, source references, or investigated connections. A source window can search later lines, copy a path and line, or open that location in VS Code when you choose the editor link.</p>
+        </section>
+
+        <section>
+          <h3 id="guide-review" tabindex="-1">Review a change and its impact</h3>
+          <ol class="user-guide-steps">
+            <li>Select a function, area, or individual connection, then choose <strong>Review selection</strong>. A bundled arrow keeps its underlying references separate.</li>
+            <li>Inspect direct consumers, dependencies, applicable rules, findings, interpretations, and recorded executions. Choose the additional dependency level only when you need wider context.</li>
+            <li>Choose <strong>Mark reviewed</strong> to make the current scan the local comparison baseline. A later rescan shows changed routes, rule applicability, and interpretations requiring another look.</li>
+            <li>Download the Markdown report for a reviewer. Source excerpts are included only when you explicitly select them.</li>
+          </ol>
+          <p>Follow an investigated workflow and choose <strong>Save this workflow</strong> to keep its ordered relationship IDs and open questions. Shared endpoints alone do not establish execution order.</p>
         </section>
 
         <section>
@@ -65,6 +80,7 @@ export function renderUserGuide() {
           <p>Open <strong>Rules</strong>, create or edit a requirement, then choose <strong>Preview scope</strong>. Compare how many files the rule governs with how many the check evaluated. Each dependency row shows where the import starts and what it reaches. Check changes, findings, and unresolved evidence before saving.</p>
           <p>A <strong>Potential conflict</strong> shows a future file for which two rules would give opposite instructions. Check the example path and both rules before adding that file.</p>
           <p>Choose <strong>Save rule</strong> to keep a local rule in your Cthru workspace. For a project-owned rule, <strong>Prepare project patch</strong> gives your team an edit to review and apply. A rule can give your agent instructions for coding or review. Add a check when Cthru can verify the requirement, such as a ban on direct imports between two folders.</p>
+          <p>If the repository has not adopted Poteto, <strong>Preview project setup</strong> prepares the complete project, rule, and coding-agent patch. A selected local rule can be promoted into that preview. Cthru leaves the checkout unchanged until you or your coding agent applies the reviewed patch.</p>
         </section>
 
         <section>
@@ -72,6 +88,7 @@ export function renderUserGuide() {
           <ol>
             <li>Explore the affected area, then open <strong>Architecture design</strong>. Compare Current, Proposed and Changes.</li>
             <li>Add a module. Select a connection and choose the individual imports or operations you want to redirect. Dragging a module only changes its position.</li>
+            <li>To reshape boundaries, choose <strong>Combine modules</strong> and select every input plus an existing or new destination. Use <strong>Plan module removal</strong> when an observed boundary should stop existing independently. It records intent and preserved behaviour rather than deleting source. Use <strong>Delete draft module</strong> to remove a draft-only idea after confirmation.</li>
             <li>Record the objective and behaviour to preserve. Typing updates this tab’s recovery copy. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file, or <strong>Save As</strong> to try an alternative. After a reload, choose your draft in the recovery prompt.</li>
             <li>Use <strong>Browse all endpoints</strong> or search by package, file or function when drawing a connection. <strong>Next</strong> shows later matches. Describe what the dependency should do and any effects the agent should verify.</li>
             <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>

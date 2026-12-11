@@ -54,7 +54,9 @@ if (!chromePath) {
 const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-browser-navigation-'));
 const subjectRoot = path.join(temporaryRoot, 'subject');
 const sourceRoot = path.join(subjectRoot, 'src');
+const emptyRoot = path.join(temporaryRoot, 'empty-subject');
 await mkdir(sourceRoot, { recursive: true });
+await mkdir(emptyRoot, { recursive: true });
 await writeFile(
   path.join(subjectRoot, 'package.json'),
   JSON.stringify({ name: 'cthru-browser-navigation-fixture', private: true, type: 'module' }),
@@ -74,6 +76,10 @@ await writeFile(
 await writeFile(
   path.join(sourceRoot, 'helper.ts'),
   'export function helper(value: string) { return value; }\n',
+);
+await writeFile(
+  path.join(emptyRoot, 'package.json'),
+  JSON.stringify({ name: 'cthru-empty-browser-fixture', private: true }),
 );
 
 const workspace = createWorkspace(path.join(temporaryRoot, 'analysis'));
@@ -168,6 +174,34 @@ try {
     throw new Error(error.message + '\nBrowser state: ' + JSON.stringify(diagnostic));
   }
 
+  assert.equal(await evaluate(`!!document.querySelector('.start-here [data-action="start-trace"]')`), true);
+  await evaluate('document.querySelector("[data-action=search]").click()');
+  assert.equal(await evaluate(`document.querySelectorAll('[data-search-kind]').length >= 6`), true);
+  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+  await evaluate('document.querySelector(".start-here [data-action=review-change]").click()');
+  await waitFor(() => evaluate(`!!document.querySelector('.change-review [data-mark]')`), 'change review');
+  await evaluate(`document.querySelector('.change-review [data-mark]').click()`);
+  await waitFor(
+    () => evaluate(`document.querySelector('.change-review')?.textContent.includes('Compared with the scan marked reviewed')`),
+    'saved comparison baseline',
+  );
+  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+  assert.deepEqual(
+    await evaluate(`Array.from(document.querySelectorAll('.connections .edge-row-actions button'),
+      button => button.textContent.trim()).slice(0,4)`),
+    ['Inspect', 'Trace', 'Review', 'Design'],
+  );
+  await evaluate(`document.querySelector('.connections [data-action="review-change"]').click()`);
+  await waitFor(
+    () => evaluate(`document.querySelector('.change-review h3')?.textContent === 'Selected connection'`),
+    'individual connection change review',
+  );
+  assert.equal(
+    await evaluate(`document.querySelector('.change-review')?.textContent.includes('Source dependencies')`),
+    true,
+  );
+  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+
   const nodeId = await evaluate('document.querySelector(".arch-node.can-open").dataset.nodeId');
   const nodeSelector = `.arch-node[data-node-id="${nodeId}"]`;
   const initial = await mapState();
@@ -256,12 +290,90 @@ try {
     throw new Error(error.message + '\nDeclaration state: ' + JSON.stringify(state));
   }
 
-  console.log('Back and Forward restored focus, selection, pan and zoom. An omitted external dependency and a deferred declaration search opened with source detail.');
+  const sourceButton = await evaluate(`!!document.querySelector('.inspector-body [data-action=source]')`);
+  assert.equal(sourceButton, true);
+  await evaluate(`document.querySelector('.inspector-body [data-action=source]').click()`);
+  await waitFor(() => evaluate(`!!document.querySelector('.source-search input')`), 'source search');
+  await evaluate(`(() => { const input=document.querySelector('.source-search input'); input.value='value';
+    input.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); })()`);
+  await waitFor(
+    () => evaluate(`document.querySelector('.source-search-results')?.textContent.includes('matching line')`),
+    'in-file source result',
+  );
+  assert.equal(await evaluate(`!!document.querySelector('[data-copy-source]')`), true);
+  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+
+  await evaluate(`document.querySelector('.workspace-menu summary').click(); document.querySelector('[data-action=scan-settings]').click()`);
+  assert.equal(await evaluate(`!!document.querySelector('#scan-settings-form [name=scope]')`), true);
+  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+
+  await evaluate('document.querySelector("[data-action=open]").click()');
+  await waitFor(() => evaluate('!!document.querySelector("#open-form")'), 'open repository form');
+  await evaluate(`(() => { const form=document.querySelector('#open-form');
+    form.elements.path.value=${JSON.stringify(emptyRoot)}; form.requestSubmit(); })()`);
+  await waitFor(
+    () => evaluate(`!!document.querySelector('.start-here.empty-project [data-action="start-design"]')`),
+    'empty repository start actions',
+  );
+  await evaluate(`document.querySelector('.start-here [data-action="start-design"]').click()`);
+  await waitFor(
+    () => evaluate(`!!document.querySelector('form[data-design-form="new-module"]')`),
+    'first proposed boundary form',
+  );
+  await evaluate(`(() => { const form=document.querySelector('form[data-design-form="new-module"]');
+    form.elements.name.value='Application boundary';
+    form.elements.path.value='src/application';
+    form.elements.responsibility.value='Own the first user-facing behavior.';
+    form.requestSubmit(); })()`);
+  await waitFor(
+    () => evaluate(`document.querySelector('.design-node.proposed')?.textContent.includes('Application boundary')`),
+    'first proposed boundary',
+  );
+  await evaluate(`(() => { const form=document.querySelector('form[data-design-form="intent"]');
+    form.elements.preserve.value='Keep the existing package entry point usable.';
+    form.requestSubmit(); })()`);
+  assert.equal(
+    await evaluate(`document.querySelector('textarea[name="preserve"]')?.value`),
+    'Keep the existing package entry point usable.',
+  );
+  await evaluate(`document.querySelector('[data-action=page][data-id="Architecture map"]').click()`);
+  await waitFor(
+    () => evaluate(`!!document.querySelector('.start-here.empty-project [data-action="new-rule"]')`),
+    'empty repository rule action',
+  );
+  await evaluate(`document.querySelector('.start-here [data-action="new-rule"]').click()`);
+  await waitFor(
+    () => evaluate(`document.querySelector('.rule-editor .editor-preview')?.textContent.includes('Draft scope')`),
+    'empty repository rule preview',
+  );
+  await evaluate(`document.querySelector('.rule-editor').requestSubmit()`);
+  await waitFor(
+    () => evaluate(`!!document.querySelector('.rules-view [data-action="poteto-adoption-preview"]')`),
+    'saved local rule and project setup action',
+  );
+  await evaluate(`document.querySelector('.rules-view [data-action="poteto-adoption-preview"]').click()`);
+  await waitFor(
+    () => evaluate(`document.querySelector('.poteto-adoption-preview')?.textContent.includes('Project patch')`),
+    'Poteto adoption patch preview',
+  );
+  assert.equal(
+    await evaluate(`(() => { const text=document.querySelector('.poteto-adoption-preview pre')?.textContent;
+      return text.includes('.poteto/project.yaml') && text.includes('.poteto/rules/'); })()`),
+    true,
+  );
+  assert.equal(await evaluate(`!!document.querySelector('.poteto-adoption-preview [data-download-adoption]')`), true);
+  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+
+  console.log('Back and Forward restored map state. Search filters, source search, editor location, scan settings, hidden dependencies, and deferred declarations remained usable. An empty repository produced a proposed boundary, preservation note, and optional Poteto project patch preview.');
   await send('Browser.close').catch(() => {});
 } finally {
   socket?.close();
-  if (chrome.exitCode === null) chrome.kill();
-  await Promise.race([chromeExit, pause(2000)]);
+  // A graceful shutdown lets Chrome's Windows profile helpers release their files.
+  await Promise.race([chromeExit, pause(2500)]);
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    chrome.kill();
+    await Promise.race([chromeExit, pause(2000)]);
+  }
   await new Promise((resolve) => server.close(resolve));
-  await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+  await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 250 });
 }

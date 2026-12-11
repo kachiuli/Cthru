@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
 import { scanProgressLabel } from './scan-progress.js';
+import { reviewMarkdown } from './change-review-text.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -20,7 +21,10 @@ const usage = {
   serve: 'serve [repository-path]       Run the viewer in this terminal until stopped',
   design: 'design show|validate|compare|diff|verify|prompt|attach|remove-result <file>  Portable architecture proposals. Use design help for options.',
   poteto: 'poteto init|instructions|check|review|baseline|sync --repo <path>  Use poteto help for options',
-  viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations|design]     Open the map, investigation queue or design editor',
+  viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations|design|review]     Open the local viewer',
+  review: 'review [--selection ID] [--member REF ...] [--depth 2] [--design FILE] [--since COMMIT] [--markdown] [--excerpts] [--offset N]   Review the active checkout',
+  'mark-reviewed': 'mark-reviewed                 Pin the active scan as the comparison baseline',
+  'review-save': 'review-save <action.json|->    Save a versioned workflow, investigation response, or maintainer decision',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
@@ -303,14 +307,17 @@ async function main() {
       'budget-mib': { type: 'string' },
       scope: { type: 'string', multiple: true },
       stale: { type: 'boolean' },
+      member: { type:'string', multiple:true },
+      depth: { type:'string' }, design:{type:'string'}, since:{type:'string'}, markdown:{type:'boolean'},
+      excerpts:{type:'boolean'}, request:{type:'string'}, 'confirm-repository':{type:'boolean'},
     },
   });
   const [command, argument, extra] = positionals;
   if (!command || command === 'help' || values.help)
     return { name: 'Cthru', commands: usage, guide: path.join(installation, 'AGENT-GUIDE.md') };
   if (!Object.hasOwn(usage, command)) fail('Unknown command. Use help.');
-  if (values.view !== undefined && (command !== 'viewer' || !['design','investigations'].includes(values.view)))
-    fail('Use --view design or --view investigations with viewer.');
+  if (values.view !== undefined && (command !== 'viewer' || !['design','investigations','review'].includes(values.view)))
+    fail('Use --view design, review or investigations with viewer.');
   if (values.category !== undefined && command !== 'query')
     fail('--category is only valid for query investigations.');
   if (values.cursor && !['source', 'search'].includes(command))
@@ -325,6 +332,7 @@ async function main() {
     'search',
     'submit',
     'verification-import',
+    'review-save',
     'rule',
     'rule-save',
     'rule-preview',
@@ -354,6 +362,8 @@ async function main() {
   }
   const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject, scanSettings, values.view === 'design');
   let metadata = await api(url, 'meta');
+  if ((['review','mark-reviewed','review-save'].includes(command) || values.view === 'review') && metadata.changeReviewVersion !== 1)
+    fail('Restart the local viewer from this Cthru checkout to use Change Review.', 'VIEWER_MISMATCH');
   if (command === 'viewer' || command === 'scan') {
     const same = metadata.root && subject && path.relative(metadata.root, subject) === '';
     if (subject && (!same || (!started && command === 'scan')))
@@ -367,7 +377,7 @@ async function main() {
         selection: { kind: 'auto', id: values.selection },
         limit: 1,
       });
-      info.viewerUrl += '/' + selectionFragment(info.repositoryId, values.selection || 'repository', { view: values.view });
+      info.viewerUrl += '/' + selectionFragment(info.repositoryId, values.selection || 'repository', { view: values.view, request:values.request });
     }
     return info;
   }
@@ -383,6 +393,21 @@ async function main() {
     limit: integer(values.limit, 40, 1, 200),
   });
   switch (command) {
+    case 'review': {
+      const report = await call('change-review',{selectionId:values.selection,memberIds:values.member,
+        depth:integer(values.depth,1,1,2),offset:integer(values.offset,0,0,Number.MAX_SAFE_INTEGER),
+        limit:integer(values.limit,30,1,200),since:values.since,excerpts:values.excerpts,requestId:values.request,
+        ...(values.design && {design:JSON.parse(await input(values.design)),confirmRepository:values['confirm-repository']}),
+        revision:values.snapshot || info.snapshotRevision,stateRevision:values.state || info.stateRevision});
+      return values.markdown ? reviewMarkdown(report) : report;
+    }
+    case 'mark-reviewed':
+      return call('review-action',{action:'mark-reviewed',repositoryId:info.repositoryId,revision:values.snapshot || info.snapshotRevision,stateRevision:values.state || info.stateRevision});
+    case 'review-save': {
+      const action = JSON.parse(await input(argument));
+      if (!action.repositoryId || !action.snapshotRevision || !action.stateRevision) fail('Use the repositoryId, snapshotRevision and stateRevision from cthru review.');
+      return call('review-action',{...action,root:info.root,revision:action.snapshotRevision});
+    }
     case 'refresh':
       if (subject && path.relative(info.root, subject))
         fail('This repository is not active. Scan its path first.', 'REPOSITORY_MISMATCH');

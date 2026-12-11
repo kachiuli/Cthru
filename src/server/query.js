@@ -437,9 +437,26 @@ function searchableNodes(state, collection) {
     const searchable = items.map(item => (collection === 'endpoints'
       ? [item.kind, item.id, item.name, item.path, item.declarationKind].join('\n')
       : JSON.stringify(item)).toLowerCase());
-    cache.set(collection, { items, searchable });
+    cache.set(collection, {
+      items,
+      searchable,
+      searchableByRecord: new Map(items.map((item, index) => [item, searchable[index]])),
+    });
   }
   return cache.get(collection);
+}
+
+function searchRank(record, query, searchable) {
+  const names = [record.name, record.title].filter(Boolean).map(value => String(value));
+  const values = [...names, ...names.map(value => value.replace(/\.[^.]+$/, '')),
+    record.path, record.filePath, record.qualifiedName, record.id]
+    .filter(Boolean)
+    .map(value => String(value).toLowerCase());
+  if (values.some(value => value === query)) return 0;
+  if (values.some(value => value.startsWith(query))) return 1;
+  if (values.some(value => value.split(/[\\/.:#\s_-]+/).some(part => part === query))) return 2;
+  if (values.some(value => value.includes('/' + query) || value.includes(':' + query))) return 3;
+  return searchable.includes(query) ? 4 : Number.POSITIVE_INFINITY;
 }
 
 function analysisItems(state, collection, scope) {
@@ -667,6 +684,10 @@ export function queryWorkspace(state, request) {
     (request.collection === 'endpoints' || (request.collection === 'nodes' && query))
     ? searchableNodes(state, request.collection) : null;
   let records = index?.items ?? recordsFor(state, request, scope);
+  if (request.collection === 'endpoints' && request.boundaryOnly === true) {
+    const boundaries = new Set(['package','component','directory','group','file']);
+    records = records.filter(record => boundaries.has(record.kind));
+  }
   if (request.collection === 'evidence-links' && request.ruleId) {
     if (!state.rules.some((entry) => entry.rule.id === request.ruleId))
       throw new AgentAnalysisError(`Unknown rule ID ${request.ruleId}.`);
@@ -679,8 +700,14 @@ export function queryWorkspace(state, request) {
   }
   if (request.stale === true) records = records.filter((record) => record.stale === true);
   const available = records.length;
-  if (query) records = records.filter((record, position) =>
-    (index?.searchable[position] ?? JSON.stringify(record).toLowerCase()).includes(query));
+  if (query) {
+    records = records.map((record, position) => {
+      const searchable = index?.searchableByRecord.get(record) ?? JSON.stringify(record).toLowerCase();
+      return { record, position, rank: searchRank(record, query, searchable) };
+    }).filter(entry => Number.isFinite(entry.rank))
+      .sort((left, right) => left.rank - right.rank || left.position - right.position)
+      .map(entry => entry.record);
+  }
   const total = records.length;
   const candidates = records.slice(offset, offset + limit);
   const responseByteLimit = 512 * 1024;
