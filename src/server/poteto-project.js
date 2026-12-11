@@ -1,4 +1,5 @@
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import YAML from 'yaml';
 import { scanSettings } from './scan-settings.js';
@@ -51,10 +52,14 @@ export async function loadPotetoProject(root, snapshot, previous = null) {
   if (!header.present) return { ...header, rulesPath, rules: [] };
   if (!profile) return recoverPrevious({ previous, profilePath, rulesPath, profileRaw, errors });
   let authoritiesValid = true;
+  const authorityTexts = new Map();
+  const authorityDocuments = [];
   for (const authority of profile.authority) {
     const filename = path.join(canonicalRoot, ...authority.split('/'));
     try {
-      await assertAuthorityFile(canonicalRoot, filename, authority);
+      const text = await readAuthorityFile(canonicalRoot, filename, authority);
+      authorityTexts.set(authority, text);
+      authorityDocuments.push({ path: authority, fingerprint: contentFingerprint(text) });
     } catch (error) {
       authoritiesValid = false;
       errors.push(error.message);
@@ -71,9 +76,11 @@ export async function loadPotetoProject(root, snapshot, previous = null) {
       const filename = path.join(rulesPath, name);
       await assertLocalFile(canonicalRoot, filename, RULE_BYTES, `Poteto rule ${projectPath}`);
       diskRaw = await readFile(filename, 'utf8');
+      const rule = parseRule(diskRaw);
+      const authorityReview = reviewRuleAuthority(rule, profile, authorityTexts);
       const reusable = authoritiesValid && previousRules.find(
         (entry) => entry.source === 'project' && entry.projectPath === projectPath &&
-          entry.raw === diskRaw && !entry.stale &&
+          entry.raw === diskRaw && !entry.stale && sameAuthorityReview(entry.authorityReview, authorityReview) &&
           entry.evaluation?.evaluatedRevision === snapshot.revision
       );
       if (reusable) {
@@ -83,7 +90,6 @@ export async function loadPotetoProject(root, snapshot, previous = null) {
         rules.push({ ...reusable, diskRaw, filename });
         continue;
       }
-      const rule = parseRule(diskRaw);
       validateRuleSelectors(snapshot, rule);
       if (rules.some((entry) => entry.rule.id === rule.id)) throw new Error(`Duplicate rule ID ${rule.id}.`);
       rules.push({
@@ -96,6 +102,7 @@ export async function loadPotetoProject(root, snapshot, previous = null) {
         readOnly: true,
         projectPath,
         filename,
+        authorityReview,
         evaluation: evaluateRule(snapshot, rule),
       });
     } catch (error) {
@@ -120,6 +127,7 @@ export async function loadPotetoProject(root, snapshot, previous = null) {
     profilePath,
     rulesPath,
     profileRaw,
+    authorityDocuments,
     rules,
     errors,
   };
@@ -215,6 +223,7 @@ function resolveInstructions(ruleEntries, selectedPath, task, resolve, resolveCo
       reason: scope.reason,
       instruction: scope.status === 'applies' && !stale ? rule.instructions?.[task] ?? null : null,
       evidenceReferences: rule.evidence ?? [],
+      authorityReview: entry.authorityReview ?? [],
       source: entry.source ?? 'unknown',
       stale,
       matchedBy: scope.matchedBy,
@@ -284,16 +293,45 @@ async function assertLocalFile(root, filename, maxBytes, label) {
   if (!info.isFile() || info.size > maxBytes) throw new Error(`${label} exceeds its supported size.`);
 }
 
-async function assertAuthorityFile(root, filename, authority) {
+async function readAuthorityFile(root, filename, authority) {
   const label = `Authority document ${authority}`;
   await assertLocalFile(root, filename, 2 * 1024 * 1024, label);
   const bytes = await readFile(filename);
   if (bytes.includes(0)) throw new Error(`${label} is not a supported text file.`);
   try {
-    new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new Error(`${label} is not valid UTF-8 text.`);
   }
+}
+
+function contentFingerprint(text) {
+  return `sha256:${createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex')}`;
+}
+
+export function authorityPassageFingerprint(text, startLine, endLine = startLine) {
+  const lines = String(text).replaceAll('\r\n', '\n').split('\n');
+  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine)
+    throw new TypeError('Authority passage lines are invalid.');
+  if (startLine > lines.length || endLine > lines.length) return null;
+  return contentFingerprint(lines.slice(startLine - 1, endLine).join('\n'));
+}
+
+function reviewRuleAuthority(rule, profile, texts) {
+  return (rule.authority ?? []).map(citation => {
+    const declared = profile.authority.includes(citation.path);
+    const text = texts.get(citation.path);
+    const currentFingerprint = text
+      ? authorityPassageFingerprint(text, citation.startLine, citation.endLine)
+      : null;
+    const status = !declared ? 'undeclared' : !currentFingerprint ? 'missing' :
+      currentFingerprint === citation.fingerprint ? 'current' : 'changed';
+    return { ...citation, currentFingerprint, status };
+  });
+}
+
+function sameAuthorityReview(left = [], right = []) {
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function messages(error) {

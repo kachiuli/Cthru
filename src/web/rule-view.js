@@ -13,6 +13,16 @@ scope:
   exclude:
     - "**/*.test.js"
 rationale: Explain why this requirement matters.
+# Optional examples make the boundary readable to people and agents:
+# examples:
+#   allowed: [Use the public service interface.]
+#   forbidden: [Import the service implementation directly.]
+# An exact project-authority passage can be reviewed for drift:
+# authority:
+#   - path: docs/architecture.md
+#     startLine: 12
+#     endLine: 14
+#     fingerprint: sha256:<fingerprint shown after review>
 # Add a supported structural check when useful:
 # check:
 #   kind: forbid-import
@@ -376,6 +386,35 @@ function governedCheckCounts(evaluation, applied) {
   return { checked, unevaluated: Math.max(0, governed.size - checked) };
 }
 
+function renderRuleExamples(rule) {
+  const allowed = rule.examples?.allowed ?? [];
+  const forbidden = rule.examples?.forbidden ?? [];
+  if (!allowed.length && !forbidden.length) return '<span class="quiet">No examples recorded.</span>';
+  const items = (title, values, tone) => values.length
+    ? `<div><strong>${badge(title, tone)}</strong><ul>${values.map(value => `<li>${esc(value)}</li>`).join("")}</ul></div>` : "";
+  return `<div class="rule-examples">${items("Allowed", allowed, "green")}${items("Forbidden", forbidden, "red")}</div>`;
+}
+
+function renderAuthorityReview(entry) {
+  const reviews = entry.authorityReview ?? [];
+  if (!reviews.length) return '<span class="quiet">No exact authority passage linked.</span>';
+  return `<div class="authority-review">${reviews.map(item => {
+    const tone = item.status === 'current' ? 'green' : 'amber';
+    const message = item.status === 'current' ? 'Passage current' : item.status === 'changed'
+      ? 'Passage changed · review and replace the saved fingerprint to reaffirm'
+      : item.status === 'undeclared' ? 'Path is not declared by the project profile' : 'Passage is unavailable';
+    return `<div>${badge(message, tone)} <code>${esc(item.path)}:${item.startLine}-${item.endLine}</code>${item.currentFingerprint ? `<br><small>Current: ${esc(item.currentFingerprint)}</small>` : ''}</div>`;
+  }).join("")}</div>`;
+}
+
+function latestRuleRun(view, ruleId) {
+  const runs = (view.verificationRuns ?? []).filter(run => run.scope?.ruleIds?.includes(ruleId));
+  if (!runs.length) return '<span class="quiet">No recorded execution linked to this rule.</span>';
+  const run = [...runs].sort((a, b) => String(b.finishedAt ?? b.createdAt ?? '').localeCompare(String(a.finishedAt ?? a.createdAt ?? '')))[0];
+  const stale = run.stale || run.snapshotRevision !== view.snapshot?.revision || run.staleRuleIds?.includes(ruleId) || run.untrackedRuleIds?.includes(ruleId);
+  return `${badge(stale ? 'Older evidence' : words(run.status), stale ? 'amber' : run.status === 'passed' ? 'green' : 'red')} <code>${esc(run.command ?? run.id)}</code>`;
+}
+
 function renderRuleDetail(view, entry, options = {}) {
   if (!entry)
     return '<section class="panel"><p class="quiet">Create a rule to preview its scope against this snapshot.</p></section>';
@@ -389,13 +428,19 @@ function renderRuleDetail(view, entry, options = {}) {
   const confirmed = (evaluation.findings ?? []).filter((finding) => finding.status === "violation-found").length;
   const unresolved = (evaluation.findings ?? []).filter((finding) => finding.status === "unresolved").length;
   const checks = governedCheckCounts(evaluation, applied);
+  const recipients = projectRule
+    ? (view.potetoProject?.profile?.agents ?? []).map(words)
+    : ['Local workspace'];
+  const rolloutStage = projectRule
+    ? ({ advisory: 'Team advisory', new: 'New findings gate', all: 'Full gate' }[view.potetoProject?.profile?.ci] ?? 'Team advisory')
+    : 'Candidate';
   return `<section class="panel rule-detail">
     <header class="panel-head"><div><span class="eyebrow">${esc(rule.id)}</span><h2>${esc(rule.title)}</h2></div><div class="panel-actions">${button("Show scope on map", "scope-map", "map", "button", rule.id, "rule")}${button("Edit rule", "edit-rule", "pencil", "button primary", rule.id, "rule")}</div></header>
     <div class="rule-copy"><p>${esc(rule.requirement)}</p><div class="category-list">${categoryBadges(rule.categories)}${entry.stale ? badge("Last valid version", "amber") : ""}</div></div>
     ${entry.stale ? '<div class="notice warning"><strong>Current rule needs repair.</strong><p>Scope, checks, and findings below come from the last valid definition and are advisory until the rule file is repaired.</p></div>' : ''}
-    <section class="delivery-links"><strong>${projectRule ? 'Project requirement' : 'Local workspace rule'}</strong>${button("Who receives this rule?", "rule-delivery", "users", "button", rule.id, "rule")}</section>
+    <section class="delivery-links"><strong>${projectRule ? 'Project requirement' : 'Local workspace rule'}</strong><span>Rollout: ${esc(rolloutStage)}</span><span>Recipients: ${recipients.length ? esc(recipients.join(', ')) : 'none configured'}</span><span>${Object.keys(rule.instructions ?? {}).length ? `Guidance for ${esc(Object.keys(rule.instructions).join(', '))}` : 'No task-specific guidance'}</span>${button("Who receives this rule?", "rule-delivery", "users", "button", rule.id, "rule")}</section>
     <div class="rule-overview" aria-label="Rule evaluation summary"><div><span>Governed files</span><strong>${applied.length}</strong></div><div><span>Checked files</span><strong>${checks.checked}</strong></div><div class="${checks.unevaluated ? "warning" : ""}"><span>Not evaluated</span><strong>${checks.unevaluated}</strong></div><div><span>Excluded</span><strong>${excluded.length}</strong></div><div class="${confirmed ? "danger" : ""}"><span>Confirmed violation findings</span><strong>${confirmed}</strong></div><div class="${unresolved ? "warning" : ""}"><span>Unresolved findings</span><strong>${unresolved}</strong></div></div>
-    <dl class="kv"><div><dt>Rationale</dt><dd>${esc(rule.rationale)}</dd></div><div><dt>Rule file</dt><dd><code>${esc(path)}</code></dd></div><div><dt>Scope includes</dt><dd>${list(rule.include)}</dd></div><div><dt>Scope excludes</dt><dd>${list(rule.exclude)}</dd></div><div><dt>Structural check</dt><dd>${rule.check ? `${badge(words(rule.check.kind), "blue")}${list(rule.check.targets)}` : '<span class="quiet">No supported check. Scope still applies and evaluation is labelled Not evaluated.</span>'}</dd></div></dl>
+    <dl class="kv"><div><dt>Rationale</dt><dd>${esc(rule.rationale)}</dd></div><div><dt>Rule file</dt><dd><code>${esc(path)}</code></dd></div><div><dt>Scope includes</dt><dd>${list(rule.include)}</dd></div><div><dt>Scope excludes</dt><dd>${list(rule.exclude)}</dd></div><div><dt>Structural check</dt><dd>${rule.check ? `${badge(words(rule.check.kind), "blue")}${list(rule.check.targets)}` : '<span class="quiet">No supported check. Scope still applies and evaluation is labelled Not evaluated.</span>'}</dd></div><div><dt>Latest linked execution</dt><dd>${latestRuleRun(view, rule.id)}</dd></div><div><dt>Authority passage</dt><dd>${renderAuthorityReview(entry)}</dd></div><div><dt>Examples</dt><dd>${renderRuleExamples(rule)}</dd></div></dl>
     <section><h3>Scope result ${badge(entry.stale ? "Last valid result · needs repair" : evaluation.statusLabel ?? statusText(evaluation.status), entry.stale ? "amber" : statusTone(evaluation.status))}</h3><p class="quiet">Scope determines the files governed by the rule. Dependency targets remain context and do not enter scope automatically.</p>${renderScopeEntries(view, [...applied, ...excluded])}</section>
     <section><h3>Coverage by component</h3><p class="quiet">Partial coverage means only some members of the component are governed.</p>${renderCoverage(view, evaluation)}</section>
     <section><h3>Evaluation by file</h3>${renderEvaluations(view, evaluation.evaluations)}</section>
@@ -420,7 +465,8 @@ function renderMaintenanceFindings(view, title, collection, tone, empty) {
     const selectionKind = finding.selectionKind ?? (finding.edgeId ? "edge" : file ? "file" : null);
     const ruleAvailable = (view.rules ?? []).some((entry) => entry.rule.id === finding.ruleId);
     const label = finding.sourcePath ?? file?.path ?? selectionId ?? finding.ruleId ?? "Unavailable subject";
-    const detail = finding.message ?? finding.reason ?? finding.status ?? "";
+    const waiver = finding.waiver ? ` · Exception: ${finding.waiver.reason}${finding.waiver.owner ? ` · Owner ${finding.waiver.owner}` : ''}${finding.waiver.reviewAfter ? ` · Review ${finding.waiver.reviewAfter}` : ''}${finding.waiverStatus && finding.waiverStatus !== 'current' ? ` · ${words(finding.waiverStatus)}` : ''}` : '';
+    const detail = (finding.message ?? finding.reason ?? finding.status ?? "") + waiver;
     if (selectionId && selectionKind)
       return `<button type="button" class="maintenance-finding" ${action("locate", selectionId, selectionKind)}><span>${esc(label)}</span><small>${esc(detail)}</small></button>`;
     if (ruleAvailable)
@@ -436,6 +482,13 @@ function renderAuthority(view, authorities = []) {
     const file = byPath.get(authority);
     return file ? locate(authority, file.id, "file") : `<code>${esc(authority)}</code>`;
   }).join("");
+}
+
+function renderRollout(rollout) {
+  if (!rollout) return '';
+  const labels = { candidate: 'Candidate', advisory: 'Team advisory', new: 'New findings gate', all: 'Full gate' };
+  const steps = rollout.steps.map(step => `<li class="${esc(step.status)}">${badge(step.status === 'complete' ? 'Complete' : step.status === 'current' ? 'Current' : 'Later', step.status === 'complete' ? 'green' : step.status === 'current' ? 'blue' : 'slate')}<strong>${labels[step.id]}</strong></li>`).join('');
+  return `<section class="poteto-rollout"><h3>Rule rollout</h3><ol>${steps}</ol><p>${rollout.next ? `${rollout.promotionReady ? 'Ready to review promotion to' : 'Before promotion to'} <strong>${labels[rollout.next]}</strong>.` : 'Full enforcement is active.'}</p>${rollout.reasons?.length ? `<ul>${rollout.reasons.map(reason => `<li>${esc(reason)}</li>`).join('')}</ul>` : ''}</section>`;
 }
 
 export function renderProjectMaintenance(view, maintenance = { status: "idle" }) {
@@ -461,19 +514,19 @@ export function renderProjectMaintenance(view, maintenance = { status: "idle" })
   const potentialConflicts = result.potentialConflicts ?? { items: [], total: 0 };
   const conflictItems = [...maintenanceItems(conflicts), ...maintenanceItems(potentialConflicts)];
   const pages = [result.existing, result.introduced, result.resolved, result.uncertain,
-    result.unresolved, result.incompleteSubjects, conflicts, potentialConflicts];
-  const nextOffsets = pages.map((page) => page.nextOffset).filter(Number.isSafeInteger);
+    result.unresolved, result.incompleteSubjects, result.waiversNeedingReview, conflicts, potentialConflicts];
+  const nextOffsets = pages.filter(Boolean).map((page) => page.nextOffset).filter(Number.isSafeInteger);
   const nextOffset = nextOffsets.length ? Math.min(...nextOffsets) : null;
-  const offset = pages.find((page) => Number.isSafeInteger(page.offset))?.offset ?? maintenance.offset ?? 0;
-  const limit = pages.find((page) => Number.isSafeInteger(page.limit))?.limit ?? 200;
+  const offset = pages.find((page) => Number.isSafeInteger(page?.offset))?.offset ?? maintenance.offset ?? 0;
+  const limit = pages.find((page) => Number.isSafeInteger(page?.limit))?.limit ?? 200;
   const pageActions = offset || nextOffset !== null
     ? `<div class="maintenance-pagination"><button type="button" class="button" ${action("maintenance-page", String(Math.max(0, offset - limit)))} ${offset ? "" : "disabled"}>Previous results</button><span>Result offset ${offset.toLocaleString()}</span><button type="button" class="button" ${action("maintenance-page", String(nextOffset ?? offset))} ${nextOffset === null ? "disabled" : ""}>Next results</button></div>`
     : "";
-  return `${profileCard}<section class="panel maintenance-panel"><header class="panel-head"><div><span class="eyebrow">Project-wide maintenance</span><h2>Current gate and reviewed debt</h2><p class="quiet">These classifications use the same project snapshot and baseline as the headless check.</p></div>${badge(statusText(result.status), statusTone(result.status))}</header>
-    <div class="rule-overview maintenance-overview"><div><span>Accepted findings</span><strong>${Number(counts.existing ?? maintenanceTotal(result.existing) ?? 0)}</strong></div><div class="${Number(counts.introduced ?? 0) ? "danger" : ""}"><span>New findings</span><strong>${Number(counts.introduced ?? maintenanceTotal(result.introduced) ?? 0)}</strong></div><div><span>Resolved debt</span><strong>${Number(counts.resolved ?? maintenanceTotal(result.resolved) ?? 0)}</strong></div><div class="${Number(counts.uncertain ?? 0) ? "warning" : ""}"><span>Uncertain debt</span><strong>${Number(counts.uncertain ?? maintenanceTotal(result.uncertain) ?? 0)}</strong></div><div class="${Number(counts.unresolved ?? 0) ? "warning" : ""}"><span>Unresolved evidence</span><strong>${Number(counts.unresolved ?? maintenanceTotal(result.unresolved) ?? 0)}</strong></div><div class="${maintenanceTotal(conflicts) ? "danger" : ""}"><span>Rule conflicts</span><strong>${maintenanceTotal(conflicts)}</strong></div></div>
+  return `${profileCard}${renderRollout(result.rollout)}<section class="panel maintenance-panel"><header class="panel-head"><div><span class="eyebrow">Project-wide maintenance</span><h2>Current gate and reviewed debt</h2><p class="quiet">These classifications use the same project snapshot and baseline as the headless check.</p></div>${badge(statusText(result.status), statusTone(result.status))}</header>
+    <div class="rule-overview maintenance-overview"><div><span>Accepted findings</span><strong>${Number(counts.existing ?? maintenanceTotal(result.existing) ?? 0)}</strong></div><div class="${Number(counts.introduced ?? 0) ? "danger" : ""}"><span>New findings</span><strong>${Number(counts.introduced ?? maintenanceTotal(result.introduced) ?? 0)}</strong></div><div><span>Resolved debt</span><strong>${Number(counts.resolved ?? maintenanceTotal(result.resolved) ?? 0)}</strong></div><div class="${Number(counts.uncertain ?? 0) ? "warning" : ""}"><span>Uncertain debt</span><strong>${Number(counts.uncertain ?? maintenanceTotal(result.uncertain) ?? 0)}</strong></div><div class="${maintenanceTotal(result.waiversNeedingReview) ? "warning" : ""}"><span>Exceptions to review</span><strong>${maintenanceTotal(result.waiversNeedingReview)}</strong></div><div class="${Number(counts.unresolved ?? 0) ? "warning" : ""}"><span>Unresolved evidence</span><strong>${Number(counts.unresolved ?? maintenanceTotal(result.unresolved) ?? 0)}</strong></div><div class="${maintenanceTotal(conflicts) ? "danger" : ""}"><span>Rule conflicts</span><strong>${maintenanceTotal(conflicts)}</strong></div></div>
     ${maintenanceTotal(potentialConflicts) ? `<p>${maintenanceTotal(potentialConflicts)} potential ${maintenanceTotal(potentialConflicts) === 1 ? "conflict" : "conflicts"} involving future files.</p>` : ""}
     ${conflictItems.length ? `<div class="maintenance-conflicts">${conflictItems.map(renderConflict).join("")}</div>` : ""}
-    <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
+    <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Exceptions to review", result.waiversNeedingReview, "amber", "No exception review is due.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
 }
 
 export function renderRules(view, selectedRuleId, maintenance = { status: "idle" }, options = {}) {
@@ -483,7 +536,7 @@ export function renderRules(view, selectedRuleId, maintenance = { status: "idle"
   const errors = view.ruleErrors ?? [];
   return `<div class="rules-view">
     <div class="rules-maintenance">${renderProjectMaintenance(view, maintenance)}</div>
-    <section class="panel rule-list"><header class="panel-head"><div><h2>Requirements</h2><p class="quiet">${view.potetoProject?.profile ? 'Project profile · ' + esc(view.potetoProject.profile.projectId) : 'Local workspace rules'}</p></div><div class="panel-actions">${button("Use example", "example-rule", "file-plus-2")}${button("New rule", "new-rule", "plus", "button primary")}</div></header>
+    <section class="panel rule-list"><header class="panel-head"><div><h2>Requirements</h2><p class="quiet">${view.potetoProject?.profile ? 'Project profile · ' + esc(view.potetoProject.profile.projectId) : 'Local workspace rules'}</p></div><div class="panel-actions">${view.potetoProject?.profile ? '' : button("Preview project setup", "poteto-adoption-preview", "package-plus", "button", selected?.rule.id ?? '', "rule")}${button("Use example", "example-rule", "file-plus-2")}${button("New rule", "new-rule", "plus", "button primary")}</div></header>
       ${errors.length ? `<div class="notice">${badge("Refresh issue", "amber")}<ul>${errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul><p>The last usable rule remains visible. Correct the workspace file, then use Refresh.</p></div>` : ""}
       <div class="rule-rows">${
         entries.length

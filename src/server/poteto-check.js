@@ -79,7 +79,10 @@ function evaluatePoteto(context, options) {
       accepted.ruleFingerprint === item.ruleFingerprint
     );
   };
-  const existing = confirmed.filter(acceptedByCurrentRule);
+  const existing = confirmed.filter(acceptedByCurrentRule).map(item => {
+    const accepted = baselineById.get(item.id);
+    return { ...item, ...(accepted?.waiver ? { waiver: accepted.waiver, waiverStatus: waiverStatus(accepted.waiver) } : {}) };
+  });
   const introduced = confirmed.filter((item) => !acceptedByCurrentRule(item));
   const resolved = [];
   const uncertain = [];
@@ -131,6 +134,7 @@ function evaluatePoteto(context, options) {
   const policyConflict = conflicts.length > 0;
   const incomplete = coverageIncomplete || unresolved.length > 0 || incompleteSubjects.length > 0 || uncertain.length > 0;
   const stale = staleRecords(context.agentAnalysis);
+  const waiversNeedingReview = existing.filter(item => item.waiver && item.waiverStatus !== 'current');
   const collections = {
     confirmed,
     unresolved,
@@ -142,6 +146,7 @@ function evaluatePoteto(context, options) {
     conflicts,
     potentialConflicts,
     staleEvidence: stale,
+    waiversNeedingReview,
   };
   const status = policyConflict
     ? 'policy-conflict'
@@ -154,6 +159,10 @@ function evaluatePoteto(context, options) {
           : confirmed.length
             ? 'findings'
             : 'clear';
+  const rolloutOrder = ['candidate', 'advisory', 'new', 'all'];
+  const rolloutStage = profileId ? policy : 'candidate';
+  const rolloutIndex = rolloutOrder.indexOf(rolloutStage);
+  const promotionReady = !policyConflict && !incomplete;
   return {
     schemaVersion: 1,
     profileId,
@@ -164,6 +173,19 @@ function evaluatePoteto(context, options) {
     status,
     exitCode: enforced && policyConflict ? 2 : gateFailed ? 4 : enforced && incomplete ? 2 : 0,
     policyValid: !policyConflict,
+    rollout: {
+      stage: rolloutStage,
+      promotionReady,
+      next: rolloutIndex < rolloutOrder.length - 1 ? rolloutOrder[rolloutIndex + 1] : null,
+      reasons: [
+        ...(policyConflict ? ['Resolve contradictory rules.'] : []),
+        ...(incomplete ? ['Complete unresolved or missing structural evaluation.'] : []),
+      ],
+      steps: rolloutOrder.map((step, index) => ({
+        id: step,
+        status: index < rolloutIndex ? 'complete' : index === rolloutIndex ? 'current' : 'future',
+      })),
+    },
     baseline: {
       present: context.baseline !== null && context.baseline !== undefined,
       findings: baseline.findings.length,
@@ -419,7 +441,8 @@ function compareReviewedBaselines(baseValue, currentValue, profileId, options) {
   const currentById = new Map(current.findings.map((item) => [item.id, item]));
   const sameRecord = (left, right) =>
     left.ruleId === right.ruleId && left.sourcePath === right.sourcePath &&
-    (left.ruleFingerprint ?? null) === (right.ruleFingerprint ?? null);
+    (left.ruleFingerprint ?? null) === (right.ruleFingerprint ?? null) &&
+    JSON.stringify(left.waiver ?? null) === JSON.stringify(right.waiver ?? null);
   const record = (item, changeKind) => ({
     ...item,
     changeKind,
@@ -474,7 +497,8 @@ function unavailableBaselineComparison(reason) {
   };
 }
 
-async function gitChanges(root, since) {
+export async function gitChanges(root, base) {
+  const since = revision(base);
   let repositoryRoot;
   try {
     const { stdout } = await safeGit(root, ['rev-parse', '--show-toplevel'], { maxBuffer: 1024 * 1024 });
@@ -505,7 +529,7 @@ async function gitChanges(root, since) {
   }
 }
 
-async function safeGit(root, command, options = {}) {
+export async function safeGit(root, command, options = {}) {
   const filterConfig = await filterOverrides(root);
   return exec('git', ['-c', 'core.fsmonitor=false', ...filterConfig, '-C', root, ...command], {
     windowsHide: true,
@@ -861,11 +885,13 @@ function normalizeBaseline(value, profileId) {
         (typeof finding.ruleFingerprint !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(finding.ruleFingerprint))) {
       throw new PotetoCheckError(`Poteto baseline finding ${index} has an invalid rule fingerprint.`, 'POTETO_BASELINE');
     }
+    const waiver = normalizeWaiver(finding.waiver, index);
     return {
       id: finding.id,
       ruleId: finding.ruleId,
       sourcePath,
       ...(finding.ruleFingerprint ? { ruleFingerprint: finding.ruleFingerprint } : {}),
+      ...(waiver ? { waiver } : {}),
     };
   });
   if (value.profileId !== null && value.profileId !== undefined &&
@@ -877,6 +903,38 @@ function normalizeBaseline(value, profileId) {
     throw new PotetoCheckError('Poteto baseline snapshotRevision is invalid.', 'POTETO_BASELINE');
   }
   return { schemaVersion: 1, profileId: value.profileId ?? null, snapshotRevision: value.snapshotRevision ?? null, findings };
+}
+
+function normalizeWaiver(value, index) {
+  if (value === undefined) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new PotetoCheckError(`Poteto baseline finding ${index} waiver is invalid.`, 'POTETO_BASELINE');
+  const allowed = new Set(['reason', 'owner', 'approvedBy', 'issue', 'reviewAfter']);
+  const unknown = Object.keys(value).find(key => !allowed.has(key));
+  if (unknown) throw new PotetoCheckError(`Poteto baseline finding ${index} waiver has unknown field ${unknown}.`, 'POTETO_BASELINE');
+  const result = {};
+  for (const field of ['reason', 'owner', 'approvedBy', 'issue']) {
+    if (value[field] === undefined) continue;
+    if (typeof value[field] !== 'string' || !value[field].trim() || value[field].length > 2_000)
+      throw new PotetoCheckError(`Poteto baseline finding ${index} waiver ${field} is invalid.`, 'POTETO_BASELINE');
+    result[field] = value[field].trim();
+  }
+  if (value.reviewAfter !== undefined) {
+    const parsed = typeof value.reviewAfter === 'string' ? new Date(value.reviewAfter + 'T00:00:00Z') : null;
+    if (!parsed || !/^\d{4}-\d{2}-\d{2}$/.test(value.reviewAfter) || Number.isNaN(parsed.getTime()) ||
+        parsed.toISOString().slice(0, 10) !== value.reviewAfter)
+      throw new PotetoCheckError(`Poteto baseline finding ${index} waiver reviewAfter must be YYYY-MM-DD.`, 'POTETO_BASELINE');
+    result.reviewAfter = value.reviewAfter;
+  }
+  if (!result.reason) throw new PotetoCheckError(`Poteto baseline finding ${index} waiver needs a reason.`, 'POTETO_BASELINE');
+  return result;
+}
+
+function waiverStatus(waiver, now = new Date()) {
+  if (!waiver?.reviewAfter) return 'review-date-not-set';
+  const due = Date.parse(waiver.reviewAfter + 'T23:59:59Z');
+  if (due < now.getTime()) return 'review-overdue';
+  return due - now.getTime() <= 30 * 24 * 60 * 60 * 1000 ? 'review-soon' : 'current';
 }
 
 function baselinePath(value, label) {
@@ -941,7 +999,7 @@ function integer(value, fallback, minimum, maximum, name) {
 }
 
 function revision(value) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 500 || value.startsWith('-') || value.includes('\0'))
+  if (typeof value !== 'string' || !value.trim() || value.length > 500 || value.trim().startsWith('-') || value.includes('\0'))
     throw new PotetoCheckError('Review requires a valid Git base reference.');
   return value.trim();
 }

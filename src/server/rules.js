@@ -15,7 +15,7 @@ export const POTETO_TASKS = Object.freeze(['implement', 'review', 'test']);
 const COMPONENT_ROOTS = new Set(['src', 'app', 'lib', 'server', 'client', 'test', 'tests']);
 const RULE_FIELDS = new Set([
   'id', 'title', 'requirement', 'categories', 'category', 'scope', 'include', 'exclude',
-  'rationale', 'check', 'evidence', 'instructions',
+  'rationale', 'check', 'evidence', 'instructions', 'examples', 'authority',
 ]);
 const UNSAFE_FIELDS = new Set(['__proto__', 'prototype', 'constructor']);
 
@@ -104,6 +104,18 @@ export function parseRule(text) {
   }
 
   const evidence = normalizeStringList(value.evidence, 'evidence', errors, { optional: true });
+  let examples;
+  if (value.examples !== undefined) {
+    if (!isRecord(value.examples)) errors.push('examples must be an object.');
+    else {
+      rejectUnknownFields(value.examples, new Set(['allowed', 'forbidden']), 'examples', errors);
+      const allowed = normalizeStringList(value.examples.allowed, 'examples.allowed', errors, { optional: true });
+      const forbidden = normalizeStringList(value.examples.forbidden, 'examples.forbidden', errors, { optional: true });
+      if (!allowed.length && !forbidden.length) errors.push('examples must contain an allowed or forbidden example.');
+      examples = { allowed: [...new Set(allowed)], forbidden: [...new Set(forbidden)] };
+    }
+  }
+  const authority = normalizeAuthority(value.authority, errors);
   let instructions;
   if (value.instructions !== undefined) {
     if (!isRecord(value.instructions)) {
@@ -139,8 +151,43 @@ export function parseRule(text) {
     rationale: value.rationale.trim(),
     ...(check ? { check } : {}),
     ...(evidence.length > 0 ? { evidence: [...new Set(evidence)] } : {}),
+    ...(examples ? { examples } : {}),
+    ...(authority.length ? { authority } : {}),
     ...(instructions && Object.keys(instructions).length ? { instructions } : {}),
   };
+}
+
+function normalizeAuthority(value, errors) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    errors.push('authority must be an array.');
+    return [];
+  }
+  const seen = new Set();
+  return value.flatMap((item, index) => {
+    const field = `authority[${index}]`;
+    if (!isRecord(item)) {
+      errors.push(`${field} must be an object.`);
+      return [];
+    }
+    rejectUnknownFields(item, new Set(['path', 'startLine', 'endLine', 'fingerprint']), field, errors);
+    let filePath = '';
+    try { filePath = validRelativePath(item.path); }
+    catch (error) { errors.push(`${field}.path ${error.message}`); }
+    const startLine = Number(item.startLine);
+    const endLine = Number(item.endLine ?? startLine);
+    if (!Number.isSafeInteger(startLine) || startLine < 1) errors.push(`${field}.startLine must be a positive integer.`);
+    if (!Number.isSafeInteger(endLine) || endLine < startLine || endLine - startLine > 199)
+      errors.push(`${field}.endLine must be at or after startLine and cover at most 200 lines.`);
+    if (typeof item.fingerprint !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(item.fingerprint))
+      errors.push(`${field}.fingerprint must be a sha256 fingerprint.`);
+    const key = `${filePath}:${startLine}:${endLine}`;
+    if (seen.has(key)) errors.push(`${field} repeats an authority passage.`);
+    seen.add(key);
+    return filePath && Number.isSafeInteger(startLine) && Number.isSafeInteger(endLine)
+      ? [{ path: filePath, startLine, endLine, fingerprint: item.fingerprint }]
+      : [];
+  });
 }
 
 /** Resolve a saved rule for an existing or prospective repository-relative path. */

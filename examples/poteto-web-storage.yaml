@@ -2,6 +2,11 @@ id: web-storage
 title: Access storage through the service
 requirement: Web modules must use the storage service for persistent reads and writes.
 rationale: The service owns the storage implementation and exposes the supported operations.
+examples:
+  allowed:
+    - Import the public storage service and call its supported operations.
+  forbidden:
+    - Import a storage implementation file from the web application.
 categories: [Codebase, Static analysis]
 scope:
   include: ['apps/web/**/*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}']

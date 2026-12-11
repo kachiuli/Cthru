@@ -9,6 +9,14 @@ export interface PotetoFinding {
   edgeId?: string | null;
   selectionId?: string;
   selectionKind?: "edge" | "file" | "rule";
+  waiver?: {
+    reason: string;
+    owner?: string;
+    approvedBy?: string;
+    issue?: string;
+    reviewAfter?: string;
+  };
+  waiverStatus?: "current" | "review-soon" | "review-overdue" | "review-date-not-set";
 }
 
 export interface PotetoConflict {
@@ -42,6 +50,7 @@ export interface PotetoMaintenanceResult {
   uncertain: PotetoPage<PotetoFinding>;
   unresolved: PotetoPage<PotetoFinding>;
   incompleteSubjects: PotetoPage<PotetoFinding>;
+  waiversNeedingReview?: PotetoPage<PotetoFinding>;
   conflicts: PotetoPage<PotetoConflict>;
   potentialConflicts: PotetoPage<PotetoConflict>;
   sync?: {
@@ -53,6 +62,16 @@ export interface PotetoMaintenanceResult {
   snapshotRevision: string;
   scanSettings?: { budgetMiB: number; scope: string[] };
   scanSettingsSource?: { budgetMiB?: string; scope?: string };
+  rollout?: {
+    stage: "candidate" | "advisory" | "new" | "all";
+    promotionReady: boolean;
+    next: "advisory" | "new" | "all" | null;
+    reasons: string[];
+    steps: Array<{
+      id: "candidate" | "advisory" | "new" | "all";
+      status: "complete" | "current" | "future";
+    }>;
+  };
 }
 
 const statuses = new Set(["failed", "findings", "incomplete", "clear", "not-evaluated", "policy-conflict"]);
@@ -85,6 +104,7 @@ export function maintenancePresentation(value: unknown): PotetoMaintenanceResult
     uncertain: page<PotetoFinding>(value.uncertain, "uncertain findings"),
     unresolved: page<PotetoFinding>(value.unresolved, "unresolved findings"),
     incompleteSubjects: page<PotetoFinding>(value.incompleteSubjects, "incomplete subjects"),
+    waiversNeedingReview: page<PotetoFinding>(value.waiversNeedingReview ?? { items: [], total: 0 }, "exceptions needing review"),
     conflicts: page<PotetoConflict>(value.conflicts, "rule conflicts"),
     potentialConflicts: page<PotetoConflict>(value.potentialConflicts ?? { items: [], total: 0 }, "potential conflicts"),
   } as unknown as PotetoMaintenanceResult;

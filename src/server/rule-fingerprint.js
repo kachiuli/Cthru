@@ -19,6 +19,9 @@ export function governanceRuleFingerprint(entry) {
   if (!entry?.rule || entry.stale) return null;
   const content = {
     rule: entry.rule,
+    ...(entry.authorityReview?.length ? {authority: entry.authorityReview.map(({path,startLine,endLine,currentFingerprint,status}) => ({
+      path, startLine, endLine, currentFingerprint, status,
+    }))} : {}),
     included: [...(entry.evaluation?.included ?? [])].sort(),
     excluded: [...(entry.evaluation?.excluded ?? [])].sort(),
   };

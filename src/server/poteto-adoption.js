@@ -200,7 +200,10 @@ function entryRuleValue(entry) {
 
 function profileFingerprint(profile, rules) {
   const normalizedRules = [...rules]
-    .map(entry => [entryId(entry), entryRuleValue(entry)])
+    .map(entry => [entryId(entry), entryRuleValue(entry), (entry?.authorityReview ?? []).map(item => ({
+      path: item.path, startLine: item.startLine, endLine: item.endLine,
+      currentFingerprint: item.currentFingerprint ?? null, status: item.status ?? null,
+    }))])
     .sort(([left], [right]) => String(left).localeCompare(String(right)));
   return hash([profile, normalizedRules]);
 }

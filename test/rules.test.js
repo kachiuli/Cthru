@@ -88,6 +88,42 @@ test('component cards count confirmed and unresolved findings individually, incl
   }
 });
 
+test('rules preserve human examples and bounded authority citations', () => {
+  const fingerprint = 'sha256:' + 'a'.repeat(64);
+  const rule = parseRule(`${ruleText}\nexamples:\n  allowed: [Use the public scanner facade.]\n  forbidden: [Import scanner internals.]\nauthority:\n  - path: docs/architecture.md\n    startLine: 4\n    endLine: 6\n    fingerprint: ${fingerprint}\n`);
+  assert.deepEqual(rule.examples, {
+    allowed: ['Use the public scanner facade.'], forbidden: ['Import scanner internals.'],
+  });
+  assert.deepEqual(rule.authority, [{
+    path: 'docs/architecture.md', startLine: 4, endLine: 6, fingerprint,
+  }]);
+  assert.throws(() => parseRule(`${ruleText}\nauthority:\n  - path: ../outside.md\n    startLine: 0\n    fingerprint: nope\n`), RuleValidationError);
+});
+
+test('rule detail shows authority review, examples, recipients, check and latest evidence together', () => {
+  const rule = {
+    ...parseRule(ruleText),
+    examples: { allowed: ['Use the public analysis facade.'], forbidden: ['Import scanner internals.'] },
+    authority: [{ path: 'docs/architecture.md', startLine: 4, endLine: 4, fingerprint: 'sha256:' + 'a'.repeat(64) }],
+    instructions: { implement: 'Use the facade.' },
+  };
+  const view = {
+    snapshot, workspace: '/analysis/review',
+    verificationRuns: [{ id: 'run:one', command: 'npm test', status: 'passed', snapshotRevision: snapshot.revision,
+      scope: { ruleIds: [rule.id] }, stale: false, staleRuleIds: [], untrackedRuleIds: [] }],
+    rules: [{ name: 'boundary.yaml', rule, evaluation: evaluateRule(snapshot, rule),
+      authorityReview: [{ ...rule.authority[0], currentFingerprint: rule.authority[0].fingerprint, status: 'current' }] }],
+  };
+  const html = renderRules(view, rule.id);
+  assert.match(html, /Passage current/);
+  assert.match(html, /Use the public analysis facade/);
+  assert.match(html, /Import scanner internals/);
+  assert.match(html, /Guidance for implement/);
+  assert.match(html, /Rollout: Candidate/);
+  assert.match(html, /Recipients: Local workspace/);
+  assert.match(html, /npm test/);
+});
+
 test('rule coverage separates governed scope, checked files, findings, and readable dependency routes', () => {
   const rule = parseRule(ruleText);
   const evaluation = {
@@ -185,13 +221,23 @@ test('project maintenance separates reviewed debt, new findings, uncertainty, an
     scanSettingsSource: { budgetMiB: 'project', scope: 'project' },
     counts: { existing: 1, introduced: 2, resolved: 1, uncertain: 1, unresolved: 1 },
     confirmed: { items: [finding], total: 1 },
-    existing: { items: [{ ...finding, id: 'finding:existing', message: 'Accepted finding.' }], total: 1 },
+    existing: { items: [{ ...finding, id: 'finding:existing', message: 'Accepted finding.',
+      waiver: { reason: 'Migration in progress.', owner: 'storage-team', reviewAfter: '2020-01-01' },
+      waiverStatus: 'review-overdue' }], total: 1 },
     introduced: { items: [finding], total: 2, offset: 0, limit: 1, nextOffset: 1 },
     resolved: { items: [{ ...finding, id: 'finding:resolved', message: 'Resolved finding.' }], total: 1 },
     uncertain: { items: [{ id: 'finding:uncertain', ruleId: rule.id, sourcePath: 'src/removed.js', reason: 'Rule definition changed.' }], total: 1 },
     unresolved: { items: [{ ...finding, id: 'finding:unresolved', message: 'Target unavailable.' }], total: 1 },
     incompleteSubjects: { items: [], total: 0 },
+    waiversNeedingReview: { items: [{ ...finding, id: 'finding:existing', message: 'Accepted finding.',
+      waiver: { reason: 'Migration in progress.', owner: 'storage-team', reviewAfter: '2020-01-01' },
+      waiverStatus: 'review-overdue' }], total: 1 },
     conflicts: { items: [{ ruleIds: [rule.id, 'allow-server'], message: 'Requirements contradict.' }], total: 1 },
+    rollout: { stage: 'new', promotionReady: false, next: 'all', reasons: ['Resolve contradictory rules.'],
+      steps: [
+        { id: 'candidate', status: 'complete' }, { id: 'advisory', status: 'complete' },
+        { id: 'new', status: 'current' }, { id: 'all', status: 'future' },
+      ] },
     sync: { ok: false, files: [{ path: 'AGENTS.md' }] },
   };
   const html = renderProjectMaintenance(view, { status: 'ready', response });
@@ -200,6 +246,10 @@ test('project maintenance separates reviewed debt, new findings, uncertainty, an
   assert.match(html, /Gate failed/);
   assert.match(html, /Accepted findings<\/span><strong>1/);
   assert.match(html, /New findings<\/span><strong>2/);
+  assert.match(html, /Exceptions to review<\/span><strong>1/);
+  assert.match(html, /Owner storage-team/);
+  assert.match(html, /New findings gate/);
+  assert.match(html, /Before promotion to/);
   assert.match(html, /Requirements contradict/);
   assert.match(html, /Agent projections need synchronization/);
   assert.match(html, /96 MiB/);

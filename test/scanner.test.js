@@ -55,6 +55,42 @@ test("extracts files, declarations, exports, and typed dependency edges", async 
   assert.equal(snapshot.edges.find((edge) => edge.kind === "reexport").typeOnly, false);
 });
 
+test('parsed-fact cache reuses unchanged files while resolution follows current configuration', async (t) => {
+  const root = await repository(t);
+  await mkdir(path.join(root, 'src', 'a'), { recursive: true });
+  await mkdir(path.join(root, 'src', 'b'), { recursive: true });
+  await writeFile(path.join(root, 'src', 'a', 'value.ts'), 'export const value = "a";\n');
+  await writeFile(path.join(root, 'src', 'b', 'value.ts'), 'export const value = "b";\n');
+  await writeFile(path.join(root, 'src', 'app.ts'), 'import { value } from "@data/value"; export const current = value;\n');
+  const config = target => writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { baseUrl: '.', paths: { '@data/*': [`src/${target}/*`] } },
+  }));
+  const cache = new Map();
+  await config('a');
+  const first = await scan(root, { parseCache: cache });
+  const second = await scan(root, { parseCache: cache });
+  assert.equal(second.coverage.reusedParsedFiles, second.coverage.parsedFiles);
+  const withoutCacheMetric = snapshot => ({
+    ...snapshot, coverage: { ...snapshot.coverage, reusedParsedFiles: 0 },
+  });
+  assert.deepEqual(withoutCacheMetric(second), withoutCacheMetric(first),
+    'a warm scan must have the same structural outcome as a full parse');
+
+  await writeFile(path.join(root, 'src', 'app.ts'), 'import { value } from "@data/value"; export const current = value + "!";\n');
+  const edited = await scan(root, { parseCache: cache });
+  assert.equal(edited.coverage.reusedParsedFiles, edited.coverage.parsedFiles - 1);
+  await config('b');
+  const reconfigured = await scan(root, { parseCache: cache });
+  const edge = reconfigured.edges.find(item => item.from === 'src/app.ts');
+  assert.equal(edge.to, 'src/b/value.ts');
+  assert.equal(reconfigured.coverage.reusedParsedFiles, 0,
+    'compiler option changes invalidate reference facts while dependency resolution reruns');
+  const fullReconfigured = await scan(root);
+  assert.deepEqual(withoutCacheMetric(reconfigured), withoutCacheMetric(fullReconfigured),
+    'the conservative configuration path must match an uncached scan');
+  assert.ok(cache.size <= reconfigured.coverage.parsedFiles);
+});
+
 test("resolves tsconfig aliases and labels external and unresolved references", async (t) => {
   const root = await repository(t);
   await writeFile(

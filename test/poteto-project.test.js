@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   instructionsForPath,
   instructionsForPaths,
+  authorityPassageFingerprint,
   loadPotetoProject,
   parsePotetoProfile,
   PotetoProjectError,
@@ -82,6 +83,29 @@ ci: new
   assert.equal(excluded.matches.length, 0);
   assert.equal(excluded.excluded[0].instruction, null);
   assert.match(excluded.excluded[0].reason, /Excluded/);
+});
+
+test('authority passages keep project rules reviewable when guidance changes', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-passage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.poteto', 'rules'), { recursive: true });
+  await mkdir(path.join(root, 'docs'));
+  const authority = 'Overview\nWeb code uses the storage boundary.\nUnrelated notes.\n';
+  await writeFile(path.join(root, 'docs', 'architecture.md'), authority);
+  await writeFile(path.join(root, '.poteto', 'project.yaml'), `schemaVersion: 1\nprojectId: passage-project\nauthority: [docs/architecture.md]\nagents: [codex]\nci: advisory\n`);
+  const fingerprint = authorityPassageFingerprint(authority, 2, 2);
+  const rule = `${ruleText}examples:\n  allowed: [Import the public storage interface.]\n  forbidden: [Import a storage implementation file.]\nauthority:\n  - path: docs/architecture.md\n    startLine: 2\n    endLine: 2\n    fingerprint: ${fingerprint}\n`;
+  await writeFile(path.join(root, '.poteto', 'rules', 'web-storage.yaml'), rule);
+  let project = await loadPotetoProject(root, { ...snapshot, root });
+  assert.equal(project.rules[0].authorityReview[0].status, 'current');
+  assert.deepEqual(project.rules[0].rule.examples.allowed, ['Import the public storage interface.']);
+  assert.equal(instructionsForPath(snapshot, project.rules, 'apps/web/new.ts', 'implement').matches[0].authorityReview[0].status, 'current');
+
+  await writeFile(path.join(root, 'docs', 'architecture.md'), authority.replace('uses', 'may bypass'));
+  project = await loadPotetoProject(root, { ...snapshot, root }, project);
+  assert.equal(project.rules[0].stale, false, 'guidance drift is a review warning, not an invalid rule');
+  assert.equal(project.rules[0].authorityReview[0].status, 'changed');
+  assert.notEqual(project.rules[0].authorityReview[0].currentFingerprint, fingerprint);
 });
 
 test('profile parsing rejects unsafe adapters, fields, and authority paths', () => {

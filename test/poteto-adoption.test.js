@@ -13,7 +13,7 @@ import {
   checkPotetoSync,
   createFilePatch,
 } from '../src/server/poteto-adoption.js';
-import { loadPotetoProject } from '../src/server/poteto-project.js';
+import { authorityPassageFingerprint, loadPotetoProject } from '../src/server/poteto-project.js';
 import { parseRule } from '../src/server/rules.js';
 
 const exec = promisify(execFile);
@@ -167,6 +167,28 @@ test('adoption produces an idempotent patch that survives fresh clones and repor
   await applyPatch(firstClone, removal.patch);
   assert.equal(await readFile(path.join(firstClone, 'CLAUDE.md'), 'utf8'), '');
   assert.equal((await checkPotetoSync(codexContext)).ok, true);
+});
+
+test('changing a cited authority passage makes agent projections visibly stale', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-authority-sync-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.poteto', 'rules'), { recursive: true });
+  await mkdir(path.join(root, 'docs'));
+  const text = '# Architecture\nUse the storage service.\n';
+  await writeFile(path.join(root, 'package.json'), '{"name":"authority-sync"}\n');
+  await writeFile(path.join(root, 'docs', 'architecture.md'), text);
+  await writeFile(path.join(root, '.poteto', 'project.yaml'), 'schemaVersion: 1\nprojectId: authority-sync\nauthority: [docs/architecture.md]\nagents: [codex]\nci: advisory\n');
+  await writeFile(path.join(root, '.poteto', 'rules', 'web-storage.yaml'), `${ruleRaw}authority:\n  - path: docs/architecture.md\n    startLine: 2\n    endLine: 2\n    fingerprint: ${authorityPassageFingerprint(text, 2)}\n`);
+  const initial = await context(root);
+  const plan = await buildAdoptionPlan(initial);
+  await applyPatch(root, plan.patch);
+  assert.equal((await checkPotetoSync(await context(root))).ok, true);
+  await writeFile(path.join(root, 'docs', 'architecture.md'), text.replace('Use', 'Prefer'));
+  const changed = await context(root);
+  assert.equal(changed.rules[0].authorityReview[0].status, 'changed');
+  const sync = await checkPotetoSync(changed);
+  assert.equal(sync.ok, false);
+  assert.deepEqual(sync.files.map(file => file.path), ['AGENTS.md']);
 });
 
 test('adoption refuses to rewrite binary agent files and the patch renderer preserves missing newlines', async (t) => {

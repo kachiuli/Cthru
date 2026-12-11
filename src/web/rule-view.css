@@ -743,3 +743,11 @@
 .delivery-form .field:first-child { flex: 1 1 230px; min-width: 0; }
 .delivery-form select { padding: 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 .delivery-result dd, .delivery-result code { overflow-wrap: anywhere; }
+.poteto-rollout {
+  background: var(--panel, #fff);
+  border: 1px solid var(--line, #dce1e8);
+  border-radius: 14px;
+  padding: 1rem 1.2rem;
+}
+.poteto-rollout ol { display: flex; flex-wrap: wrap; gap: .7rem; list-style: none; padding: 0; }
+.poteto-rollout li { display: flex; align-items: center; gap: .4rem; }

@@ -57,12 +57,15 @@ test('check separates accepted debt, newly introduced findings, unresolved evide
   assert.equal(advisory.exitCode, 0);
   assert.equal(advisory.introduced.total, 1);
   assert.equal(advisory.confirmed.items[0].selectionKind, 'edge');
+  assert.equal(advisory.rollout.stage, 'advisory');
+  assert.equal(advisory.rollout.next, 'new');
 
   const baseline = capturePotetoBaseline(base);
   const accepted = potetoCheck({ ...base, baseline, project: { projectId: 'demo', ci: 'new' } });
   assert.equal(accepted.existing.total, 1);
   assert.equal(accepted.introduced.total, 0);
   assert.equal(accepted.gateFailed, false);
+  assert.equal(accepted.rollout.stage, 'new');
 
   const another = { ...violation, id: 'edge:other-target', sourceId: 'file:other', line: 2 };
   const changed = potetoCheck({ ...base, snapshot: subject([violation, another]), baseline, project: { projectId: 'demo', ci: 'new' } });
@@ -248,6 +251,23 @@ test('baseline reader is bounded and validates schema', async (t) => {
   );
   await writeFile(path.join(root, '.poteto', 'baseline.json'), '{"schemaVersion":2}');
   await assert.rejects(() => readPotetoBaseline(root), (error) => error instanceof PotetoCheckError && error.code === 'POTETO_BASELINE');
+});
+
+test('accepted debt carries reviewable exception ownership without silently expiring', () => {
+  const context = { snapshot: subject([violation]), rules: [boundary], project: { projectId: 'demo', ci: 'new' } };
+  const captured = capturePotetoBaseline(context);
+  captured.findings[0].waiver = {
+    reason: 'Migration is tracked separately.', owner: 'storage-team', approvedBy: 'architecture-review',
+    issue: 'ARCH-42', reviewAfter: '2020-01-01',
+  };
+  const result = potetoCheck({ ...context, baseline: captured });
+  assert.equal(result.gateFailed, false, 'expiry prompts review but does not silently change the approved gate');
+  assert.equal(result.existing.items[0].waiver.owner, 'storage-team');
+  assert.equal(result.existing.items[0].waiverStatus, 'review-overdue');
+  assert.equal(result.waiversNeedingReview.total, 1);
+  assert.throws(() => potetoCheck({ ...context, baseline: {
+    ...captured, findings: [{ ...captured.findings[0], waiver: { owner: 'nobody' } }],
+  } }), /waiver needs a reason/i);
 });
 
 test('captured baselines remain bounded and cannot waive another project findings', async (t) => {

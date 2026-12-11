@@ -91,6 +91,9 @@ export async function scan(requestedRoot, options = {}) {
   const maxAnalyzedFileBytes = positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES);
   const maxTotalAnalyzedBytes = positiveLimit(options.maxTotalAnalyzedBytes, MAX_TOTAL_ANALYZED_BYTES);
   const configuredConditions = normalizeCustomConditions(options.conditions);
+  const parseCache = options.parseCache instanceof Map ? options.parseCache : null;
+  const parseCacheLimit = positiveLimit(options.parseCacheLimit, 20_000);
+  const usedParseCacheKeys = new Set();
   const inScope = picomatch(options.scope ?? ["**"], { dot: true });
   const { root, warnings, discovered, collection, inventoryState } = await inventory(requestedRoot, options);
 
@@ -100,6 +103,7 @@ export async function scan(requestedRoot, options = {}) {
   const files = [];
   const referencesByFile = new Map();
   let analyzedBytes = 0;
+  let reusedParsedFiles = 0;
 
   for (const entry of discovered) {
     if (files.length % 32 === 0) progress?.({ phase: 'reading', completed: files.length, total: discovered.length });
@@ -144,14 +148,20 @@ export async function scan(requestedRoot, options = {}) {
               : "Skipped structural analysis because the file contains dense NUL bytes",
           });
         } else {
-          const sourceFile = ts.createSourceFile(
-            entry.relative,
-            source,
-            ts.ScriptTarget.Latest,
-            true,
-            supportedType[1],
+          const cacheKey = parseCache && JSON.stringify([
+            SCANNER_VERSION, entry.relative, hash, supportedType[1], {
+              ...serializableConfigContext(compilerContext),
+              options: compilerContext.config.options,
+              moduleResolutionProvenance: compilerContext.config.moduleResolutionProvenance,
+            },
+          ]);
+          const cached = cacheKey ? parseCache.get(cacheKey) : null;
+          if (cacheKey) usedParseCacheKeys.add(cacheKey);
+          if (cached) reusedParsedFiles++;
+          const sourceFile = cached ? null : ts.createSourceFile(
+            entry.relative, source, ts.ScriptTarget.Latest, true, supportedType[1],
           );
-          if (hasInvalidNul(source, sourceFile)) {
+          if (!cached && hasInvalidNul(source, sourceFile)) {
             file.supported = false;
             file.analysisStatus = "skipped-error";
             warnings.push({
@@ -161,18 +171,16 @@ export async function scan(requestedRoot, options = {}) {
             });
           } else {
             analyzedBytes += bytes.length;
-            file.lineCount = sourceFile.getLineStarts().length;
-            const extracted = extractDeclarations(sourceFile, entry.relative);
-            file.symbols = extracted.symbols;
-            file.exports = extracted.exports;
-            file.exportRecords = extracted.exportRecords;
-            file.parseDiagnostics = (sourceFile.parseDiagnostics ?? []).map((diagnostic) => ({
-              line: sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1,
-              message: ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-            }));
+            const facts = cached ?? extractedFileFacts(sourceFile, entry.relative, compilerContext);
+            file.lineCount = facts.lineCount;
+            file.symbols = facts.symbols;
+            file.exports = facts.exports;
+            file.exportRecords = facts.exportRecords;
+            file.parseDiagnostics = facts.parseDiagnostics;
             file.analysisComplete = file.parseDiagnostics.length === 0;
             file.analysisStatus = file.analysisComplete ? "parsed" : "partial";
-            referencesByFile.set(entry.relative, extractReferences(sourceFile, compilerContext));
+            referencesByFile.set(entry.relative, facts.references);
+            if (!cached && cacheKey) rememberParsedFacts(parseCache, cacheKey, facts, parseCacheLimit);
             for (const diagnostic of file.parseDiagnostics) {
               warnings.push({
                 code: "parse-diagnostic",
@@ -337,6 +345,7 @@ export async function scan(requestedRoot, options = {}) {
     uncertainModuleLoads: edges.filter(edge => edge.moduleLoad === "uncertain").length,
     computedReferences: edges.filter(edge => edge.computed).length,
     externalReferences: edges.filter(edge => edge.status === "external").length,
+    reusedParsedFiles,
   };
   const packages = [...packageDirectories]
     .map(([packagePath, details]) => ({
@@ -374,6 +383,9 @@ export async function scan(requestedRoot, options = {}) {
       "workspace-config-error",
     ].includes(warning.code));
 
+  if (parseCache) {
+    for (const key of parseCache.keys()) if (!usedParseCacheKeys.has(key)) parseCache.delete(key);
+  }
   return {
     root,
     name: packageDirectories.get(".")?.name ?? path.basename(root),
@@ -396,6 +408,26 @@ export async function scan(requestedRoot, options = {}) {
       && coverage.computedReferences === 0
       && coverage.uncertainModuleLoads === 0,
   };
+}
+
+function extractedFileFacts(sourceFile, filePath, compilerContext) {
+  const declarations = extractDeclarations(sourceFile, filePath);
+  return {
+    lineCount: sourceFile.getLineStarts().length,
+    symbols: declarations.symbols,
+    exports: declarations.exports,
+    exportRecords: declarations.exportRecords,
+    parseDiagnostics: (sourceFile.parseDiagnostics ?? []).map((diagnostic) => ({
+      line: sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1,
+      message: ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+    })),
+    references: extractReferences(sourceFile, compilerContext),
+  };
+}
+
+function rememberParsedFacts(cache, key, facts, limit) {
+  cache.set(key, facts);
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
 }
 
 /**
