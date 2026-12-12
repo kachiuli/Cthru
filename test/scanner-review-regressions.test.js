@@ -219,6 +219,84 @@ test("a compiler config does not claim excluded importers when no project refere
   assert.equal(snapshot.literalResolutionComplete, false);
 });
 
+test("a named TypeScript project supplies the configuration for files excluded by the main project", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-named-project-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "named-project", type: "module" }));
+  await write(root, "tsconfig.base.json", JSON.stringify({
+    compilerOptions: {
+      module: "ESNext", moduleResolution: "Bundler", baseUrl: ".",
+      paths: { "#fixture": ["src/fixture.ts"] },
+    },
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    extends: "./tsconfig.base.json",
+    include: ["src/**/*.ts"],
+    exclude: ["src/**/*.test.ts"],
+  }));
+  await write(root, "tsconfig.tests.json", JSON.stringify({
+    extends: "./tsconfig.base.json",
+    include: ["src/**/*.test.ts"],
+  }));
+  await write(root, "src/fixture.ts", "export const value = 1;\n");
+  await write(root, "src/fixture.test.ts", "import { value } from '#fixture'; export { value };\n");
+  await write(root, "tools/loose.ts", "import { value } from '#fixture'; export { value };\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find(candidate => candidate.specifier === "#fixture");
+  assert.equal(edge.to, "src/fixture.ts");
+  assert.equal(edge.resolutionKind, "tsconfig-path");
+  assert.equal(edge.configContext.path, "tsconfig.tests.json");
+  const loose = snapshot.edges.find(candidate => candidate.from === "tools/loose.ts");
+  assert.equal(loose.resolutionKind, "missing-config",
+    "a compiler-options-only base file is inheritance input, not an implicit project");
+});
+
+test("an options-only named project remains active when a later config references it", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-referenced-options-project-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "referenced-options", type: "module" }));
+  // Lexical discovery sees this file before tsconfig.json.
+  await write(root, "tsconfig.app.json", JSON.stringify({
+    compilerOptions: {
+      composite: true, module: "ESNext", moduleResolution: "Bundler", baseUrl: ".",
+      paths: { "#fixture": ["src/fixture.ts"] },
+    },
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    files: [], references: [{ path: "./tsconfig.app.json" }],
+  }));
+  await write(root, "src/fixture.ts", "export const value = 1;\n");
+  await write(root, "src/app.ts", "import { value } from '#fixture'; export { value };\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find(candidate => candidate.specifier === "#fixture");
+  assert.equal(edge.to, "src/fixture.ts");
+  assert.equal(edge.configContext.path, "tsconfig.app.json");
+});
+
+test("an unreferenced malformed named config cannot shadow the valid project", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-malformed-named-project-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, "package.json", JSON.stringify({ name: "malformed-project", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: {
+      module: "ESNext", moduleResolution: "Bundler", baseUrl: ".",
+      paths: { "#fixture": ["src/fixture.ts"] },
+    },
+  }));
+  await write(root, "src/tsconfig.base.json", "{ invalid json");
+  await write(root, "src/fixture.ts", "export const value = 1;\n");
+  await write(root, "src/app.ts", "import { value } from '#fixture'; export { value };\n");
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find(candidate => candidate.specifier === "#fixture");
+  assert.equal(edge.to, "src/fixture.ts");
+  assert.equal(edge.configContext.path, "tsconfig.json");
+  assert.ok(snapshot.warnings.some(warning =>
+    warning.code === "config-error" && warning.path === "src/tsconfig.base.json"));
+});
+
 test("project ownership follows explicit and inherited membership without choosing a conflicting sibling", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multi-project-reference-"));
   t.after(() => rm(root, { recursive: true, force: true }));
