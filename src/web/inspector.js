@@ -243,19 +243,30 @@ function relationshipContract(record, idx, { compact = false } = {}) {
   </div>`;
 }
 
-function agentRole(role, idx) {
+function agentRole(role, idx, item) {
   return `<section class="agent-role ${role.stale ? "stale" : ""}">
     <div class="row spread"><span class="fact-label agent"><span></span> Responsibility</span><span>${badge(words(role.basis), basisTone(role.basis))}${role.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
     <h3>${esc(role.title)}</h3><p class="role-responsibility">${esc(role.responsibility)}</p>
     ${interpretationDetails(role, idx, "Role")}
     ${role.dependencies?.length ? section("Relevant dependencies", linkedNodeList(role.dependencies, idx)) : ""}
     ${role.consumers?.length ? section("Known consumers", linkedNodeList(role.consumers, idx)) : ""}
+    ${role.stale ? `<div class="analysis-refresh"><strong>Explanation needs review</strong><p>Supporting source or rules changed. Prepare an updated request, let the coding agent submit current evidence, then choose <strong>Reload analysis</strong>.</p>${button("Prepare updated explanation", "agent-request", "copy", "subtle-button", item.id, item.kind)}</div>` : ""}
   </section>`;
 }
 
 function unexplainedResponsibility(item) {
   const subject = item.kind === "group" ? "feature" : item.kind;
   return `<section class="agent-empty responsibility-empty"><span>${icon("bot", 15)} Purpose not yet investigated</span><p>Cthru has structural facts for this ${esc(subject)}, but no source-backed responsibility has been submitted.</p>${button("Prepare explanation request", "agent-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
+}
+
+function unexplainedSymbol(item, hasContract) {
+  const heading = hasContract
+    ? "Responsibility not investigated"
+    : "Responsibility and runtime contract not investigated";
+  const detail = hasContract
+    ? "Known declaration facts and the source-backed contract remain available here."
+    : "The signature, location, declared inputs, output and dependencies below are extracted facts. They do not establish runtime behavior.";
+  return `<section class="agent-empty responsibility-empty symbol-investigation"><span>${icon("bot", 15)} ${esc(heading)}</span><p>${esc(detail)}</p>${button("Ask coding agent to explain this function", "agent-request", "copy", "subtle-button", item.id, item.kind)}<small>After the agent submits current source evidence, choose <strong>Reload analysis</strong> to show it here.</small></section>`;
 }
 
 function unexplainedConnection(item) {
@@ -547,7 +558,8 @@ function structuralFacts(item, idx, view, subjects) {
       "Declaration",
       `<pre class="signature">${esc(record.signature)}</pre>` +
         row("Technical name", record.qualifiedName || record.name) +
-        row("Declaration kind", words(record.kind)),
+        row("Declaration kind", words(record.kind)) +
+        row("Location", `${file.path}:${record.startLine}${record.endLine !== record.startLine ? `–${record.endLine}` : ""}`),
     );
     if (record.overloads?.length) {
       html += section(
@@ -812,7 +824,9 @@ export function inspector(view, item, idx) {
       : item.kind === "connection" && item.record.origin === "agent"
         ? agentConnection(item.record, idx)
         : role
-          ? agentRole(role, idx)
+          ? agentRole(role, idx, item)
+          : item.kind === "symbol"
+            ? unexplainedSymbol(item, contracts.hasContracts)
           : ["edge", "connection"].includes(item.kind)
             ? unexplainedConnection(item)
             : unexplainedResponsibility(item);
@@ -827,9 +841,12 @@ export function inspector(view, item, idx) {
         `<button type="button" class="relationship-link" ${action("select", relationship.id, "relationship")}>${badge(words(relationship.type), "blue")}<span>${esc(relationship.operation || relationship.description)}</span>${relationship.stale ? badge("Stale", "amber") : ""}</button>`,
     )
     .join("");
+  const unexplainedDeclaration = item.kind === "symbol" && !role;
   const structureFirst = item.kind === "edge" ||
     (item.kind === "connection" && item.record.origin !== "agent");
-  const mainContent = structureFirst
+  const mainContent = unexplainedDeclaration
+    ? `<div class="fact-label"><span></span> Known declaration</div>${facts}${primaryAnalysis}${contracts.hasContracts ? contracts.html : ""}`
+    : structureFirst
     ? `<div class="fact-label"><span></span> Dependency evidence</div>${facts}${relatedOperations}${primaryAnalysis}${contracts.html}`
     : `${primaryAnalysis}${contracts.hasContracts ? contracts.html : ""}` +
       `<div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}` +

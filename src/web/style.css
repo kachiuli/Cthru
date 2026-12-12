@@ -633,7 +633,7 @@ h1 {
   gap: 1px;
 }
 .zoom button {
-  font-size: 10px;
+  font-size: 12px;
 }
 .zoom .icon-button {
   width: 25px;
@@ -1599,7 +1599,7 @@ textarea {
   stroke: #f9faff;
   stroke-width: 4px;
   font:
-    9px Inter,
+    12px Inter,
     sans-serif;
   text-anchor: middle;
   opacity: 0.82;
@@ -1913,3 +1913,35 @@ marker#arrow-agent path {
 
 
 .metrics .metric-detail { grid-column: 1 / -1; color: var(--muted); }
+
+.welcome { padding: clamp(18px, 5vw, 62px); }
+.welcome p { margin: 14px 0; max-width: 64ch; }
+.alert { overflow-wrap: anywhere; }
+.alert[hidden] { display: none; }
+.map-frame { position: relative; }
+.map-frame .zoom {
+  position: absolute;
+  z-index: 3;
+  right: 8px;
+  top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  padding: 2px;
+}
+.map-frame.expanded { position: fixed; inset: 0; background: white; z-index: 50; }
+.map-frame.expanded #map-window, .map-frame.expanded #map-window .graph-viewport { height: 100dvh; }
+body:has(.map-frame.expanded) { overflow: hidden; }
+.source-code + .dialog-actions { flex-wrap: wrap; }
+@media (min-width: 1001px) {
+  main:has(.workbench) { padding-top: 15px; }
+  .page-head { margin-bottom: 12px; }
+  .page-head p { margin-top: 4px; }
+  .start-here.quick-start { padding: 3px 6px; margin-bottom: 6px; }
+  .metrics-toggle { margin-bottom: 8px; }
+  #map-window, #map-window .graph-viewport { min-height: 360px; height: clamp(360px, 100dvh - 398px, 680px); }
+}
+@media (max-width: 1000px) {
+  .workbench-views { position: sticky; top: 0; z-index: 5; }
+  .page-head h1 { overflow-wrap: anywhere; }
+}

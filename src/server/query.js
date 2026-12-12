@@ -466,8 +466,6 @@ function searchableNodes(state, collection) {
 }
 
 const SEARCH_PART_SEPARATOR = /[\\/.:#\s_-]/;
-const JSON_ESCAPED_SEARCH = /[\u0000-\u001f"\\\ud800-\udfff\u2028\u2029]/;
-
 function isSearchPart(value, query) {
   if (SEARCH_PART_SEPARATOR.test(query)) return false;
   let position = value.indexOf(query);
@@ -495,6 +493,11 @@ function searchRank(record, query, searchable) {
   if (values.some(value => isSearchPart(value, query))) return 2;
   if (values.some(value => value.includes('/' + query) || value.includes(':' + query))) return 3;
   return searchable.includes(query) ? 4 : Number.POSITIVE_INFINITY;
+}
+
+function repositorySearchQueries(query) {
+  const normalized = query.replaceAll('\\', '/').replace(/^\.\//, '');
+  return normalized && normalized !== query ? [query, normalized] : [query];
 }
 
 function analysisItems(state, collection, scope) {
@@ -693,6 +696,7 @@ export function workspaceMetadata(state) {
     scanSettings: snapshot.scanSettings,
     scanSettingsSource: snapshot.scanSettingsSource,
     scanElapsedMs: snapshot.scanElapsedMs,
+    scannedAt: snapshot.scannedAt,
     analysis: {
       groups: state.agentAnalysis.groups.length,
       roles: state.agentAnalysis.roles.length,
@@ -724,6 +728,7 @@ export function queryWorkspace(state, request) {
   const limit = integer(request.limit, 40, 1, 200, 'limit');
   const scope = selectionScope(state, request.selection);
   const query = clipped(request.query, 1_000).toLowerCase();
+  const searchQueries = repositorySearchQueries(query);
   const index = !scope && !request.kind && !request.stale &&
     (request.collection === 'endpoints' || (request.collection === 'nodes' && query))
     ? searchableNodes(state, request.collection) : null;
@@ -749,12 +754,12 @@ export function queryWorkspace(state, request) {
     // Keep stable order within each rank. Later results still count toward
     // pagination, but cannot displace an earlier match in the same bucket.
     const ranks = [[], [], [], [], []];
-    const cheapReject = request.collection !== 'endpoints' && !JSON_ESCAPED_SEARCH.test(query);
     total = 0;
     for (const record of records) {
       const searchable = index?.searchableByRecord.get(record) ?? JSON.stringify(record).toLowerCase();
-      if (cheapReject && !searchable.includes(query)) continue;
-      const bucket = ranks[searchRank(record, query, searchable)];
+      const rank = Math.min(...searchQueries.map(candidate => searchRank(record, candidate, searchable)));
+      if (rank === Number.POSITIVE_INFINITY) continue;
+      const bucket = ranks[rank];
       if (!bucket) continue;
       total++;
       if (bucket.length < offset + limit) bucket.push(record);

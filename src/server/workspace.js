@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, realpath, readdir, writeFile, unlink, stat } from 'node:fs/promises';
-import { atomicWrite, readAnalysis, writeAnalysis } from './analysis-store.js';
+import { archiveDamagedAnalysis, atomicWrite, readAnalysis, writeAnalysis } from './analysis-store.js';
 import os from 'node:os';
 import path from 'node:path';
 import { scanRepository, readSource, workingTreeRevision } from '../analysis/scanner.js';
@@ -267,18 +267,18 @@ export function createWorkspace(
     };
   }
 
-  async function scan(root, requestedSettings) {
+  async function scan(root, requestedSettings, repair = false) {
     const startedAt = Date.now();
     const update = (progress) => { scanProgress = { root, startedAt, ...progress }; };
     update({ phase: 'inventory' });
     try {
-      return await scanAndStore(root, requestedSettings, update);
+      return await scanAndStore(root, requestedSettings, update, repair);
     } finally {
       scanProgress = null;
     }
   }
 
-  async function scanAndStore(root, requestedSettings, onProgress) {
+  async function scanAndStore(root, requestedSettings, onProgress, repair = false) {
     if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
     const canonical = await realpath(path.resolve(root));
     // Check before creating storage, including when an ancestor of the workspace is selected.
@@ -301,7 +301,8 @@ export function createWorkspace(
     const ruleDir = path.join(folder, 'rules');
     await mkdir(ruleDir, { recursive: true });
     if (path.relative(ruleDir, await realpath(ruleDir)) !== '') throw new Error('Invalid rules directory.');
-    const previous = await readAnalysis(folder);
+    const recovered = repair ? await archiveDamagedAnalysis(folder) : null;
+    const previous = recovered?.state ?? await readAnalysis(folder);
     const header = await readProjectProfile(canonical);
     const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
     const startedAt = performance.now();
@@ -335,7 +336,7 @@ export function createWorkspace(
       digest((previous?.rules ?? []).map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.authorityReview])) ===
         digest(rules.map((entry) => [entry.name, entry.raw, entry.diskRaw, entry.stale, entry.authorityReview])) &&
       digest(previous?.potetoProject ?? null) === digest(potetoProject);
-    const candidate = withCacheState(
+    let candidate = withCacheState(
       {
         version: 2,
         repositoryId: repositoryId(snapshot),
@@ -352,8 +353,36 @@ export function createWorkspace(
         investigations: previous?.investigations ?? {},
         reviewMemory: previous?.reviewMemory,
       },
-      previous?.snapshot ?? null
+      recovered ? null : previous?.snapshot ?? null
     );
+    if (recovered) {
+      const makeStale = record => ({
+        ...record,
+        stale: true,
+        staleReasons: [...new Set([
+          ...(record.staleReasons ?? []),
+          'The structural snapshot was repaired. Reassess this interpretation against the rebuilt map.',
+        ])],
+      });
+      candidate = {
+        ...candidate,
+        stateRevision: nextStateRevision(),
+        agentAnalysis: Object.fromEntries(
+          Object.entries(candidate.agentAnalysis).map(([key, records]) => [key, records.map(makeStale)])
+        ),
+        explanations: Object.fromEntries(
+          Object.entries(candidate.explanations ?? {}).map(([key, entry]) => [key, { ...entry, stale: true }])
+        ),
+        validationErrors: [
+          ...(candidate.validationErrors ?? []),
+          {
+            at: new Date().toISOString(),
+            code: 'ANALYSIS_REPAIRED',
+            error: `Structural facts were rebuilt. The prior manifest is archived as ${recovered.archive}.`,
+          },
+        ].slice(-20),
+      };
+    }
     await writeAnalysis(folder, candidate, previous?.snapshot);
     await atomicWrite(lastFile, JSON.stringify({ root: canonical }));
     current = candidate;
@@ -478,6 +507,8 @@ export function createWorkspace(
     if (request.inventoryRevision !== undefined &&
         request.inventoryRevision !== (current.snapshot.inventoryRevision ?? current.snapshot.revision))
       throw new AgentAnalysisError('The file inventory changed. Reload the map and retry.', 'INVENTORY_STALE');
+    if (request.scannedAt !== undefined && request.scannedAt !== current.snapshot.scannedAt)
+      throw new AgentAnalysisError('The repository was rescanned. Reload the map and retry.', 'SCAN_STALE');
     if (request.stateRevision !== undefined && request.stateRevision !== current.stateRevision) {
       throw new AgentAnalysisError('Workspace state changed. Read current context and retry.', 'STATE_STALE');
     }
@@ -999,6 +1030,7 @@ export function createWorkspace(
     state,
     reloadRules,
     scan,
+    repair: (root, settings) => scan(root, settings, true),
     initialize,
     guard,
     saveRule,

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readAnalysis, writeAnalysis } from '../src/server/analysis-store.js';
+import { archiveDamagedAnalysis, readAnalysis, writeAnalysis } from '../src/server/analysis-store.js';
 
 test('large maps share immutable facts across edits, survive failed publication, and detect tampering', async t => {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'cthru-storage-'));
@@ -12,7 +12,11 @@ test('large maps share immutable facts across edits, survive failed publication,
     const exports = ['member' + i];
     return { path: 'file' + i, exports, exportRecords: exports };
   });
-  const before = { version: 2, snapshot: { files, edges: [], revision: '1' }, stateRevision: 'a' };
+  const before = {
+    version: 2,
+    snapshot: { files, edges: [], components: [], packages: [], revision: '1' },
+    stateRevision: 'a',
+  };
   const manifest = path.join(folder, 'analysis.json');
   await writeFile(manifest, JSON.stringify(before));
   assert.deepEqual(await readAnalysis(folder), before, 'legacy snapshots still load');
@@ -42,8 +46,12 @@ test('large maps share immutable facts across edits, survive failed publication,
   assert.deepEqual(await readAnalysis(folder), changed);
   const active = path.join(folder, (await blobs())[0]);
   await writeFile(active, '{}');
-  await assert.rejects(readAnalysis(folder), /integrity/);
+  await assert.rejects(readAnalysis(folder), /integrity.*cthru repair <repository-path>/i);
   await assert.rejects(writeAnalysis(folder, changed), /changed/);
   await rm(active);
-  await assert.rejects(readAnalysis(folder), /ENOENT|missing/);
+  await assert.rejects(readAnalysis(folder), /missing.*cthru repair <repository-path>/i);
+  const recovery = await archiveDamagedAnalysis(folder);
+  assert.match(recovery.archive, /^analysis-before-repair-/);
+  assert.equal(recovery.state.stateRevision, changed.stateRevision);
+  assert.ok((await readdir(folder)).includes(recovery.archive));
 });

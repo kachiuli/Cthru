@@ -83,6 +83,25 @@ test('an unexplained node keeps extracted structure visible and names the missin
   assert.match(html, /do not establish runtime communication/);
 });
 
+test('an unexplained function leads with usable declaration facts and one focused agent action', () => {
+  const { view, snapshot, analysis, clientSymbol } = fixture();
+  analysis.relationships = [];
+  clientSymbol.parameters = [{ name: 'session', type: 'Session' }];
+  const idx = buildIndex(snapshot, analysis);
+  const html = inspector(view, idx.getAny(clientSymbol.id), idx);
+  assert.match(html, /Known declaration/);
+  assert.match(html, /loadPrivateBooks\(\): Promise&lt;Book\[\]&gt;/);
+  assert.match(html, /apps\/web\/home\.ts:2–8/);
+  assert.match(html, /session/);
+  assert.match(html, /Promise&lt;Book\[\]&gt;/);
+  assert.match(html, /Responsibility and runtime contract not investigated/);
+  assert.match(html, /Ask coding agent to explain this function/);
+  assert.match(html, /Reload analysis/);
+  assert.equal((html.match(/data-action="agent-request"/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /No source-backed contract recorded/);
+  assert.ok(html.indexOf('Known declaration') < html.indexOf('Responsibility and runtime contract'));
+});
+
 test('the package inspector links skipped configuration in the selected area', () => {
   const { view, snapshot, analysis, client } = fixture();
   const config = { ...client, id: 'file:apps%2Fweb%2Ftsconfig.json', path: 'apps/web/tsconfig.json', symbols: [] };
@@ -118,6 +137,25 @@ test('responsibilities remain separate from endpoint-attributed contracts', () =
   assert.match(html, /apps\/api\/routes\.ts:3/);
   assert.match(html, /loadPrivateBooks\(\): Promise&lt;Book\[\]&gt;/);
   assert.ok(html.indexOf('<h4>Contracts</h4>') < html.indexOf('Extracted structure'));
+});
+
+test('a stale function explanation offers an explicit refresh workflow', () => {
+  const { view, snapshot, analysis, client, clientSymbol } = fixture();
+  analysis.relationships = [];
+  analysis.roles.push({
+    nodeId: clientSymbol.id,
+    title: 'Load private books',
+    responsibility: 'Loads saved private books.',
+    basis: 'inferred',
+    stale: true,
+    evidence: [{ fileId: client.id, startLine: 2, endLine: 8 }],
+  });
+  const idx = buildIndex(snapshot, analysis);
+  const html = inspector(view, idx.getAny(clientSymbol.id), idx);
+  assert.match(html, /Explanation needs review/);
+  assert.match(html, /Prepare updated explanation/);
+  assert.match(html, /Reload analysis/);
+  assert.match(html, /data-action="agent-request"/);
 });
 
 test('the target endpoint presents the same API record as a provided contract', () => {
@@ -189,7 +227,7 @@ test('imports remain investigated dependencies and never become contracts', () =
   });
   const idx = buildIndex(snapshot, analysis);
   const html = inspector(view, idx.getAny(clientSymbol.id), idx);
-  assert.match(html, /No source-backed contract recorded/);
+  assert.match(html, /Responsibility and runtime contract not investigated/);
   assert.match(html, /Investigated dependencies/);
   assert.match(html, /does not establish a runtime contract/);
   assert.doesNotMatch(html, />Uses</);
@@ -232,7 +270,7 @@ test('symbol contract relevance stays exact when both endpoints share a file', (
   assert.match(sourceHtml, /<strong>Calls<\/strong>/);
   assert.doesNotMatch(sourceHtml, /<strong>Internal<\/strong>/);
   const unrelatedHtml = inspector(view, idx.getAny(unrelated.id), idx);
-  assert.match(unrelatedHtml, /No source-backed contract recorded/);
+  assert.match(unrelatedHtml, /Responsibility and runtime contract not investigated/);
   assert.doesNotMatch(unrelatedHtml, /class="contract-member"/);
 });
 

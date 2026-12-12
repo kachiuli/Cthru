@@ -241,6 +241,45 @@ test('author stage stays separate from requirement-linked acceptance evidence', 
   assert.notEqual(stale.evidenceVerdict.status, 'verified');
 });
 
+test('a changed linked rule blocks verification until its current version is accepted', () => {
+  const doc = design();
+  doc.modules = [{ id: 'proposed:storage', name: 'Storage', path: 'src/storage' }];
+  doc.changes = [];
+  for (const key of Object.keys(doc.intent)) doc.intent[key] = '';
+  doc.governance = {
+    ruleIds: ['layers'],
+    ruleFingerprints: { layers: 'sha256:old-policy' },
+    exceptions: [],
+  };
+  const observed = catalog([]);
+  observed.rules = [{
+    id: 'layers', title: 'Layering', requirement: 'Keep storage behind its interface.',
+    fingerprint: 'sha256:current-policy', stale: false,
+    evaluation: {
+      status: 'no-violation-found', evaluatedRevision: observed.snapshotRevision,
+      findings: [], includedFileIds: [],
+    },
+  }];
+  const changed = designAction(doc, observed);
+  assert.equal(changed.results[0].status, 'implemented');
+  assert.equal(changed.governance.rules[0].linkStatus, 'changed');
+  assert.equal(changed.governance.rules[0].status, 'requires-review');
+  assert.equal(changed.evidenceVerdict.status, 'requires-review');
+  assert.match(changed.warnings.join(' '), /review and accept/i);
+
+  delete doc.governance.ruleFingerprints;
+  const legacy = designAction(doc, observed);
+  assert.equal(legacy.governance.rules[0].linkStatus, 'untracked');
+  assert.equal(legacy.evidenceVerdict.status, 'requires-review');
+  assert.match(legacy.warnings.join(' '), /without a saved rule fingerprint/i);
+
+  doc.governance.ruleFingerprints = {};
+  doc.governance.ruleFingerprints.layers = 'sha256:current-policy';
+  const accepted = designAction(doc, observed);
+  assert.equal(accepted.governance.rules[0].status, 'no-violation-found');
+  assert.equal(accepted.evidenceVerdict.status, 'verified');
+});
+
 test('acceptance evidence is tied to the exact requirement text it checked', () => {
   const doc = design(), observed = catalog([receipt]);
   doc.modules = [];

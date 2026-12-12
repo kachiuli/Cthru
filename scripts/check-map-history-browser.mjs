@@ -71,6 +71,7 @@ await writeFile(
     '  run(value: string) { return helper(createHash("sha1").update(value).digest("hex")); }',
     '}',
     'export function start(value: string) { return new Service().run(value); }',
+    ...Array.from({ length: 38 }, (_, i) => 'export function earlier' + i + '() {}'),
   ].join('\n'),
 );
 await writeFile(
@@ -272,6 +273,10 @@ try {
     0,
   );
   const externalRow = '#omitted-results button[data-kind=external][data-action=inspect-graph]';
+  await evaluate(`(() => {const filter=document.querySelector("#omitted-filter");
+    filter.value="external";filter.dispatchEvent(new Event("input",{bubbles:true}))})()`);
+  assert.ok(await evaluate(`!!document.querySelector(${JSON.stringify(externalRow)})`),
+    await evaluate('document.querySelector("#omitted-results").textContent.slice(0,220)'));
   const externalName = await evaluate(`document.querySelector(${JSON.stringify(externalRow)}).querySelector('strong').textContent`);
   await evaluate(`document.querySelector(${JSON.stringify(externalRow)}).click()`);
   await waitFor(
@@ -306,6 +311,9 @@ try {
   }
 
   const sourceButton = await evaluate(`!!document.querySelector('.inspector-body [data-action=source]')`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.arch-node')].some(el =>
+    el.dataset.nodeId === new URLSearchParams(location.hash.slice(1)).get('selection'))`), true,
+    'a selected function beyond the diagram limit is drawn');
   assert.equal(sourceButton, true);
   await evaluate(`document.querySelector('.inspector-body [data-action=source]').click()`);
   await waitFor(() => evaluate(`!!document.querySelector('.source-search input')`), 'source search');
@@ -320,6 +328,10 @@ try {
   await waitFor(() => evaluate('!!document.querySelector(".source-code [aria-current=line]")'), 'source hit');
   assert.equal(await evaluate('document.querySelector(".source-search input").value'), 'value');
   assert.match(await evaluate('document.querySelector(".source-head a").href'), /:44$/);
+  await evaluate(`(() => { const input = document.querySelector('.source-search input');
+    input.value = ''; input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  assert.equal(await evaluate('document.querySelectorAll(".dialog-actions [data-action=source]").length'), 2);
+  assert.match(await evaluate('document.querySelector(".source-head a").href'), /:46$/);
   await evaluate('document.querySelector("dialog [data-action=close]").click()');
 
   await evaluate(`document.querySelector('.workspace-menu summary').click(); document.querySelector('[data-action=scan-settings]').click()`);
@@ -328,6 +340,19 @@ try {
   await waitFor(() => evaluate('!document.querySelector("dialog[open]")'), 'scope update');
   assert.deepEqual(workspace.state().snapshot.scanSettings.scope,['{src,other}/**']);
   assert.equal(workspace.state().snapshot.coverage.parsedFiles,2);
+
+  await writeFile(path.join(sourceRoot,'later.js'), 'export const later = true;');
+  await workspace.refresh();
+  const agentScan = workspace.state().snapshot.scannedAt;
+  await evaluate('document.querySelector("[data-action=rescan]").click()');
+  await waitFor(() => workspace.state().snapshot.scannedAt !== agentScan &&
+    evaluate('document.querySelector("#notice").textContent.includes("rescanned")'), 'a coherent rescan after an agent inventory change');
+  assert.equal(workspace.state().snapshot.coverage.parsedFiles, 3);
+  const staleUrl = new URLSearchParams({repository: workspace.state().repositoryId,
+    selection: 'symbol:removed', focus: workspace.state().snapshot.files.find(f=>f.path==='src/app.ts').id});
+  await send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/#${staleUrl}`});
+  await waitFor(() => evaluate('!!document.querySelector("[data-action=retry-link]") && !!document.querySelector(".arch-node")'),
+    'a stale symbol link keeps a usable map and recovery actions');
 
   await evaluate('document.querySelector("[data-action=open]").click()');
   await waitFor(() => evaluate('!!document.querySelector("#open-form")'), 'open repository form');
@@ -366,13 +391,14 @@ try {
   );
   await evaluate(`document.querySelector('.start-here [data-action="new-rule"]').click()`);
   await waitFor(
-    () => evaluate(`document.querySelector('.rule-editor .editor-preview')?.textContent.includes('Draft scope')`),
-    'empty repository rule preview',
+    () => evaluate(`document.querySelector('.rule-editor .rule-starter')?.open`),
+    'guided rule editor',
   );
+  assert.ok(await evaluate(`document.querySelector('.rule-editor button[type=submit]').disabled`));
   await evaluate(`(() => {
     const form = document.querySelector('.rule-editor');
-    form.querySelector('summary').click();
     form.elements.draftTitle.value = 'Keep receipts direct';
+    form.elements.draftReason.value = 'Receipt retrieval must survive a service outage.';
     form.elements.draftRequirement.value = 'Checkout reads receipts directly.';
     form.elements.draftRequirement.dispatchEvent(new Event('input',{bubbles:true}));
     const confirm = window.confirm;
@@ -381,9 +407,18 @@ try {
       form.querySelector('[data-action=close]').click();
     } finally { window.confirm = confirm; }
   })()`);
-  assert.match(await evaluate(`document.querySelector('dialog[open] .rule-editor textarea').value`),
+  assert.match(await evaluate(`document.querySelector('dialog[open] .rule-editor textarea[name=raw]').value`),
     /id: keep-receipts-direct/);
-  await evaluate(`document.querySelector('.rule-editor').requestSubmit()`);
+  await evaluate(`document.querySelector('[data-editor-action=preview]').click()`);
+  await waitFor(() => evaluate(`document.querySelector('.rule-editor .editor-preview')?.textContent.includes('Draft scope')`),
+    'empty repository rule preview');
+  await evaluate(`(() => {
+    const confirm = window.confirm;
+    try {
+      window.confirm = message => message.includes('No files are covered');
+      document.querySelector('.rule-editor').requestSubmit();
+    } finally { window.confirm = confirm; }
+  })()`);
   await waitFor(
     () => evaluate(`!!document.querySelector('.rules-view [data-action="poteto-adoption-preview"]')`),
     'saved local rule and project setup action',
@@ -400,6 +435,76 @@ try {
   );
   assert.equal(await evaluate(`!!document.querySelector('.poteto-adoption-preview [data-download-adoption]')`), true);
   await evaluate('document.querySelector("dialog [data-action=close]").click()');
+
+  // Use the bundled sample for the actual split-statement path into Design.
+  await evaluate('document.querySelector("[data-action=open]").click()');
+  await evaluate('document.querySelector("dialog [data-action=open-sample]").click()');
+  await waitFor(() => evaluate('document.querySelector(".connections")?.textContent.includes("readReceipt")'), 'Checkout sample');
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const lens = name => click('[data-action=page][data-id="' + name + '"]');
+  await evaluate(`[...document.querySelectorAll('.edge-row-main')].find(el=>el.textContent.includes('readReceipt')).click()`);
+  await lens('Static analysis');
+  const link = await mapState();
+  assert.equal(link.lens, 'Static analysis');
+  await evaluate('window.beforeReload=true');
+  await send('Page.reload');
+  await waitFor(() => evaluate('!window.beforeReload && document.querySelector("[data-lens-list=selected-relations]")?.textContent.includes("readReceipt")'),
+    'reloaded link to connection in Static analysis');
+  assert.deepEqual(await mapState(), link);
+  await click('[data-action=new-rule]');
+  assert.deepEqual(await evaluate(`(() => {const {draftPaths,draftLens}=document.querySelector('.rule-editor').elements;
+    return [draftPaths.value,draftLens.value]})()`), ['checkout/checkout.js','Static analysis']);
+  await click('dialog [data-action=close]');
+  await click('[data-action=lens-context]');
+  await click('[data-action=new-rule]');
+  assert.match(await evaluate('document.querySelector("[name=draftPaths]").value'), /^\*\*\//);
+  await click('dialog [data-action=close]');
+  await lens('Architecture map');
+  await evaluate(`[...document.querySelectorAll('.inspector [data-kind=edge]')].find(el=>el.textContent.includes('readReceipt')).click()`);
+  await waitFor(async () => (await mapState()).selection.startsWith('edge:'), 'individual receipt import');
+  for (const entry of ['sidebar', 'row']) {
+    if (entry === 'sidebar') await lens('Architecture design');
+    else await click('.edge-row.chosen [data-action=design-connection]');
+    await waitFor(() => evaluate('!!document.querySelector("input[name=design-ref]:checked")'), 'selected import via ' + entry);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('input[name=design-ref]:checked')]
+      .map(x=>x.parentElement.querySelector('strong').textContent)`), ['readReceipt · Runtime import · line 2 · ../storage/storage.js']);
+    if (entry === 'sidebar') await lens('Architecture map');
+  }
+  await evaluate(`[...document.querySelectorAll('[data-plan-id]')].find(button=>button.textContent.includes('readReceipt')).click()`);
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('input[name=design-ref]:checked')]
+    .map(input=>input.value)`), [await evaluate(`[...document.querySelectorAll('[data-plan-id]')]
+      .find(button=>button.textContent.includes('readReceipt')).dataset.planId`)]);
+  await click('[data-design-action=select-all-references]');
+  await evaluate(`(() => {const filter=document.querySelector('[data-design-reference-filter]');
+    filter.value='readReceipt';filter.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  assert.match(await evaluate('document.querySelector("[data-design-reference-selection]").textContent'), /1 hidden selected/);
+  await click('[data-design-action=use-visible-references]');
+  assert.equal(await evaluate('document.querySelectorAll("input[name=design-ref]:checked").length'), 1);
+  await click('[data-design-action=preserve-references]');
+  await evaluate(`(() => {
+    const reason = document.querySelector('.design-popover [name=description]');
+    reason.value='keep receipt retrieval direct';
+    reason.dispatchEvent(new Event('input',{bubbles:true}));
+    const confirm = window.confirm;
+    window.confirm = () => false;
+    try {
+      reason.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      document.querySelector('.design-popover-backdrop').click();
+      document.querySelector('[data-action=page][data-id=Rules]').click();
+    }
+    finally {window.confirm=confirm;}
+  })()`);
+  assert.equal(await evaluate('document.querySelector(".design-popover [name=description]").value'), 'keep receipt retrieval direct');
+  await evaluate('document.querySelector(".design-popover").requestSubmit()');
+  await waitFor(() => evaluate('!document.querySelector(".design-popover")'), 'saved direct receipt decision');
+  await workspace.scan(emptyRoot);
+  await evaluate("window.dispatchEvent(new Event('focus'))");
+  await waitFor(() => evaluate('!!document.querySelector("#checkout-change:not([hidden])")'), 'another tab changed checkout');
+  await evaluate('window.confirm = () => false');
+  await click('[data-action=refresh]');
+  await waitFor(() => evaluate('!document.querySelector("[data-action=refresh]").disabled'), 'declined switch');
+  assert.ok(await evaluate('!!document.querySelector(".design-workspace")'), 'Keep the design after declining another checkout');
+  console.log('Verified lens deep links, connection rule subjects, both Design entry points, hidden selections and cancel protection.');
 
   console.log('Back and Forward restored map state. Search filters, source search, editor location, scan settings, hidden dependencies, and deferred declarations remained usable. An empty repository produced a proposed boundary, preservation note, and optional Poteto project patch preview.');
   await send('Browser.close').catch(() => {});

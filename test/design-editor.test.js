@@ -208,6 +208,35 @@ test('endpoint choices distinguish duplicate names with the shortest useful path
   assert.match(html, /run · Function/);
 });
 
+test('opposing design relationships use separate visual lanes', () => {
+  const positions = { [checkout.id]: { x: 35, y: 58 }, [storage.id]: { x: 293, y: 58 } };
+  const lanes = new Map();
+  const forward = renderDesignEdge({ id: 'forward', sourceId: checkout.id, targetId: storage.id,
+    operation: 'submitOrder', state: 'unchanged' }, positions, false, lanes);
+  const reverse = renderDesignEdge({ id: 'reverse', sourceId: storage.id, targetId: checkout.id,
+    operation: 'readReceipt', state: 'unchanged' }, positions, false, lanes);
+  assert.notEqual(forward.match(/<text x="([^"]+)" y="([^"]+)/)?.[0],
+    reverse.match(/<text x="([^"]+)" y="([^"]+)/)?.[0]);
+});
+
+test('overlapping routes across different node pairs receive separate rails and readable selected labels', () => {
+  const nodes = {
+    checkout: { x: 35, y: 58 }, check: { x: 293, y: 58 }, storage: { x: 551, y: 58 },
+  };
+  const lanes = new Map();
+  const routes = [
+    { id: 'check-checkout', sourceId: 'check', targetId: 'checkout', operation: 'checks checkout', state: 'unchanged' },
+    { id: 'check-storage', sourceId: 'check', targetId: 'storage', operation: 'checks storage', state: 'unchanged' },
+    { id: 'checkout-storage', sourceId: 'checkout', targetId: 'storage',
+      operation: '2 imports · submitOrder, readReceipt with preserved direct retrieval', state: 'unchanged' },
+  ].map((edge, index) => renderDesignEdge(edge, nodes, index === 2, lanes));
+  const paths = routes.map(html => html.match(/<path d="([^"]+)/)?.[1]);
+  assert.equal(new Set(paths).size, 3);
+  assert.match(routes[2], /<tspan/);
+  assert.match(routes[2], /submitOrder/);
+  assert.match(routes[2], /readReceipt/);
+});
+
 test('contract and verification citations expose readable source links', () => {
   const source = {
     id: 'file:checkout', kind: 'file', name: 'checkout.ts', path: 'src/checkout.ts', fileId: 'file:checkout',
@@ -401,6 +430,19 @@ test('selectively redirects one member of an aggregated dependency', () => {
 
   const changes = designProjection(design, catalog, 'changes');
   assert.deepEqual(changes.edges.map(edge => edge.state).sort(), ['redirected', 'removed']);
+});
+
+test('the dependency plan shows conflicts without changing the other operation', () => {
+  const design = orderServiceDesign();
+  const bundle = { state: 'unchanged', type: 'api', sourceId: checkout.id, targetId: storage.id,
+    refIds: [submit.id, receipt.id] };
+  const html = designReferenceInspector(bundle, catalog, design);
+  assert.match(html, /data-plan-id="edge:get-receipt"/);
+  assert.match(html, /design-change-state redirected/);
+  design.changes.push({ id: 'change:keep-order', kind: 'preserve', refIds: [submit.id] });
+  const conflict = designReferenceInspector(bundle, catalog, design);
+  assert.equal(conflict.match(/Conflicting decisions/g)?.length, 1);
+  assert.match(conflict, /data-plan-id="edge:get-receipt"/);
 });
 
 test('retiring a module hides its boundary but keeps every affected connection reviewable', () => {
@@ -610,6 +652,16 @@ test('finds an internal reference after progressive drill-down loads its child r
   assert.equal(findInternalReferenceEdge(expanded, checkout.id, refIds)?.id, 'bundle:child-route');
 });
 
+test('recovers internal reference identities from the catalog after returning to a collapsed parent', () => {
+  const area = { ...checkout, fileIds: ['file:checkout', 'file:helper'] };
+  const source = { id: 'file:checkout', kind: 'file', fileId: 'file:checkout', name: 'checkout.ts' };
+  const target = { id: 'file:helper', kind: 'file', fileId: 'file:helper', name: 'helper.ts' };
+  const ref = { id: 'edge:helper', sourceId: source.id, targetId: target.id, type: 'runtime-import' };
+  const subject = { ...catalog, nodes: [area, source, target], refs: [ref] };
+  const expanded = { nodes: [], allEdges: [{ id: 'bundle:helper', refIds: [ref.id] }] };
+  assert.equal(findInternalReferenceEdge(expanded, area.id, [], subject)?.id, 'bundle:helper');
+});
+
 test('offers an explicit binding when a proposed module path has ambiguous current matches', () => {
   const candidates = [
     { id: 'component:service-a', kind: 'component', name: 'Order Service A', path: 'src/order-service' },
@@ -627,6 +679,9 @@ test('offers an explicit binding when a proposed module path has ambiguous curre
   assert.match(html, /Several current architecture nodes share this proposed path/);
   assert.match(html, /Order Service A · Component · src\/order-service/);
   assert.match(html, /Order Service B · Directory · src\/order-service/);
+  assert.match(html, /2 identified candidates are shown first/);
+  assert.match(html, /data-design-reconciliation-page="previous"/);
+  assert.match(html, /data-design-reconciliation-page="next"/);
 });
 
 test('large catalogs stay bounded to the projected hierarchy and explicit search', () => {
@@ -643,8 +698,69 @@ test('large catalogs stay bounded to the projected hierarchy and explicit search
   assert.ok(normal.hiddenNodes > 400);
 
   const found = designEditorModel(large, design, 'proposed', base, 'file-49');
-  assert.ok(found.nodes.length <= 30);
-  assert.ok(found.nodes.every(node => node.name.includes('file-49')));
+  assert.ok(found.nodes.length <= 31);
+  assert.ok(found.nodes.some(node => node.id === 'proposed:order-service'),
+    'an authored module stays reachable while the observed map is filtered');
+  assert.ok(found.nodes.filter(node => node.id !== 'proposed:order-service')
+    .every(node => node.name.includes('file-49')));
+  assert.deepEqual(found.search, {
+    query: 'file-49', total: 11, matches: 11, neighbors: 0, neighborTotal: 0, incomplete: false,
+  });
+});
+
+test('filtered file endpoints keep their direct connection instead of projecting to a hidden parent', () => {
+  const app = { id: 'component:app', name: 'Application', kind: 'component', fileIds: ['file:a', 'file:b'] };
+  const a = { id: 'file:a', name: 'search-a.ts', path: 'src/search-a.ts', kind: 'file', fileId: 'file:a' };
+  const b = { id: 'file:b', name: 'search-b.ts', path: 'src/search-b.ts', kind: 'file', fileId: 'file:b' };
+  const edge = { id: 'edge:a-b', sourceId: a.id, targetId: b.id, type: 'runtime-import', kind: 'import' };
+  const subject = { ...catalog, nodes: [app, a, b], refs: [edge] };
+  const result = designEditorModel(subject, newDesign(subject), 'current', { nodes: [app] }, 'search-');
+  assert.ok(result.nodes.some(node => node.id === a.id));
+  assert.ok(result.nodes.some(node => node.id === b.id));
+  assert.ok(result.edges.some(item => item.sourceId === a.id && item.targetId === b.id));
+});
+
+test('later repository search pages become visible when their loaded limit grows', () => {
+  const nodes = Array.from({ length: 70 }, (_, index) => ({
+    id: 'file:match-' + index, name: 'search-result-' + index, kind: 'file',
+  }));
+  const subject = { ...catalog, nodes, refs: [] };
+  const first = designEditorModel(subject, newDesign(subject), 'current', { nodes: [] }, 'search-result-', '', 30);
+  const second = designEditorModel(subject, newDesign(subject), 'current', { nodes: [] }, 'search-result-', '', 60);
+  assert.equal(first.nodes.length, 30);
+  assert.equal(second.nodes.length, 60);
+  assert.equal(second.nodes.some(node => node.id === 'file:match-59'), true);
+  assert.equal(second.nodes.some(node => node.id === 'file:match-60'), false);
+  assert.equal(second.search.incomplete, true);
+});
+
+test('search reports the connected neighbors actually shown after canvas limits', () => {
+  const matches = Array.from({ length: 60 }, (_, index) => ({
+    id: 'file:match-node-' + index, name: 'searched-module-' + index, kind: 'file',
+  }));
+  const neighbors = Array.from({ length: 50 }, (_, index) => ({
+    id: 'file:neighbor-' + index, name: 'context-' + index, kind: 'file',
+  }));
+  const refs = neighbors.map((neighbor, index) => ({ id: 'edge:search-' + index,
+    sourceId: matches[index].id, targetId: neighbor.id, type: 'runtime-import' }));
+  const subject = { ...catalog, nodes: [...matches, ...neighbors], refs };
+  const result = designEditorModel(subject, newDesign(subject), 'current', { nodes: [] },
+    'searched-module-', '', 60);
+  assert.equal(result.nodes.length, 80);
+  assert.equal(result.search.matches, 60);
+  assert.equal(result.search.neighbors, 20);
+  assert.equal(result.search.neighborTotal, 50);
+});
+
+test('duplicate module names expose their paths in the design canvas model', () => {
+  const nodes = [
+    { id: 'file:root', name: 'scanner.js', path: 'src/scanner.js', kind: 'file' },
+    { id: 'file:analysis', name: 'scanner.js', path: 'src/analysis/scanner.js', kind: 'file' },
+  ];
+  const subject = { ...catalog, nodes, refs: [] };
+  const result = designEditorModel(subject, newDesign(subject), 'current', { nodes }, 'scanner.js');
+  assert.deepEqual(result.nodes.map(node => node.displayPath).sort(),
+    ['src/analysis/scanner.js', 'src/scanner.js']);
 });
 
 test('reconciles changed reference identities without hiding an unrelated reused ID', () => {
@@ -851,6 +967,10 @@ test('connection reference selection is deliberate for large bundles and survive
   const chosen = designReferenceInspector(item, subject, newDesign(subject), new Set([refs[3].id]));
   assert.match(chosen, /1 of 7 selected/);
   assert.equal((chosen.match(/ checked/g) ?? []).length, 1);
+  assert.match(chosen, /Use visible matches only/);
+  assert.match(chosen, /Dependency plan/);
+  assert.match(chosen, /Current route/);
+  assert.match(chosen, /Proposed route/);
 });
 
 test('redirect route validation rejects sentinel and explicit versions of the original route', () => {
@@ -908,6 +1028,32 @@ test('verification report separates structural progress from failed behavior evi
   assert.match(html, /data-requirement-fingerprint="sha256:receipt"/);
 });
 
+test('a structural match without a required behavior check says behavior remains untested', () => {
+  const html = designReportHtml({
+    summary: { total: 1, implemented: 1, percent: 100 },
+    evidenceVerdict: { status: 'verified' },
+    results: [{ id: 'change:route', kind: 'change', status: 'implemented', reason: 'The route exists.' }],
+    acceptanceChecks: [], agentResults: [], warnings: [], executions: [], reconciliation: { compatible: true },
+  }, newDesign(catalog, 'Structure only'), catalog);
+  assert.match(html, /Structure matched · behavior untested/);
+  assert.match(html, /Behavior untested · no required behavior check is linked/);
+  assert.match(html, /Structural matching does not establish runtime behavior/);
+});
+
+test('changed linked policy is adjacent to the evidence verdict and uses a review checkpoint', () => {
+  const html = designReportHtml({
+    summary: { total: 1, implemented: 1, percent: 100 },
+    evidenceVerdict: { status: 'requires-review' },
+    results: [], acceptanceChecks: [], agentResults: [], warnings: [], executions: [],
+    governance: { rules: [{ id: 'architecture', linkStatus: 'changed', status: 'requires-review',
+      reason: 'The linked rule definition changed.' }] },
+    reconciliation: { compatible: true },
+  }, newDesign(catalog, 'Policy review'), catalog);
+  assert.match(html, /Linked policy changed · review required/);
+  assert.match(html, /Record review checkpoint/);
+  assert.doesNotMatch(html, /Record verification checkpoint/);
+});
+
 
 test('saving unrelated edits leaves a changed Poteto link open for explicit review', () => {
   const doc = {governance:{ruleIds:[], exceptions:[]}, changes:[]};
@@ -927,4 +1073,24 @@ test('saving unrelated edits leaves a changed Poteto link open for explicit revi
   applyDesignGovernance(doc,form,catalog);
   assert.equal(doc.governance.ruleFingerprints.storage, 'after');
   assert.doesNotMatch(designGovernance(doc,catalog), /Linked rule changed/);
+});
+
+test('an older linked Poteto rule needs explicit review before its fingerprint is accepted', () => {
+  const doc = {governance:{ruleIds:['storage'], exceptions:[]}, changes:[]};
+  const rule = {id:'storage', fingerprint:'current', title:'Storage', requirement:'Keep storage private.',
+    categories:['Codebase'], evaluation:{includedFileIds:['file:checkout%2Fa.ts']}};
+  const catalog = {rules:[rule]};
+  let accepted = false;
+  const form = {querySelectorAll: q => q.includes('ruleId') || (q.includes('acceptRule') && accepted)
+    ? [{value:'storage'}] : []};
+  assert.match(designGovernance(doc,catalog), /older link does not record which rule version/i);
+  assert.doesNotMatch(designGovernance({governance:{ruleIds:[],exceptions:[]}},catalog),
+    /older link does not record/, 'an available rule is not an older link until the design links it');
+  applyDesignGovernance(doc,form,catalog);
+  assert.equal(doc.governance.ruleFingerprints, undefined,
+    'saving another governance field must not silently certify an older link');
+  accepted = true;
+  applyDesignGovernance(doc,form,catalog);
+  assert.equal(doc.governance.ruleFingerprints.storage, 'current');
+  assert.doesNotMatch(designGovernance(doc,catalog), /Linked rule needs review/);
 });

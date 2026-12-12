@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
+import { splitSourceLines } from '../source-lines.js';
 import { parseRule } from './rules.js';
 
 const PROFILE_PATH = '.poteto/project.yaml';
@@ -230,33 +231,51 @@ function projectionBlock(profile, profileHash, agent) {
   ].join('\n');
 }
 
+function managedBlock(current) {
+  const starts = [];
+  const ends = [];
+  let index = current.indexOf(BEGIN);
+  while (index >= 0) {
+    starts.push(index);
+    index = current.indexOf(BEGIN, index + BEGIN.length);
+  }
+  index = current.indexOf(END);
+  while (index >= 0) {
+    ends.push(index);
+    index = current.indexOf(END, index + END.length);
+  }
+  if (!starts.length && !ends.length) return null;
+  if (starts.length !== 1 || ends.length !== 1 || ends[0] < starts[0]) {
+    const locations = (name, offsets) => offsets.length
+      ? `${name} marker${offsets.length === 1 ? '' : 's'} at line${offsets.length === 1 ? '' : 's'} ` +
+        offsets.map(offset => splitSourceLines(current.slice(0, offset)).length).join(', ')
+      : `no ${name} marker`;
+    throw new PotetoAdoptionError('The existing Poteto managed block is malformed or duplicated. Found ' +
+      locations('begin', starts) + ' and ' + locations('end', ends) +
+      '. Keep one begin marker before one end marker.');
+  }
+  return { start: starts[0], end: ends[0] + END.length };
+}
+
 function projectTextWithBlock(current, block) {
   const existing = current ?? '';
   const newline = existing.includes('\r\n') ? '\r\n' : '\n';
-  const starts = [...existing.matchAll(new RegExp(BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'))];
-  const ends = [...existing.matchAll(new RegExp(END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'))];
-  if (starts.length !== ends.length || starts.length > 1)
-    throw new PotetoAdoptionError('The existing Poteto managed block is malformed or duplicated.');
+  const managed = managedBlock(existing);
   const rendered = block.replaceAll('\n', newline);
-  if (!starts.length) {
+  if (!managed) {
     if (!existing) return rendered + newline;
     const separator = /\r?\n$/.test(existing) ? newline : newline + newline;
     return existing + separator + rendered + newline;
   }
-  const start = starts[0].index;
-  const end = ends[0].index + END.length;
-  return existing.slice(0, start) + rendered + existing.slice(end);
+  return existing.slice(0, managed.start) + rendered + existing.slice(managed.end);
 }
 
 function projectTextWithoutBlock(current) {
   if (current === null) return null;
-  const start = current.indexOf(BEGIN);
-  const end = current.indexOf(END);
-  if (start < 0 && end < 0) return current;
-  if (start < 0 || end < start || current.indexOf(BEGIN, start + BEGIN.length) >= 0 || current.indexOf(END, end + END.length) >= 0)
-    throw new PotetoAdoptionError('The existing Poteto managed block is malformed or duplicated.');
-  let before = current.slice(0, start);
-  let after = current.slice(end + END.length);
+  const managed = managedBlock(current);
+  if (!managed) return current;
+  let before = current.slice(0, managed.start);
+  let after = current.slice(managed.end);
   if (!(before + after).trim()) return '';
   const newline = current.includes('\r\n') ? '\r\n' : '\n';
   if (before.endsWith(newline + newline) && after.startsWith(newline)) before = before.slice(0, -newline.length);

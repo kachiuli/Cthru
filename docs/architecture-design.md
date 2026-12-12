@@ -25,6 +25,8 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 | `bindings` | Explicit user resolutions from an older node or dependency ID to its selected current ID. |
 | `referenceApprovals` | The compact dependency signature explicitly approved for a reviewed reference. The original `baseline.refs` record remains unchanged so the document keeps its history. |
 
+Select an individual reference in Explore before entering Design to carry just that reference across. In **Dependency plan**, click an operation to select it alone. You can also check several rows. The filter keeps prior selections and shows how many are hidden. Choose **Use visible matches only** before acting to replace that selection. Edit or revert an existing decision before giving the same reference another instruction. On narrow screens use **Edit & verify** to reveal the tools and **Map** or **Details** to move to the selected item.
+
 The `refIds` on a change select the exact underlying observed references affected by that change. Redirect endpoints describe the new route. Omitting one endpoint preserves its original endpoint. A `null` endpoint records an unresolved decision and remains valid in a draft. Additions and redirects can specify a purpose in `description`, plus `inputs`, `outputs`, `effects` and `errors`. Verification checks these expectations against current evidence. A structural import alone establishes only the route.
 
 ## Reshaping module boundaries
@@ -41,7 +43,7 @@ Use **Current** to confirm the observed module still exists. **Proposed** hides 
 
 Combining modules does not silently redirect every dependency. Keep individual dependency additions, removals and redirects explicit when their routes must change. This preserves selective operations such as one API request within an aggregated connection.
 
-Verification treats the structural and semantic parts separately. Cthru can confirm whether an old boundary remains and whether the destination exists when scan coverage is complete. Responsibility transfer and preserved behaviour still require current source-backed interpretation or linked execution evidence.
+Verification treats structural, semantic and executed evidence separately. Cthru can confirm whether an old boundary remains and whether the destination exists when scan coverage is complete. A current source-backed assessment can support a responsibility or broad intent. A linked execution proves only its named behavior on the recorded source. Authors can make that execution a required acceptance check for the exact architectural requirement it covers. A passing narrow check does not certify a broader objective, and Cthru reports the remaining semantic requirement separately.
 
 Every nonempty objective appears as `intent:objective`, including designs with concrete changes. Design-wide constraints and preserved behaviour appear as `intent:constraints` and `intent:preserve`. An agent can assess these requirements using current source evidence. Open questions appear as `intent:questions` until the design is refined. Readiness warnings identify missing decisions, and drafts can be saved at any point.
 
@@ -82,6 +84,8 @@ A matching filename or module name alone does not establish implementation. Stru
 One observed path cannot silently satisfy multiple active proposed modules. If two proposed modules claim the same path, both remain at **Requires review** until the author resolves their ownership. This keeps implementation progress from double-counting one observed boundary.
 
 ## Agent portability
+
+**Rescan & verify** brings the result into view with outstanding requirements first. A structural checkpoint records a route match when no required behavior check is linked. To check behavior, link the relevant test case and its recorded run. When work remains, choose **Generate follow-up prompt** in the report to include unresolved decisions and failed checks.
 
 A coding agent can validate and inspect a design without the browser. The design contains the architectural objective, selected references, requested endpoints, preserved behaviour, rule IDs and prior verification. Generated prompts omit layout fields. The attachment step checks the design, source and workspace revisions. New assessments also carry an `assessmentFingerprint` covering the assessed requirement, cited source and linked rules. On reopening, Cthru uses this fingerprint and checks the current citation ranges. Refined prompts and older assessments retain their revision-based checks.
 

@@ -40,6 +40,13 @@ function fingerprint(record) {
   return digest(support);
 }
 
+function evidenceStatus(record) {
+  if (!record) return 'unavailable';
+  if (record.basis === 'unresolved' || ['unresolved', 'not-evaluated'].includes(record.assessment))
+    return 'unresolved';
+  return record.evidence?.length ? 'supported' : 'missing-citations';
+}
+
 function edgeRow(edge) {
   const names = edge.bindings.map(dependencyBindingLabel).sort();
   const type = dependencyTypeLabel(edge);
@@ -356,16 +363,37 @@ export function reviewNotes(state) {
         ? 'needs review'
         : 'current';
   };
+  const currentResult = (step) => {
+    const current = byId.get(step.id);
+    return {
+      ...step,
+      status: validity(step),
+      evidenceStatus: evidenceStatus(current),
+      ...(current?.basis ? { basis: current.basis } : {}),
+      ...(current?.assessment ? { assessment: current.assessment } : {}),
+    };
+  };
+  const answerStatus = (request, results) => {
+    if (!request.outcome || request.outcome === 'open') return 'open';
+    const current = results.filter(result => result.status === 'current');
+    if (request.outcome === 'supported')
+      return current.some(result => result.evidenceStatus === 'supported') ? 'current' : 'needs review';
+    if (request.outcome === 'no-supported-connection')
+      return current.some(result => result.evidenceStatus === 'unresolved') ? 'current' : 'needs review';
+    return current.length || !(request.results ?? []).length ? 'current' : 'needs review';
+  };
   return {
     workflows: memory.workflows.map((flow) => ({
       ...flow,
-      steps: flow.steps.map((step) => ({ ...step, status: validity(step) })),
+      steps: flow.steps.map(currentResult),
     })),
     requests: memory.requests.map((saved) => {
       const item = reconcileSelection(state, saved, available);
+      const results = (item.results ?? []).map(currentResult);
       return {
         ...item,
-        results: (item.results ?? []).map((r) => ({ ...r, status: validity(r) })),
+        results,
+        answerStatus: answerStatus(item, results),
       };
     }),
     endorsements: memory.endorsements.map((item) => ({ ...item, status: validity(item) })),
@@ -393,6 +421,9 @@ export function updateReviewMemory(state, input, gitCommit = null) {
       id,
       title: record.operation || record.title || record.description || record.testCase || record.ruleId || id,
       fingerprint: fingerprint(record),
+      evidenceStatus: evidenceStatus(record),
+      ...(record.basis ? { basis: record.basis } : {}),
+      ...(record.assessment ? { assessment: record.assessment } : {}),
     };
   };
   const at = now();
@@ -529,6 +560,9 @@ export function updateReviewMemory(state, input, gitCommit = null) {
         if (!relevant)
           invalid('Supporting analysis ' + ref.id + ' does not apply to the investigated selection.');
       }
+      if (input.outcome === 'supported' && !results.some(({ id }) =>
+        evidenceStatus(byId.get(id)) === 'supported'))
+        invalid('Link current affirmative analysis with source citations to a supported answer. Unresolved or unevaluated evidence can support a partial answer.');
       if (input.outcome === 'no-supported-connection' && !results.some(({ id }) => {
         const record = byId.get(id);
         return (record.basis === 'unresolved' || record.assessment === 'unresolved') && record.evidence?.length;

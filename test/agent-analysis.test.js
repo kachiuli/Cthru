@@ -72,6 +72,8 @@ test('host agent context and analysis share state with the browser and reject st
   assert.equal(health.app, 'Cthru');
   assert.equal(health.apiVersion, 2);
   assert.equal(health.workspaceBase, path.join(temporary, 'workspace'));
+  assert.equal(health.inventoryRevision, state.snapshot.inventoryRevision);
+  assert.match(health.samplePath.replaceAll('\\', '/'), /examples\/checkout\/subject$/);
 
   const frontend = state.snapshot.files.find((file) => file.path === 'frontend.js');
   const backend = state.snapshot.files.find((file) => file.path === 'backend.js');

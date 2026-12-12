@@ -50,6 +50,7 @@ export interface PotetoMaintenanceResult {
   uncertain: PotetoPage<PotetoFinding>;
   unresolved: PotetoPage<PotetoFinding>;
   incompleteSubjects: PotetoPage<PotetoFinding>;
+  incompleteRules: PotetoPage<PotetoFinding>;
   waiversNeedingReview?: PotetoPage<PotetoFinding>;
   conflicts: PotetoPage<PotetoConflict>;
   potentialConflicts: PotetoPage<PotetoConflict>;
@@ -104,6 +105,7 @@ export function maintenancePresentation(value: unknown): PotetoMaintenanceResult
     uncertain: page<PotetoFinding>(value.uncertain, "uncertain findings"),
     unresolved: page<PotetoFinding>(value.unresolved, "unresolved findings"),
     incompleteSubjects: page<PotetoFinding>(value.incompleteSubjects, "incomplete subjects"),
+    incompleteRules: page<PotetoFinding>(value.incompleteRules ?? { items: [], total: 0 }, "incomplete rules"),
     waiversNeedingReview: page<PotetoFinding>(value.waiversNeedingReview ?? { items: [], total: 0 }, "exceptions needing review"),
     conflicts: page<PotetoConflict>(value.conflicts, "rule conflicts"),
     potentialConflicts: page<PotetoConflict>(value.potentialConflicts ?? { items: [], total: 0 }, "potential conflicts"),

@@ -45,6 +45,7 @@ function evaluatePoteto(context, options) {
   const confirmed = [];
   const unresolved = [];
   const incompleteSubjects = [];
+  const incompleteRules = [];
   for (const { rule, evaluation } of entries) {
     for (const finding of evaluation.findings ?? []) {
       const item = findingRecord(rule, finding, context.snapshot);
@@ -52,6 +53,15 @@ function evaluatePoteto(context, options) {
       else if (finding.status === 'unresolved') unresolved.push(item);
     }
     if (rule.check?.kind === 'forbid-import') {
+      if (!(evaluation.evaluations ?? []).length) incompleteRules.push({
+        id: `rule-evaluation:${rule.id}`,
+        ruleId: rule.id,
+        sourcePath: rule.title,
+        status: 'not-evaluated',
+        reason: 'No governed files matched this deterministic rule, so its requirement was not checked.',
+        selectionId: rule.id,
+        selectionKind: 'rule',
+      });
       for (const subject of evaluation.evaluations ?? []) {
         if (!['not-evaluated', 'unresolved'].includes(subject.status)) continue;
         incompleteSubjects.push(subjectEvaluationRecord(rule, subject, context.snapshot));
@@ -61,6 +71,7 @@ function evaluatePoteto(context, options) {
   confirmed.sort(compareFinding);
   unresolved.sort(compareFinding);
   incompleteSubjects.sort(compareSubjectEvaluation);
+  incompleteRules.sort((left, right) => left.ruleId.localeCompare(right.ruleId));
 
   const relationships = analyzeRuleRelationships(
     context.snapshot,
@@ -132,7 +143,8 @@ function evaluatePoteto(context, options) {
   const gateFailed = enforced && (policy === 'all' ? confirmed.length > 0 : policy === 'new' && introduced.length > 0);
   const checkedEntries = entries.filter(({ rule }) => rule.check?.kind === 'forbid-import');
   const policyConflict = conflicts.length > 0;
-  const incomplete = coverageIncomplete || unresolved.length > 0 || incompleteSubjects.length > 0 || uncertain.length > 0;
+  const incomplete = coverageIncomplete || unresolved.length > 0 || incompleteSubjects.length > 0 ||
+    incompleteRules.length > 0 || uncertain.length > 0;
   const stale = staleRecords(context.agentAnalysis);
   const waiversNeedingReview = existing.filter(item => item.waiver && item.waiverStatus !== 'current');
   const collections = {
@@ -143,6 +155,7 @@ function evaluatePoteto(context, options) {
     resolved,
     uncertain,
     incompleteSubjects,
+    incompleteRules,
     conflicts,
     potentialConflicts,
     staleEvidence: stale,
@@ -759,6 +772,10 @@ function filterCheck(check, affectedIds, affectedPaths, options, acceptanceChang
       acceptanceChangedIds.has(item.id) || (item.fileId ? affectedIds.has(item.fileId) : affectedPaths.has(item.sourcePath))
     );
   }
+  // A deterministic rule that matched no governed files is a project-level
+  // uncertainty. Keep it visible even when a changed-file review has no
+  // individual file to associate with it.
+  collections.incompleteRules = check.collections.incompleteRules;
   // A contradictory rule set is invalid project input even when this batch did not edit its subjects.
   collections.conflicts = check.collections.conflicts;
   collections.potentialConflicts = check.collections.potentialConflicts;
@@ -767,6 +784,7 @@ function filterCheck(check, affectedIds, affectedPaths, options, acceptanceChang
     : check.policy === 'new' && collections.introduced.length > 0);
   const policyConflict = collections.conflicts.length > 0;
   const incomplete = collections.unresolved.length > 0 || collections.incompleteSubjects.length > 0 ||
+    collections.incompleteRules.length > 0 ||
     collections.uncertain.length > 0 || (check.coverage.inventoryTruncated && affectedIds.size > 0);
   const { collections: ignored, ...summary } = check;
   return {

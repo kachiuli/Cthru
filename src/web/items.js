@@ -19,10 +19,10 @@ export const descriptions = {
   'Architecture map': 'Explore components, source files, and the connections between them.',
   'Needs investigation': 'Find dependencies, features, and rules that still need evidence.',
   Rules: 'Inspect requirements, preview their scope, and review structural findings.',
-  Codebase: 'Inspect source structure and requirements attached to the code.',
-  'Static analysis': 'Trace extracted imports and review structural check results.',
-  Verification: 'Find test files and check which results have been recorded.',
-  Prose: 'Read repository documentation, guidance, and prose requirements.',
+  Codebase: 'What lives here? Inspect the files, responsibilities and applicable requirements.',
+  'Static analysis': 'Which dependencies and checks apply? Trace imports and structural findings.',
+  Verification: 'What ran and what failed? Compare recorded results with discovered tests.',
+  Prose: 'What do the docs require? Read guidance and supporting passages.',
 };
 export const words = (value) =>
   String(value || '')
@@ -224,7 +224,8 @@ export function buildIndex(s, analysis = {}) {
       'file',
       f.id,
       basename(f.path),
-      f.supported ? words(f.language) : 'Inventory only',
+      !f.supported ? 'Inventory only' : testFile(f.path) ? 'Test file' :
+        /^check\.[cm]?[jt]s$/i.test(f.path) ? 'Check script' : words(f.language),
       f.supported ? 'file-code-2' : 'file-text',
       f.supported ? 'blue' : 'slate',
       f,

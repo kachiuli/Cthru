@@ -1611,10 +1611,6 @@ function collectExportRecords(sourceFile) {
 
 function extractReferences(sourceFile, compilerContext) {
   const references = [];
-  const sourceText = sourceFile.getFullText();
-  const jsDocRanges = sourceText.includes("/**") && sourceText.includes("import")
-    ? new Map()
-    : null;
   const declarationFile = sourceFile.isDeclarationFile;
   const nonVerbatimLoads = analyzeNonVerbatimImportLoads(sourceFile, compilerContext);
   const requireBindings = collectRequireBindings(sourceFile);
@@ -1658,24 +1654,20 @@ function extractReferences(sourceFile, compilerContext) {
     });
   };
 
-  function visit(node) {
-    if (jsDocRanges) {
-      const start = node.getStart(sourceFile, false);
-      if (node.pos < start) {
-        const ranges = [
-          ...(ts.getLeadingCommentRanges(sourceText, node.pos) ?? []),
-          ...(ts.getTrailingCommentRanges(sourceText, node.pos) ?? []),
-        ];
-        for (const range of ranges) {
-          if (
-            range.kind === ts.SyntaxKind.MultiLineCommentTrivia
-            && range.pos >= node.pos
-            && range.end <= start
-            && sourceText.startsWith("/**", range.pos)
-          ) jsDocRanges.set(range.pos, range);
-        }
-      }
+  const visitedJsDoc = new Set();
+  const visitJsDoc = (node) => {
+    if (!node || visitedJsDoc.has(node)) return;
+    visitedJsDoc.add(node);
+    if (ts.isJSDocImportTag(node)) {
+      addTypeReferenceAt(node.getStart(sourceFile), literalText(node.moduleSpecifier), "jsdoc-import-tag");
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      addTypeReferenceAt(node.getStart(sourceFile), literalText(node.argument.literal), "jsdoc-import-type");
     }
+    ts.forEachChild(node, visitJsDoc);
+  };
+
+  function visit(node) {
+    for (const block of ts.getJSDocCommentsAndTags(node)) visitJsDoc(block);
     if (ts.isImportDeclaration(node)) {
       const specifier = literalText(node.moduleSpecifier);
       const groups = importBindingGroups(node.importClause);
@@ -1839,15 +1831,6 @@ function extractReferences(sourceFile, compilerContext) {
     addTypeReferenceAt(reference.pos, reference.fileName, "triple-slash-reference");
   }
 
-  // JSDoc import() types are also omitted from forEachChild. Inspect only
-  // trivia ranges owned by parsed nodes; a context-free scanner can mistake
-  // template or JSX text for a block comment.
-  for (const { pos: start, end } of [...(jsDocRanges?.values() ?? [])].sort((left, right) => left.pos - right.pos)) {
-    const comment = sourceText.slice(start, end);
-    for (const match of comment.matchAll(/\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g)) {
-      addTypeReferenceAt(start + (match.index ?? 0), match[2], "jsdoc-import-type");
-    }
-  }
   return references;
 }
 

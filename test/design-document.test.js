@@ -518,6 +518,7 @@ test('validated reconciliation keeps distinct operations on one route conservati
   assert.deepEqual(result.refs['relationship:operation-17'], {
     status: 'requires-review',
     detail: '2 possible matches.',
+    candidates: ['relationship:shifted-17', 'relationship:ambiguous-17'],
   });
   assert.deepEqual(result, reconcileDesign(design, shifted));
 });

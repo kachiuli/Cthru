@@ -6,6 +6,7 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 const stored = new WeakMap();
 const blobName = /^snapshot-[0-9a-f]{64}\.json$/;
 const publishing = new Set();
+const repairCommand = '`cthru repair <repository-path>`';
 
 export async function atomicWrite(filename, text) {
   const temporary = filename + '.' + randomUUID() + '.tmp';
@@ -43,17 +44,67 @@ export async function readAnalysis(folder) {
       const stamp = await fileStamp(file);
       const text = await readFile(file, 'utf8');
       if (snapshotFile !== 'snapshot-' + digest(text) + '.json')
-        throw new Error('Snapshot integrity check failed.');
-      state.snapshot = { ...state.snapshot, ...JSON.parse(text) };
+        throw Object.assign(
+          new Error(`Snapshot integrity check failed. Restore the matching workspace backup or run ${repairCommand}.`),
+          { code: 'ANALYSIS_SNAPSHOT_DAMAGED' }
+        );
+      let facts;
+      try {
+        facts = JSON.parse(text);
+      } catch {
+        throw Object.assign(
+          new Error(`Structural snapshot is not valid JSON. Restore the matching workspace backup or run ${repairCommand}.`),
+          { code: 'ANALYSIS_SNAPSHOT_DAMAGED' }
+        );
+      }
+      if (![facts.files, facts.edges, facts.components, facts.packages].every(Array.isArray))
+        throw Object.assign(
+          new Error(`Structural snapshot is incomplete. Restore the matching workspace backup or run ${repairCommand}.`),
+          { code: 'ANALYSIS_SNAPSHOT_DAMAGED' }
+        );
+      state.snapshot = { ...state.snapshot, ...facts };
       for (const item of state.snapshot.files) item.exportRecords = item.exports;
       stored.set(state.snapshot, { file, stamp });
       return { ...state, version: 2 };
     } catch (error) {
       // A read-only CLI can overlap the server publishing a newer scan.
-      if (error.code !== 'ENOENT' || missing === snapshotFile || attempt >= 3) throw error;
+      if (error.code !== 'ENOENT' || missing === snapshotFile || attempt >= 3) {
+        if (error.code === 'ENOENT')
+          throw Object.assign(
+            new Error(`Structural snapshot ${snapshotFile} is missing. Restore it with analysis.json from the same backup or run ${repairCommand}.`),
+            { code: 'ANALYSIS_SNAPSHOT_MISSING', snapshotFile }
+          );
+        throw error;
+      }
       missing = snapshotFile;
     }
   }
+}
+
+/** Archive a damaged version-3 manifest before a deliberate structural rebuild. */
+export async function archiveDamagedAnalysis(folder) {
+  const filename = path.join(folder, 'analysis.json');
+  const raw = await readFile(filename, 'utf8');
+  const manifest = JSON.parse(raw);
+  if (manifest?.version !== 3 || typeof manifest.snapshotFile !== 'string' || !blobName.test(manifest.snapshotFile))
+    throw new Error('Only a damaged version-3 workspace can be repaired this way.');
+  try {
+    await readAnalysis(folder);
+    throw new Error('The workspace snapshot is healthy. No repair was performed.');
+  } catch (error) {
+    if (!['ANALYSIS_SNAPSHOT_MISSING', 'ANALYSIS_SNAPSHOT_DAMAGED'].includes(error.code)) throw error;
+  }
+  const suffix = new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID();
+  const archive = `analysis-before-repair-${suffix}.json`;
+  await atomicWrite(path.join(folder, archive), raw);
+  const blob = path.join(folder, manifest.snapshotFile);
+  try {
+    await atomicWrite(path.join(folder, `snapshot-before-repair-${suffix}.json`), await readFile(blob, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const { snapshotFile, ...state } = manifest;
+  return { state: { ...state, version: 2 }, archive };
 }
 
 /** The viewer's workspace lock excludes other processes. Also protect direct

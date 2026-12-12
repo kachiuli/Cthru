@@ -2,10 +2,16 @@ import { esc, words } from './items.js';
 
 function ruleDrift(governance, rule) {
   const saved = governance.ruleFingerprints?.[rule.id];
-  if (!saved || saved === rule.fingerprint) return '';
+  if (saved === rule.fingerprint) return '';
+  const legacy = !saved;
+  const linked = (governance.ruleIds ?? []).includes(rule.id) ||
+    (governance.exceptions ?? []).some(item => item.ruleId === rule.id);
+  if (legacy && !linked) return '';
   const before = governance.ruleSubjects?.[rule.id];
-  let summary = 'No saved file list. Check the current scope in Rules.';
-  if (before && rule.evaluation?.includedFileIds) {
+  let summary = legacy
+    ? 'This older link does not record which rule version and file membership were reviewed.'
+    : 'No saved file list. Check the current scope in Rules.';
+  if (!legacy && before && rule.evaluation?.includedFileIds) {
     const previous = new Set(before), current = new Set(rule.evaluation.includedFileIds);
     const changes = [...current].filter(id => !previous.has(id)).map(id => ['Added', id])
       .concat([...previous].filter(id => !current.has(id)).map(id => ['Removed', id]));
@@ -15,7 +21,7 @@ function ruleDrift(governance, rule) {
       return label + ' · ' + esc(path);
     }).join('<br>') : 'Files unchanged. Check the requirement and its authority.';
   }
-  return '<p class="notice">Linked rule changed. ' + summary + '</p>' +
+  return '<p class="notice">' + (legacy ? 'Linked rule needs review. ' : 'Linked rule changed. ') + summary + '</p>' +
     '<label><input type="checkbox" name="acceptRule" value="' + esc(rule.id) +
     '"> I reviewed this version. Update the linked rule when saving.</label>';
 }
@@ -69,6 +75,10 @@ export function designGovernance(design, catalog, selected, report) {
 }
 
 export function applyDesignGovernance(design, form, catalog) {
+  const previouslyLinked = new Set([
+    ...(design.governance.ruleIds ?? []),
+    ...(design.governance.exceptions ?? []).map(item => item.ruleId),
+  ]);
   const ruleIds = [...form.querySelectorAll('[name="ruleId"]:checked')].map(input => input.value);
   const exceptions = [...form.querySelectorAll('[data-exception-rule]')].filter(input => input.value.trim())
     .map(input => {
@@ -89,7 +99,7 @@ export function applyDesignGovernance(design, form, catalog) {
   for (const rule of catalog.rules) {
     if (!linked.includes(rule.id) || rule.stale) continue;
     // Saving a note or another exception must not silently accept a changed rule.
-    if (Object.hasOwn(fingerprints, rule.id) && !reviewed.has(rule.id)) continue;
+    if ((Object.hasOwn(fingerprints, rule.id) || previouslyLinked.has(rule.id)) && !reviewed.has(rule.id)) continue;
     fingerprints[rule.id] = rule.fingerprint;
     const ids = rule.evaluation?.includedFileIds;
     if (ids && ids.length <= 5000) subjects.set(rule.id, [...ids].sort());

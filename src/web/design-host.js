@@ -6,12 +6,15 @@ import { expandCatalogBindings } from '../design/catalog-bindings.js';
 
 let active;
 const filesByCheckout = new Map();
+export const dismissDesignForm = () => active?.controller?.dismissForm() ?? true;
 
 export function showDesignEditor(placeholder, options) {
   const { view, idx, focus, selected, mode } = options;
-  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.snapshot.inventoryRevision, view.stateRevision, options.allAreas,
+  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.snapshot.inventoryRevision,
+    view.snapshot.scannedAt, view.stateRevision, options.allAreas,
     options.includeExternal, options.nodeLimit]);
-  const selection = JSON.stringify([focus.id, selected.id, mode]);
+  const selection = JSON.stringify([focus.id, selected.id, mode,
+    selected.refIds, selected.members, selected.record?.refIds, selected.record?.members]);
   if (active?.key === key) {
     placeholder.replaceWith(active.host);
     if (selection !== active.selection || options.entryFocusId) {
@@ -27,19 +30,20 @@ export function showDesignEditor(placeholder, options) {
   const entry = { key, host: placeholder, selection };
   active = entry;
   const projections = new Map();
-  function project(areaId, hierarchy = mode, showAll = options.allAreas, nodeLimit = options.nodeLimit ?? 30) {
-    const cacheKey = JSON.stringify([areaId, hierarchy, showAll, nodeLimit]);
+  function project(areaId, hierarchy = mode, showAll = options.allAreas, nodeLimit = options.nodeLimit ?? 30,
+    pinId = selected.id ?? '') {
+    const cacheKey = JSON.stringify([areaId, hierarchy, showAll, nodeLimit, pinId]);
     if (!projections.has(cacheKey)) {
       if (projections.size > 8) projections.clear();
       projections.set(cacheKey, projectGraph({ snapshot: view.snapshot, analysis: view.agentAnalysis, idx,
         focus: idx.getAny(areaId) || idx.root, mode: hierarchy, overview: showAll ? 'all' : 'main',
-        includeExternal:options.includeExternal, maxNodes: nodeLimit }));
+        includeExternal:options.includeExternal, maxNodes: nodeLimit, pinId }));
     }
     return projections.get(cacheKey);
   }
   function catalogScope(areaId, hierarchy = mode, showAll = options.allAreas, design = null,
-    nodeLimit = options.nodeLimit ?? 30) {
-    const graph = project(areaId, hierarchy, showAll, nodeLimit);
+    nodeLimit = options.nodeLimit ?? 30, pinId = selected.id ?? '') {
+    const graph = project(areaId, hierarchy, showAll, nodeLimit, pinId);
     const nodeIds = new Set(graph.nodes.map(node => node.id));
     const refIds = new Set(graph.edges.flatMap(edge => edge.members ?? []));
     for (const id of Object.keys(design?.baseline?.nodes ?? {})) nodeIds.add(id);
@@ -54,12 +58,13 @@ export function showDesignEditor(placeholder, options) {
   // Pin even an asynchronous request to the checkout that mounted this editor.
   const request = (endpoint, data) => options.request(endpoint, {
     ...data, root: view.snapshot.root, revision: view.snapshot.revision,
-    inventoryRevision: view.snapshot.inventoryRevision ?? view.snapshot.revision, stateRevision: view.stateRevision,
+    inventoryRevision: view.snapshot.inventoryRevision ?? view.snapshot.revision,
+    stateRevision: view.stateRevision, scannedAt: view.snapshot.scannedAt,
   });
   const fetchCatalog = async scope =>
     expandCatalogBindings(await request('design-catalog', { statements: true, scope }));
-  async function loadCatalog(areaId, hierarchy, showAll, design, nodeLimit, current) {
-    const scope = catalogScope(areaId, hierarchy, showAll, design, nodeLimit);
+  async function loadCatalog(areaId, hierarchy, showAll, design, nodeLimit, current, pinId = selected.id ?? '') {
+    const scope = catalogScope(areaId, hierarchy, showAll, design, nodeLimit, pinId);
     if (current) {
       const { nodeById, refById } = catalogIndex(current);
       scope.nodeIds = scope.nodeIds.filter(id => !nodeById.has(id));
@@ -80,15 +85,33 @@ export function showDesignEditor(placeholder, options) {
       : null;
     return { catalog, ids, matched: result.matched, nextOffset: result.nextOffset };
   }
-  async function searchReconciliation(kind, query, limit = 30) {
-    if (kind === 'node') return searchCatalog(query, limit, 0, false);
-    const pages = await Promise.all(['edges', 'relationships'].map(collection =>
-      request('query', { collection, query, offset: 0, limit })));
-    const ids = [...new Set(pages.flatMap(page => page.items.map(item => item.id)))].slice(0, limit);
+  async function searchReconciliation(kind, query, limit = 30, cursor = null) {
+    if (kind === 'node') {
+      const offset = cursor?.offset ?? 0;
+      const page = await searchCatalog(query, limit, offset, false);
+      return { ...page, cursor: { offset },
+        nextCursor: page.nextOffset == null ? null : { offset: page.nextOffset } };
+    }
+    const collections = ['edges', 'relationships'];
+    const offsets = cursor ?? { edges: 0, relationships: 0, matched: {} };
+    const pageSize = Math.max(1, Math.floor(limit / collections.length));
+    const pages = await Promise.all(collections.map(async collection => offsets[collection] == null
+      ? { collection, items: [], matched: offsets.matched?.[collection] ?? 0, nextOffset: null }
+      : { collection, ...await request('query', {
+        collection, query, offset: offsets[collection], limit: pageSize,
+      }) }));
+    const ids = [...new Set(pages.flatMap(page => page.items.map(item => item.id)))];
     const catalog = ids.length
       ? await fetchCatalog({ nodeIds: [], refIds: ids, exactNodes: true })
       : null;
-    return { catalog, ids, matched: pages.reduce((total, page) => total + page.matched, 0), nextOffset: null };
+    const nextCursor = {
+      ...Object.fromEntries(pages.map(page => [page.collection, page.nextOffset])),
+      matched: Object.fromEntries(pages.map(page => [page.collection, page.matched])),
+    };
+    return {
+      catalog, ids, matched: pages.reduce((total, page) => total + page.matched, 0), cursor: offsets,
+      nextCursor: collections.some(collection => nextCursor[collection] != null) ? nextCursor : null,
+    };
   }
   function filesFor(repository, checkDocument, recoveryOptions = {}) {
     let session = filesByCheckout.get(view.repositoryId);

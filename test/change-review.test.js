@@ -70,6 +70,63 @@ test('a negative answer needs unresolved evidence, abandoned investigations rema
   await action(ws,input);
 });
 
+test('unresolved analysis cannot establish a supported investigation answer', async t => {
+  const { ws } = await createCheckout(t);
+  const file = ws.state().snapshot.files.find(f => f.path === 'checkout/checkout.js');
+  const roleId = 'role:' + file.id;
+  await ws.submitAnalysis({ schemaVersion: 1, ...ws.metadata(), roles: [{
+    nodeId: file.id,
+    basis: 'unresolved',
+    title: 'Checkout responsibility unclear',
+    responsibility: 'The source was inspected, but ownership was not established.',
+    evidence: [{ fileId: file.id, startLine: 1, endLine: 3 }],
+  }] });
+  const { requestId } = await action(ws, {
+    action: 'ask', selectionId: file.id, question: 'Does Checkout own order submission?',
+  });
+  await assert.rejects(action(ws, {
+    action: 'answer', id: requestId, outcome: 'supported',
+    answer: 'Ownership is established.', recordIds: [roleId],
+  }), /affirmative analysis/i);
+  await action(ws, {
+    action: 'answer', id: requestId, outcome: 'partial',
+    answer: 'The cited source is current, but ownership remains unresolved.', recordIds: [roleId],
+  });
+  const report = await ws.changeReview({ requestId });
+  const result = report.sections.requests.items[0].results[0];
+  assert.equal(result.status, 'current');
+  assert.equal(result.evidenceStatus, 'unresolved');
+  assert.equal(result.basis, 'unresolved');
+  assert.match(reviewMarkdown(report), /evidence unresolved · freshness current/i);
+});
+
+test('a saved supported answer is visibly reopened when only unresolved evidence remains', async t => {
+  const { ws } = await createCheckout(t);
+  const file = ws.state().snapshot.files.find(f => f.path === 'checkout/checkout.js');
+  const roleId = 'role:' + file.id;
+  const role = {
+    nodeId: file.id, basis: 'inferred', title: 'Checkout', responsibility: 'Checkout owns order submission.',
+    evidence: [{ fileId: file.id, startLine: 1, endLine: 3 }],
+  };
+  await ws.submitAnalysis({ schemaVersion: 1, ...ws.metadata(), roles: [role] });
+  const { requestId } = await action(ws, {
+    action: 'ask', selectionId: file.id, question: 'Does Checkout own order submission?',
+  });
+  await action(ws, {
+    action: 'answer', id: requestId, outcome: 'supported',
+    answer: 'Checkout owns order submission.', recordIds: [roleId],
+  });
+  await ws.submitAnalysis({ schemaVersion: 1, ...ws.metadata(), roles: [{
+    ...role, basis: 'unresolved', responsibility: 'The source was inspected, but ownership is unresolved.',
+  }] });
+  const report = await ws.changeReview({ requestId });
+  const saved = report.sections.requests.items[0];
+  assert.equal(saved.outcome, 'supported', 'the historical answer is retained');
+  assert.equal(saved.answerStatus, 'needs review');
+  assert.equal(saved.results[0].evidenceStatus, 'unresolved');
+  assert.match(reviewMarkdown(report), /supported.*Answer evidence needs review/i);
+});
+
 test('workflow steps need matching endpoints or a visible gap', async t => {
   const { ws } = await createCheckout(t);
   const [file,store] = ['checkout/checkout.js','storage/storage.js'].map(p=>ws.state().snapshot.files.find(f=>f.path===p));

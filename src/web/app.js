@@ -33,14 +33,14 @@ import {
   prefersSemanticMode,
 } from './items.js';
 import { inspector } from './inspector.js';
-import { renderRules, openRuleEditor } from './rule-view.js';
+import { renderRules, openRuleEditor, ruleSelection } from './rule-view.js';
 import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import { renderUserGuide } from './user-guide.js';
 import { openWorkflowTrace } from './workflow-trace.js';
 import { openChangeReview } from './change-review.js';
-import { showDesignEditor } from './design-host.js';
+import { showDesignEditor, dismissDesignForm } from './design-host.js';
 import {
   investigationChoices,
   investigationNeedsWorkspaceRefresh,
@@ -98,6 +98,8 @@ let designEntryFocusId = '';
 let designStartModule = false;
 let totalsExpanded = false;
 let pendingMapFragment = '';
+let brokenLink = null;
+let switchedCheckout = '';
 let reviewOpen = false;
 let pendingReviewRequest = '';
 let investigationScope = null;
@@ -215,6 +217,8 @@ async function restoreMapHistory(map, generation) {
   pendingMapFragment = '';
   page = mapPage;
   focus = targetFocus;
+  selected = restoredSelection ?? focus;
+  projectedSelectionId = restoredSelection ? '' : map.selection.id;
   const settings = restoredMapSettings(map, {
     defaultGraphNodes,
     ruleIds: view.rules.map((entry) => entry.rule.id),
@@ -231,6 +235,7 @@ async function restoreMapHistory(map, generation) {
   totalsExpanded = settings.totalsExpanded;
   currentGraph = projectCurrentGraph();
   selected = restoredSelection ?? currentGraph.items.get(map.selection.id) ?? focus;
+  projectedSelectionId = '';
   revealOnDraw = false;
   const restoredScroll = settings.scrollY;
   render();
@@ -276,14 +281,16 @@ async function request(endpoint, data) {
   return result;
 }
 
-async function accept(next, reset = false, fragment = '') {
+async function accept(next, reset = false, fragment = '', revealVerification = false) {
   lastProjection = null;
   const previousSnapshotRevision = view?.snapshot?.revision;
   const previousRepositoryId = view?.repositoryId;
+  const previousInventory = view?.snapshot?.inventoryRevision;
   const previousStateRevision = view?.stateRevision;
   view = next;
   const snapshotChanged =
     previousSnapshotRevision !== view.snapshot?.revision ||
+    previousInventory !== view.snapshot?.inventoryRevision ||
     previousRepositoryId !== view.repositoryId;
   const stateChanged = !snapshotChanged && previousStateRevision !== view.stateRevision;
   if (snapshotChanged || reset) resetMapHistory();
@@ -323,6 +330,13 @@ async function accept(next, reset = false, fragment = '') {
   }
   if (view.snapshot) {
     idx = buildIndex(view.snapshot, view.agentAnalysis);
+    if (!reset && previousRepositoryId === view.repositoryId) {
+      for (const item of [focus, selected]) {
+        if (item?.kind !== 'symbol') continue;
+        try { await ensureIndexedItem('symbol', item.id); }
+        catch (error) { notice(error.message); }
+      }
+    }
     focus = (!reset && focus && idx.get(focus.kind, focus.id)) || idx.root;
     projectedSelectionId = !reset && ['connection', 'external', 'unresolved'].includes(selected?.kind) ? selected.id : '';
     selected = (!reset && selected && idx.get(selected.kind, selected.id)) || focus;
@@ -337,6 +351,8 @@ async function accept(next, reset = false, fragment = '') {
     projectedSelectionId = '';
   }
   if (reset) {
+    switchedCheckout = '';
+    brokenLink = null;
     page = mapPage;
     reviewOpen = false;
     pendingReviewRequest = '';
@@ -357,8 +373,7 @@ async function accept(next, reset = false, fragment = '') {
   }
   if (fragment) {
     if (view.snapshot) {
-      await ensureFragmentSelection(fragment);
-      restoreMapLink(fragment);
+      await restoreSelection(fragment);
     }
     else pendingMapFragment = fragment;
   }
@@ -384,7 +399,7 @@ async function accept(next, reset = false, fragment = '') {
       showInvestigationScopeChoice();
     }
   } else {
-    render();
+    render(revealVerification);
     if (fragment && reviewOpen && view.snapshot && !pendingMapFragment)
       await openCurrentReview({ requestId: pendingReviewRequest });
     if (page === 'Rules' && (snapshotChanged || stateChanged) && view.potetoProject?.profile)
@@ -430,7 +445,12 @@ function restoreMapLink(fragment) {
   const item = idx.getAny(id);
   projectedSelectionId = !item && /^(connection|external|unresolved):/.test(id) ? id : '';
   if (!item && !projectedSelectionId) {
-    notice('The linked selection is missing from this snapshot.');
+    brokenLink = { id, fragment };
+    const parent = idx.getAny(fields.get('focus'));
+    selected = focus = (parent && !['relationship','edge'].includes(parent.kind)) ? parent : idx.root;
+    page = mapPage;
+    graphTransform = null;
+    neighborhoodId = '';
     return;
   }
   const isEdge = ['edge', 'relationship'].includes(item?.kind);
@@ -454,6 +474,24 @@ function restoreMapLink(fragment) {
   reviewOpen = fields.get('view') === 'review';
   pendingReviewRequest = reviewOpen ? fields.get('request') ?? '' : '';
   page = fields.get('view') === 'investigations' ? investigationPage : fields.get('view') === 'design' ? designPage : mapPage;
+  lensRepositoryWide = false;
+  filter = '';
+  lensRuleId = '';
+  lensPages = {};
+  if (fields.get('view') === 'lens' && cats.includes(fields.get('lens'))) {
+    page = fields.get('lens');
+    lensRepositoryWide = fields.get('scope') === 'repository';
+    lensRuleId = view.rules.find(entry => entry.rule.id === fields.get('lensRule'))?.rule.id ?? '';
+    for (const pair of (fields.get('pages') ?? '').split(',').slice(0, 20)) {
+      const match = /^([a-z-]{1,40}):(\d{1,6})$/.exec(pair);
+      if (match) lensPages[match[1]] = Number(match[2]);
+    }
+    if (projectedSelectionId) {
+      selected = projectCurrentGraph().items.get(projectedSelectionId) ?? focus;
+      if (selected === focus) notice('This connection is no longer visible. Showing its parent.');
+      projectedSelectionId = '';
+    }
+  }
 }
 
 function syncMapLink() {
@@ -469,7 +507,11 @@ function syncMapLink() {
     neighborhood: neighborhoodId,
     limit: graphNodeLimit > defaultGraphNodes && graphNodeLimit,
     rule: activeRule,
-    view: reviewOpen ? 'review' : page === investigationPage ? 'investigations' : page === designPage ? 'design' : false,
+    view: reviewOpen ? 'review' : page === investigationPage ? 'investigations' : page === designPage ? 'design' : cats.includes(page) ? 'lens' : false,
+    ...(cats.includes(page) && {
+      lens: page, scope: lensRepositoryWide ? 'repository' : 'selection', lensRule: lensRuleId,
+      pages: !filter && Object.entries(lensPages).map(([name, n]) => name + ':' + n).join(','),
+    }),
     request: reviewOpen && pendingReviewRequest || false,
   });
   replaceMapHistoryState(fragment);
@@ -499,6 +541,12 @@ async function displaySource(fileId, start = 1, end = 80) {
   });
   const form = dialog.querySelector('.source-search');
   const output = dialog.querySelector('.source-search-results');
+  const code = dialog.querySelector('.source-code');
+  const originalCode = code.innerHTML;
+  const range = dialog.querySelector('[data-source-range]');
+  const originalRange = range.textContent;
+  const tools = dialog.querySelector('.dialog-actions');
+  const originalPaging = tools.innerHTML;
   let searchGeneration = 0, focusGeneration = 0;
   const searchPage = async (searchStart = 1) => {
     const generation = ++searchGeneration;
@@ -527,6 +575,14 @@ async function displaySource(fileId, start = 1, end = 80) {
     ++focusGeneration;
     output.replaceChildren();
     dialog.querySelectorAll('[data-match-control]').forEach(el => el.remove());
+    if (!form.elements.literal.value) {
+      activeLine = src.startLine;
+      dialog.querySelector('.source-head a').href = editorLink(activeLine);
+      code.innerHTML = originalCode;
+      code.scrollTop = 0;
+      range.textContent = originalRange;
+      tools.innerHTML = originalPaging;
+    }
   });
   output.addEventListener('click', async event => {
     const hit = event.target.closest('[data-match-line]');
@@ -540,13 +596,18 @@ async function displaySource(fileId, start = 1, end = 80) {
         dialog.querySelector('.source-head a').href = editorLink(line);
         dialog.querySelector('[data-source-range]').textContent = 'Match on line ' + line;
         for (const row of output.querySelectorAll('[data-match-line]')) row.setAttribute('aria-current', String(row === hit));
-        const code = dialog.querySelector('.source-code');
         code.innerHTML = excerpt.text.split(/\r?\n/).map((text, i) => {
           const n = excerpt.startLine + i;
           return '<div' + (n === line ? ' aria-current="line"' : '') + '><span>' + n + '</span><code>' + (esc(text) || ' ') + '</code></div>';
         }).join('');
-        const tools = dialog.querySelector('.dialog-actions');
         tools.replaceChildren();
+        for (const [label, from, to] of [
+          ['Previous lines', Math.max(1, excerpt.startLine - 80), excerpt.startLine - 1],
+          ['Next lines', excerpt.endLine + 1, Math.min(src.totalLines, excerpt.endLine + 80)],
+        ]) {
+          if (from <= to) tools.insertAdjacentHTML('beforeend',
+            `<button class="button" ${action('source', fileId)} data-line="${from}" data-end="${to}">${label}</button>`);
+        }
         const addControl = (label, callback) => {
           const control = document.createElement('button');
           control.type = 'button';
@@ -573,7 +634,7 @@ async function displaySource(fileId, start = 1, end = 80) {
 
 async function compareGuidance(linkId) {
   const link = view.agentAnalysis?.evidenceLinks?.find(link => link.id === linkId && link.kind === 'guidance');
-  if (!link) throw new Error('This guidance record is no longer available. Refresh the workspace.');
+  if (!link) throw new Error('This guidance record is no longer available. Choose Reload analysis.');
   const sourceRevision = view.snapshot.revision;
   const refs = [['Guidance passage', link.passageRef], ['Implementation', link.implementationRef]].filter(([, ref]) => ref);
   const panes = await Promise.all(refs.map(async ([label, ref]) => {
@@ -627,7 +688,7 @@ async function ensureItemDetails(item) {
     throw error;
   }
   if (detail.snapshotRevision !== view.snapshot.revision)
-    throw new Error('The repository changed while detail was loading. Refresh the map and retry.');
+    throw new Error('The repository changed while detail was loading. Choose Reload analysis and retry.');
   lastProjection = null;
   return applyBrowserDetail(detail, item, idx);
 }
@@ -642,9 +703,15 @@ async function ensureIndexedItem(kind, id) {
     symbolDetail = request('browser-detail', { kind: 'symbol', id });
     detailCache.set(symbolKey, symbolDetail);
   }
-  const detail = await symbolDetail;
+  let detail;
+  try {
+    detail = await symbolDetail;
+  } catch (error) {
+    detailCache.delete(symbolKey);
+    throw error;
+  }
   if (detail.snapshotRevision !== view.snapshot.revision)
-    throw new Error('The repository changed while the declaration was loading. Refresh the map and retry.');
+    throw new Error('The repository changed while the declaration was loading. Choose Reload analysis and retry.');
   const file = idx.get('file', detail.fileId);
   if (!file) return null;
   await ensureItemDetails(file);
@@ -656,10 +723,24 @@ async function ensureIndexedItem(kind, id) {
   return item;
 }
 
-async function ensureFragmentSelection(fragment) {
+async function restoreSelection(fragment) {
   if (!fragment || !idx) return;
-  const id = new URLSearchParams(fragment.slice(1)).get('selection');
-  if (id && !idx.getAny(id) && id.startsWith('symbol:')) await ensureIndexedItem('symbol', id);
+  const fields = new URLSearchParams(fragment.slice(1));
+  const source = idx;
+  brokenLink = null;
+  if (fields.get('repository') === view.repositoryId) {
+    for (const key of ['focus', 'selection']) {
+      const id = fields.get(key);
+      if (!id?.startsWith('symbol:') || idx.getAny(id)) continue;
+      try {
+        await ensureIndexedItem('symbol', id);
+      } catch (error) {
+        if (idx !== source) return;
+        notice(error.message);
+      }
+    }
+  }
+  if (source === idx) restoreMapLink(fragment);
 }
 
 function showSearch(options = {}) {
@@ -745,7 +826,7 @@ async function currentAgentViewer() {
   const service = await request('health');
   if (generation !== actionGeneration) return;
   if (service.repositoryId !== view.repositoryId || service.snapshotRevision !== view.snapshot.revision) {
-    notice('The active repository or snapshot changed. Refresh the map to prepare this request.');
+    notice('The active repository or snapshot changed. Choose Reload analysis to prepare this request.');
     return;
   }
   return service;
@@ -925,14 +1006,17 @@ async function loadInvestigations(offset = 0) {
     if (investigationNeedsWorkspaceRefresh(error)) {
       try {
         const previousSnapshot = view.snapshot.revision;
-        let next = await request('updates', { repositoryId: view.repositoryId });
+        let next = await request('updates', { repositoryId: view.repositoryId, scannedAt: view.snapshot.scannedAt });
         if (!Object.hasOwn(next, 'snapshot')) {
           next = next.repositoryId === view.repositoryId && next.snapshotRevision === previousSnapshot
             ? { ...next, snapshot: view.snapshot, browser: view.browser }
             : await request('browser-state');
         }
-        const changedSnapshot = next.repositoryId !== view.repositoryId ||
-          next.snapshot?.revision !== previousSnapshot;
+        if (next.repositoryId !== view.repositoryId) {
+          showCheckoutChange(next);
+          throw new Error('Active checkout changed. Review your work, then choose Reload analysis.');
+        }
+        const changedSnapshot = next.snapshot?.revision !== previousSnapshot;
         await accept(next, changedSnapshot);
         notice(changedSnapshot
           ? 'The active snapshot changed. Open an investigation scope in the refreshed map.'
@@ -1006,13 +1090,14 @@ function openPath() {
   const settings = { budgetMiB: 30, scope: ['**'] };
   showDialog(
     'Open repository',
-    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p><label class="field">Local repository path<input name="path" required autofocus value="${esc(view.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}Open repository</button></div></form>`
+    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p>${button('Try Checkout · Sample', 'open-sample', 'route', 'subtle-button')}<label class="field">Local repository path<input name="path" required autofocus value="${esc(view?.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}Open repository</button></div></form>`
   );
   const form = document.querySelector('#open-form');
   form.elements.path.select();
   form.elements.override.onchange = () => { form.querySelector('fieldset').disabled = !form.elements.override.checked; };
   form.onsubmit = async (event) => {
     event.preventDefault();
+    if (!allowWorkspaceChange()) return;
     const submit = form.querySelector('[type=submit]');
     submit.disabled = true;
     submit.textContent = 'Scanning…';
@@ -1086,7 +1171,7 @@ function showScanSettings() {
     try {
       clearTimeout(timer);
       const result = await showMatches();
-      if (!result || (!result.count && !confirm('No known source files match. Rescan with this scope anyway?'))) {
+      if (!result || !allowWorkspaceChange() || (!result.count && !confirm('No known source files match. Rescan with this scope anyway?'))) {
         submit.disabled=false;
         return;
       }
@@ -1140,6 +1225,8 @@ async function showPotetoAdoptionPreview(ruleId = '') {
 function locate(item, drill, remember = page === mapPage) {
   if (!item) return;
   pendingMapFragment = '';
+  brokenLink = null;
+  lensRepositoryWide = false;
   if (dialog.open) dialog.close();
   const nextMode = prefersSemanticMode(item, idx) ? 'semantic' : graphMode;
   const parents = ancestry(item, idx);
@@ -1159,21 +1246,60 @@ function locate(item, drill, remember = page === mapPage) {
   focus = nextFocus;
   selected = item;
   page = mapPage;
-  workbenchPane = 'map';
+  workbenchPane = !drill && window.matchMedia('(max-width: 1000px)').matches ? 'details' : 'map';
   revealOnDraw = true;
   connectionLimit = 8;
   neighborhoodId = '';
   graphNodeLimit = defaultGraphNodes;
   graphTransform = null;
   render();
-  const map = document.querySelector('#map-window');
-  if (map && map.getBoundingClientRect().bottom <= 0) map.scrollIntoView({ block: 'center' });
+  const map = document.querySelector(workbenchPane === 'details' ? '.workbench-views' : '#map-window');
+  if (map && (map.getBoundingClientRect().bottom <= 0 || workbenchPane === 'details'))
+    map.scrollIntoView({ block: 'nearest' });
+}
+
+function showCheckoutChange(active) {
+  switchedCheckout = active.repositoryId === view.repositoryId ? '' :
+    'The viewer switched to ' + (active.root || active.snapshot?.root || 'another checkout') +
+    '. This tab still shows ' + view.snapshot.root + '. Save your draft before reloading.';
+  const banner = document.querySelector('#checkout-change');
+  if (banner) {
+    banner.hidden = !switchedCheckout;
+    banner.textContent = switchedCheckout;
+  }
+}
+
+window.addEventListener('focus', async () => {
+  if (!view?.snapshot || busy) return;
+  const previous = view;
+  try {
+    const active = await request('health');
+    if (view === previous) showCheckoutChange(active);
+  } catch {
+    notice('Could not check the active repository. Check the local viewer before editing.');
+  }
+});
+
+async function rescanActive(revealVerification = false) {
+  const active = await request('health');
+  if (active.repositoryId !== view.repositoryId) {
+    showCheckoutChange(active);
+    throw new Error('The active checkout changed. Review this tab and choose Reload analysis.');
+  }
+  return accept(await request('refresh', {
+    root: active.root,
+    revision: active.snapshotRevision,
+    inventoryRevision: active.inventoryRevision,
+    stateRevision: active.stateRevision,
+    scannedAt: active.scannedAt,
+  }), false, '', revealVerification);
 }
 
 async function act(el) {
   const generation = ++actionGeneration;
   restoringMapHistory = false;
   const { action: a, id, kind } = el.dataset;
+  if (['page', 'retry-link', 'locate', 'select'].includes(a) && !allowWorkspaceChange()) return;
   let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (!item && a === 'locate') item = await ensureIndexedItem(kind, id);
   if (a === 'close') {
@@ -1201,6 +1327,17 @@ async function act(el) {
     return;
   }
   if (a === 'open') return openPath();
+  if (a === 'retry-link' && brokenLink) return accept(await request('browser-state'), true, brokenLink.fragment);
+  if (a === 'retry-start') return location.reload();
+  if (a === 'open-sample') {
+    if (!allowWorkspaceChange()) return;
+    if (dialog.open) dialog.close();
+    const { samplePath } = await request('health');
+    if (!samplePath) throw new Error('Open the examples/checkout/subject directory in your Cthru installation.');
+    await accept(await request('open', { path: samplePath }), true);
+    notice('Sample opened. Select Checkout → Storage to compare order submission and receipt retrieval.');
+    return;
+  }
   if (a === 'scan-settings') return showScanSettings();
   if (a === 'start-understand') {
     const areas = currentGraph.nodes.map(node => {
@@ -1231,7 +1368,7 @@ async function act(el) {
     return;
   }
   if (a === 'design-connection') {
-    if (item) selected = item;
+    if (item && !item.record?.members?.includes(selected?.id)) selected = item;
     designEntryFocusId = focus?.id ?? 'repository';
     page = designPage;
     render();
@@ -1299,6 +1436,7 @@ async function act(el) {
   }
   switch (a) {
     case 'page':
+      if (id !== page && (cats.includes(id) || cats.includes(page))) beginMapHistoryNavigation();
       designEntryFocusId = id === designPage && page === mapPage ? focus?.id ?? 'repository' : '';
       lensPages = {};
       lensRuleId = '';
@@ -1386,6 +1524,8 @@ async function act(el) {
       if (item) {
         if (dialog.open) dialog.close();
         pendingMapFragment = '';
+        brokenLink = null;
+        lensRepositoryWide = false;
         if (a === 'select' && prefersSemanticMode(item, idx)) graphMode = 'semantic';
         selected = item;
         revealOnDraw = Boolean(el.closest('.connections'));
@@ -1430,6 +1570,14 @@ async function act(el) {
       offset += a === 'prev-layer' ? -40 : 40;
       render();
       break;
+    case 'expand-map': {
+      const full = el.closest('.map-frame').classList.toggle('expanded');
+      el.setAttribute('aria-pressed', String(full));
+      el.textContent = full ? 'Collapse' : 'Expand';
+      drawGraph();
+      graphController?.fit();
+      break;
+    }
     case 'graph-fit':
       graphController?.fit();
       break;
@@ -1476,6 +1624,7 @@ async function act(el) {
       }
       break;
     case 'lens-context':
+      beginMapHistoryNavigation();
       lensPages = {};
       lensRuleId = '';
       lensRepositoryWide = id === 'repository';
@@ -1530,29 +1679,28 @@ async function act(el) {
         notice('Restart the local Cthru service to load the current scanner.');
         break;
       }
-      if (busy) break;
+      if (busy || !allowWorkspaceChange()) break;
       busy = true;
       el.disabled = true;
       el.textContent = a === 'rescan' ? 'Rescanning…' : 'Loading updates…';
       try {
         if (a === 'refresh') {
-          let next = await request('updates', { repositoryId: view.repositoryId });
+          let next = await request('updates', { repositoryId: view.repositoryId, scannedAt: view.snapshot.scannedAt });
           if (!Object.hasOwn(next, 'snapshot')) {
             next = next.repositoryId === view.repositoryId && next.snapshotRevision === view.snapshot?.revision
               ? { ...next, snapshot: view.snapshot, browser: view.browser }
               : await request('browser-state');
           }
-          await accept(next, next.repositoryId !== view.repositoryId);
-          notice('Loaded saved analysis and workspace rules.');
-        } else {
-          const active = await request('health');
-          if (active.repositoryId !== view.repositoryId) {
-            await accept(await request('browser-state'), true);
-            notice('The active checkout changed. Its saved map is now open.');
-          } else {
-            await accept(await request('refresh', { revision: active.snapshotRevision }));
-            notice('Repository source rescanned.');
+          const switched = next.repositoryId !== view.repositoryId;
+          if (switched) {
+            showCheckoutChange(next);
+            if (!confirm(switchedCheckout + '\n\nSwitch this tab to the active checkout?')) break;
           }
+          await accept(next, switched);
+          notice(switched ? 'Now viewing ' + view.snapshot.root : 'Loaded saved analysis and workspace rules.');
+        } else {
+          await rescanActive();
+          notice('Repository source rescanned.');
         }
       } finally {
         busy = false;
@@ -1604,8 +1752,8 @@ async function act(el) {
         view,
         entry,
         raw,
-        selection: a === 'new-rule' && selected && selected.kind !== 'repository'
-          ? { title:selected.title, ids:fileIdsFor(selected,view.snapshot) } : null,
+        selection: a === 'new-rule' ? ruleSelection(cats.includes(page) && lensRepositoryWide ? idx.root : selected, idx) : null,
+        lens: cats.includes(page) ? page : 'Codebase',
         request,
         notice,
         async onSave(next, savedId) {
@@ -1661,6 +1809,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     showSearch();
   } else if (event.key === 'Escape') {
+    document.querySelector('.map-frame.expanded [data-action="expand-map"]')?.click();
     const menu = document.querySelector('.workspace-menu[open]');
     if (menu) {
       menu.open = false;
@@ -1704,6 +1853,9 @@ document.addEventListener('cthru:rule-preview', (event) => {
     mode: graphMode,
   });
 });
+function allowWorkspaceChange() {
+  return page !== designPage || dismissDesignForm();
+}
 function canCloseDialog() {
   const dirty = dialog.querySelector('[data-dirty="true"]');
   return !dirty || confirm('Discard your unsaved edits in this dialog?');
@@ -1739,8 +1891,8 @@ dialog.addEventListener('close', () => {
 });
 async function restoreMapFragment(generation) {
   if (!view?.snapshot) return;
-  await ensureFragmentSelection(location.hash);
-  restoreMapLink(location.hash);
+  await restoreSelection(location.hash);
+  if (generation !== actionGeneration) return;
   const sourceIndex = idx;
   try {
     const detailed = await ensureItemDetails(selected);
@@ -1773,6 +1925,12 @@ async function restoreMapFragment(generation) {
 
 window.addEventListener('popstate', (event) => {
   if (!view?.snapshot) return;
+  if (!allowWorkspaceChange()) {
+    restoringMapHistory = true;
+    syncMapLink();
+    setTimeout(() => { restoringMapHistory = false; }, 0);
+    return;
+  }
   const generation = ++actionGeneration;
   clearTimeout(mapHistoryTimer);
   mapHistoryTimer = null;
@@ -1799,6 +1957,7 @@ window.addEventListener('popstate', (event) => {
 
 window.addEventListener('hashchange', () => {
   if (restoringMapHistory) return;
+  if (!allowWorkspaceChange()) return syncMapLink();
   const generation = ++actionGeneration;
   clearTimeout(mapHistoryTimer);
   mapHistoryTimer = null;
@@ -1817,7 +1976,8 @@ async function openingState() {
 openingState()
   .then((data) => accept(data, true, location.hash))
   .catch((error) => {
-    app.innerHTML = '<p class="startup">' + esc(error.message) + '</p>';
+    app.innerHTML = `<main class="startup"><p>${esc(error.message)}</p>
+      ${button('Open repository','open','folder-open')}${button('Retry','retry-start','refresh-cw')}</main>`;
   });
 
 function nav(label, glyph, count) {
@@ -1875,12 +2035,14 @@ function workspaceNotices(s) {
     ${stale}${warnings.length ? `<div class="dialog-actions">${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</div>` : ''}</div></details>`;
 }
 
-function render() {
+function render(revealVerification = false) {
   resize.disconnect();
   const s = view.snapshot;
+  document.title = [s?.name, page, 'Cthru'].filter(Boolean).join(' · ');
   const navOpen = app.classList.contains('nav-open');
   app.className = navOpen ? 'shell nav-open' : 'shell';
   const stamp = s ? revision(s.revision) : '';
+  const sample = s?.name === 'cthru-checkout-example' && /[\\/]examples[\\/]checkout[\\/]subject$/.test(s.root);
   app.innerHTML = `<aside class="sidebar" id="workspace-nav" aria-label="Workspace navigation" ${navOpen ? 'role="dialog" aria-modal="true"' : ''}>
     <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong><button class="icon-button nav-close" aria-label="Close navigation" ${action('mobile')}>${icon('x', 20)}</button></div>
     <div class="side-inner"><div class="nav-label">Repository</div>
@@ -1890,24 +2052,28 @@ function render() {
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 18)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <button class="nav-scrim" tabindex="-1" aria-label="Dismiss navigation" ${action('mobile')}></button>
     <div class="main-shell" ${navOpen ? 'inert' : ''}><header class="topbar">
-      <div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>Local workspace</span>${icon('chevron-right', 13)}<strong>${esc(s?.name || 'Repositories')}</strong></div>
+      <div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>Local workspace</span>${icon('chevron-right', 13)}<strong title="${esc(s?.root)}">${esc(s?.name || 'Repositories')}</strong></div>
       <div class="workspace-tools">${s ? `<button type="button" class="workspace-search" aria-label="Search repository" aria-keyshortcuts="Control+k Meta+k" ${action('search')}>${icon('search', 16)}<span>Search repository</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>` : ''}
         <button type="button" class="button" aria-haspopup="dialog" ${action('user-guide')}>${icon('book-open', 16)}User guide</button></div>
     </header>
-    <main><div class="page-head"><div><h1 tabindex="-1">${esc(page)}</h1><p>${s && page === mapPage ? 'Scanned ' + esc(new Date(s.scannedAt).toLocaleString()) + ' · ' + esc(stamp) : esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Reload analysis', 'refresh', 'refresh-cw') + button('Rescan code', 'rescan', 'scan-line') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Scan settings', 'scan-settings', 'settings-2')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
+    <main><div class="page-head"><div><h1 tabindex="-1">${esc(page)}${sample ? ' ' + badge('Sample', 'violet') : ''}</h1><p>${s && page === mapPage ? 'Scanned ' + esc(new Date(s.scannedAt).toLocaleString()) + ' · ' + esc(stamp) : esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Reload analysis', 'refresh', 'refresh-cw') + button('Rescan code', 'rescan', 'scan-line') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Scan settings', 'scan-settings', 'settings-2')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
+    <div id="checkout-change" class="alert" role="alert" ${switchedCheckout ? '' : 'hidden'}>${esc(switchedCheckout)}</div>
+    ${brokenLink ? `<div class="alert" role="alert">This selection may have moved or been removed. Showing the closest available area. <code>${esc(brokenLink.id)}</code> ${button('Search repository','search','search')} ${button('Retry link','retry-link','refresh-cw')}</div>` : ''}
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${workspaceNotices(s)}
-    ${!s ? '<section class="panel empty">Open a local JavaScript or TypeScript repository to start a map.</section>' : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
+    ${!s ? '<section class="panel welcome"><h2>What would you like to understand?</h2><p>Open a local JavaScript or TypeScript repository to trace dependencies, plan a change or check an implementation. Cthru reads files without running your application.</p><button type="button" class="button" data-action="open-sample">Try Checkout · Sample</button><p>Start with two operations. Route order submissions through a service and keep receipt retrieval direct.</p></section>' : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === designPage && s) {
     showDesignEditor(document.querySelector('#design-host'), {
-      view, idx, focus, selected, mode: graphMode, includeExternal, allAreas,
+      view, idx, focus, mode: graphMode, includeExternal, allAreas,
+      selected: ['edge','relationship'].includes(selected.kind) ? { ...selected, refIds: [selected.id] } : selected,
       nodeLimit: graphNodeLimit, entryFocusId: designEntryFocusId,
       startModule: designStartModule,
       request: (key, data = {}) => request(key, { stateRevision: view.stateRevision, ...data }),
-      rescan: async () => accept(await request('refresh', {})),
+      rescan: () => rescanActive(true),
+      revealVerification: revealVerification === true,
       onExplore: id => locate(idx.getAny(id?.id ?? id) || focus, false),
       onSource: (fileId, startLine, endLine) => displaySource(fileId, startLine, endLine),
       reviewDesign: (design, confirmRepository = false) => openCurrentReview({
@@ -1976,6 +2142,7 @@ function projectCurrentGraph() {
     includeExternal,
     neighborhoodId,
     overlay: currentRuleEvaluation(),
+    pinId: projectedSelectionId || selected?.id || '',
     maxNodes: graphNodeLimit,
   };
   if (!lastProjection || Object.keys(options).some(key => lastProjection.options[key] !== options[key]))
@@ -2046,15 +2213,16 @@ function mapContent(s) {
       : `<section class="start-here empty-project"><div><strong>${s.files.some(f=>f.supported) ? 'No source was parsed. Check scan settings.' : 'Plan your first boundary'}</strong></div>
           <div>${button('Design the first boundary', 'start-design', 'pencil-ruler', 'button primary')}${button('Draft a local rule', 'new-rule', 'notebook-tabs')}${button('Preview Poteto setup', 'poteto-adoption-preview', 'package-plus')}</div></section>`
     : '';
-  return `${startHere}<button type="button" class="metrics-toggle" aria-controls="repo-totals" aria-expanded="${totalsExpanded}" ${action('toggle-totals')}>${icon('chart-no-axes-column', 16)}<strong>Repository totals</strong><span>${s.coverage?.parsedFiles ?? 0} of ${s.files.length.toLocaleString()} files parsed</span>${icon('chevron-down', 14)}</button>
-    <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Imports & re-exports, including external', s.importReferenceCount ?? s.edges.length, 'git-pull-request', 'amber')}<small class="metric-detail">Totals include off-screen files and references. Agent relationships are counted separately (${view.agentAnalysis?.relationships?.length ?? 0}).</small></div>
+  return `${startHere}<button type="button" class="metrics-toggle" aria-controls="repo-totals" aria-expanded="${totalsExpanded}" ${action('toggle-totals')}>${icon('chart-no-axes-column', 16)}<strong>Repository totals</strong><span>${s.coverage?.parsedFiles ?? 0} parsed · ${s.files.length.toLocaleString()} inventoried</span>${icon('chevron-down', 14)}</button>
+    <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Imports & re-exports, including external', s.importReferenceCount ?? s.edges.length, 'git-pull-request', 'amber')}<small class="metric-detail">${s.coverage?.unsupportedFiles ?? 0} inventory only (manifests, docs and other formats) · ${s.coverage?.excludedFiles ?? 0} outside scope · ${(s.coverage?.skippedByLimit ?? 0) + (s.coverage?.skippedByError ?? 0)} skipped · ${s.coverage?.partialParsedFiles ?? 0} partial. Totals include off-screen files and references. Agent relationships are counted separately (${view.agentAnalysis?.relationships?.length ?? 0}).</small></div>
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
     <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><div class="map-location">${canGoBack ? `<button type="button" class="map-back" aria-label="Back to previous map view" title="Back to previous map view" ${action('map-back')}>${icon('arrow-left', 15)}<span>Back</span></button>` : ''}<nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav></div><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
-    <div class="map-toolbar"><span class="map-hint">Arrows point from the area using a dependency to the area it uses.</span><div class="graph-tools">${button('Review selection', 'review-change', 'list-checks', 'subtle-button', selected?.id, selected?.kind)}<button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
+    <div class="map-toolbar"><span class="map-hint">Source → dependency</span><div class="graph-tools">${button('Review selection', 'review-change', 'list-checks', 'subtle-button', selected?.id, selected?.kind)}<button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
     ${currentGraph.otherAreaCount ? `<div class="overview-filter"><span>${currentGraph.nodes.length} visible · ${allAreas ? 'All areas' : 'Main areas'}</span><button type="button" class="subtle-button" ${action('overview-areas')}>${allAreas ? 'Show main areas' : 'Show all areas (+' + currentGraph.otherAreaCount + ')'}</button></div>` : ''}
-    <div id="map-window" aria-label="Directed architecture graph"></div>
-    <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}</div></div></section>
+    <div class="map-frame"><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}<button type="button" class="subtle-button" aria-pressed="false" ${action('expand-map')}>Expand</button></div>
+    <div id="map-window" aria-label="Directed architecture graph"></div></div>
+    <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span></div></section>
     <div class="map-context-actions">${currentGraph.hiddenNodes ? button(`Browse hidden nodes (${currentGraph.hiddenNodes})`, 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Show ${Math.min(200 - graphNodeLimit, defaultGraphNodes, currentGraph.hiddenNodes)} more`, 'show-omitted', 'plus', 'subtle-button') : ''}</div>
     ${summary ? `<details class="map-coverage"><summary>Map coverage and limits</summary><p>${esc(summary)}</p>${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</details>` : ''}</div>${connections()}</div>${inspector(view, selected, idx)}</div>`;
 }

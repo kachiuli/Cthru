@@ -25,6 +25,21 @@ test('endpoint search includes package roots and entry points and refreshes with
   assert.equal(queryWorkspace(refreshed, query).matched, 0);
 });
 
+test('repository node search accepts normalized Windows paths', () => {
+  const file = { id: 'file:server', path: 'src/server/app.js', name: 'app.js', symbols: [], supported: true };
+  const state = {
+    repositoryId: 'repo', stateRevision: 'one',
+    agentAnalysis: { groups: [], roles: [], relationships: [], assessments: [], evidenceLinks: [] },
+    rules: [], validationErrors: [],
+    snapshot: { name: 'subject', root: 'C:/subject', revision: 'one', inventoryRevision: 'one',
+      files: [file], components: [], packages: [], edges: [], warnings: [] },
+  };
+  for (const query of ['src\\server', '.\\src\\server\\app.js']) {
+    const result = queryWorkspace(state, { collection: 'nodes', query, limit: 10 });
+    assert.ok(result.items.some(item => item.id === file.id), query);
+  }
+});
+
 test('repository search ranks exact names and paths before broad substring matches', () => {
   const state = {
     repositoryId: 'repo', stateRevision: 'one', agentAnalysis: { groups: [], relationships: [] },

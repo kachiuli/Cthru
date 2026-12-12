@@ -1,3 +1,5 @@
+import { splitSourceLines } from '../source-lines.js';
+
 export const SOURCE_TEXT_BYTE_LIMIT = 32 * 1024;
 export const SEARCH_MATCH_LIMIT = 80;
 export const SEARCH_MATCH_TEXT_BYTE_LIMIT = 512;
@@ -27,7 +29,7 @@ export function pageSourceText(
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 4)
     throw new Error('Source byte limit must be at least four bytes.');
 
-  const lines = excerpt.text.split('\n');
+  const lines = splitSourceLines(excerpt.text);
   const parts = [];
   let used = 0;
   let index = 0;
@@ -113,7 +115,6 @@ export function pageSourceText(
     nextPosition,
   };
 }
-
 function matchSnippet(line, index, literalLength) {
   const buffer = Buffer.from(line);
   const matchStart = Buffer.byteLength(line.slice(0, index));
@@ -153,7 +154,7 @@ export function searchSourceText(excerpt, literal) {
     throw new Error('Search literal must be at most 4 KiB.');
 
   const pattern = new RegExp(escapeRegExp(literal), 'iu');
-  const lines = excerpt.text.split('\n');
+  const lines = splitSourceLines(excerpt.text);
   const matches = [];
   let matchesBytes = 2;
   let inspectedEndLine = excerpt.startLine - 1;

@@ -224,14 +224,30 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     catalog,
     new Map(report.results.map(item => [item.id, item.requirementFingerprint]))
   );
+  const changedLinkedRules = [];
+  report.governance.rules = report.governance.rules.map(current => {
+    const rule = (catalog.rules ?? []).find(candidate => candidate.id === current.id);
+    const saved = design.governance.ruleFingerprints?.[current.id];
+    if (!rule?.fingerprint || saved === rule.fingerprint) return current;
+    const linkStatus = saved ? 'changed' : 'untracked';
+    changedLinkedRules.push({ id: current.id, linkStatus });
+    return {
+      ...current,
+      evaluationStatus: current.status,
+      status: 'requires-review',
+      linkStatus,
+      reason: saved
+        ? 'The linked rule definition or resolved membership changed. Review and accept the current rule before recording verification.'
+        : 'This older rule link does not record which rule definition and membership were reviewed. Review and accept the current rule before recording verification.',
+    };
+  });
   report.evidenceVerdict = evidenceVerdict(report, report.acceptanceChecks);
   if (agentResults.some(result => result.kind === 'assessment' && !result.assessmentFingerprint))
     report.warnings.push('An older agent assessment uses workspace-wide freshness. Reattach it from current source evidence to use targeted freshness tracking.');
-  for (const rule of catalog.rules || []) {
-    const saved = design.governance.ruleFingerprints?.[rule.id];
-    if (saved && saved !== rule.fingerprint)
-      report.warnings.push('Poteto rule ' + rule.id + ' changed since it was linked. Review its current requirements.');
-  }
+  for (const { id, linkStatus } of changedLinkedRules)
+    report.warnings.push(linkStatus === 'changed'
+      ? 'Poteto rule ' + id + ' changed since it was linked. Review and accept its current requirements before recording verification.'
+      : 'Poteto rule ' + id + ' was linked without a saved rule fingerprint. Review and accept its current requirements before recording verification.');
   const subjects = new Set(Object.values(reconciliation.nodes).map(match => match.id).filter(Boolean));
   const modulePaths = new Set(design.modules.map(module => module.path).filter(Boolean));
   const files = new Set();

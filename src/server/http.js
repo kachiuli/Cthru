@@ -48,7 +48,13 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
   let designCache;
   async function designCatalog(data, statements = false) {
     const meta = workspace.metadata();
-    const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.inventoryRevision, meta.stateRevision]);
+    const key = JSON.stringify([
+      meta.repositoryId,
+      meta.snapshotRevision,
+      meta.inventoryRevision,
+      meta.stateRevision,
+      meta.scannedAt,
+    ]);
     if (designCache?.key !== key) {
       const catalog = await buildDesignCatalog(workspace.state(), { statements: true });
       workspace.guard(data);
@@ -119,7 +125,10 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
           viewerUrl: 'http://' + host,
           repositoryId: active.repositoryId ?? null,
           snapshotRevision: active.snapshotRevision ?? null,
+          inventoryRevision: active.inventoryRevision ?? null,
           stateRevision: active.stateRevision ?? null,
+          scannedAt: active.scannedAt ?? null,
+          samplePath: path.join(project, 'examples', 'checkout', 'subject'),
         });
       }
       if (lifecycle.error) initialError = lifecycle.error;
@@ -166,12 +175,19 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
             lifecycle.error = '';
             return result(opened);
           }
+          if (url.pathname === '/api/repair') {
+            const repaired = await workspace.repair(data.path, data.scanSettings);
+            initialError = '';
+            lifecycle.error = '';
+            return result(repaired);
+          }
           if (url.pathname === '/api/updates') {
             await workspace.reloadRules();
             const next = workspace.state({ summary: data.browser });
             const { snapshot, ...updates } = next;
             if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision &&
-                (!data.inventoryRevision || data.inventoryRevision === snapshot.inventoryRevision))
+                (!data.inventoryRevision || data.inventoryRevision === snapshot.inventoryRevision) &&
+                (!data.scannedAt || data.scannedAt === snapshot.scannedAt))
               return { ...updates, snapshotRevision: snapshot.revision, initialError };
             return data.browser
               ? compactBrowserState({ ...next, initialError })

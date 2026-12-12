@@ -214,6 +214,31 @@ test('adoption refuses to rewrite binary agent files and the patch renderer pres
   assert.equal(await readFile(path.join(source, 'note.txt'), 'utf8'), 'manual text\nmanaged line\n');
 });
 
+test('adoption refuses reversed or duplicated managed markers', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-markers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, 'package.json'), '{"name":"bad-markers"}\n');
+  await writeFile(path.join(root, 'AGENTS.md'), [
+    '# Instructions',
+    '<!-- poteto:end -->',
+    'Manual guidance.',
+    '<!-- poteto:begin -->',
+    '',
+  ].join('\n'));
+  const reversed = await buildAdoptionPlan(await context(root), { agents: ['codex'] });
+  assert.match(reversed.warnings.join(' '), /one begin marker before one end marker/i);
+  assert.match(reversed.warnings.join(' '), /AGENTS\.md:.*begin marker at line 4.*end marker at line 2/i);
+  assert.equal(reversed.files.some(file => file.path === 'AGENTS.md'), false);
+
+  await writeFile(path.join(root, 'AGENTS.md'), [
+    '<!-- poteto:begin -->', '<!-- poteto:begin -->', 'Managed', '<!-- poteto:end -->', '',
+  ].join('\n'));
+  const duplicated = await buildAdoptionPlan(await context(root), { agents: ['codex'] });
+  assert.match(duplicated.warnings.join(' '), /malformed or duplicated/i);
+  assert.match(duplicated.warnings.join(' '), /AGENTS\.md:.*begin markers at lines 1, 2.*end marker at line 4/i);
+  assert.equal(duplicated.files.some(file => file.path === 'AGENTS.md'), false);
+});
+
 test('adoption warns before emitting a profile that names missing authority', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-missing-authority-'));
   t.after(() => rm(root, { recursive: true, force: true }));

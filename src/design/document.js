@@ -843,7 +843,11 @@ export function captureBaseline(design, catalog, ids, { parallel = false } = {})
 
 function uniqueCandidate(candidates, detail) {
   if (candidates.length === 1) return { status: 'matched', id: candidates[0].id, detail };
-  if (candidates.length > 1) return { status: 'requires-review', detail: `${candidates.length} possible matches.` };
+  if (candidates.length > 1) return {
+    status: 'requires-review',
+    detail: `${candidates.length} possible matches.`,
+    candidates: candidates.map(candidate => candidate.id),
+  };
   return null;
 }
 

@@ -353,7 +353,7 @@ export function bundleDesignEdges(edges) {
   }));
 }
 
-export function designEditorModel(catalog, design, mode, base, filter = '', preferredEdgeId = '') {
+export function designEditorModel(catalog, design, mode, base, filter = '', preferredEdgeId = '', searchLimit = 30) {
   const result = designProjection(design, catalog, mode);
   const catalogById = catalogIndex(catalog).nodeById;
   const projectedById = new Map(result.nodes.map(node => [node.id, node]));
@@ -391,12 +391,20 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
     })),
     ...result.nodes.filter(node => changedIds.includes(node.id) && !baseIds.has(node.id)),
   ];
+  let searchTotal = 0;
+  let searchMatches = 0;
+  let searchNeighbors = 0;
+  let searchNeighborTotal = 0;
+  let searchNeighborIds = new Set();
   if (query) {
-    const matches = result.nodes.filter(node =>
+    const allMatches = result.nodes.filter(node =>
       [node.name, node.path, node.id, node.responsibility].some(value =>
         String(value ?? '').toLowerCase().includes(query)
       )
-    ).slice(0, 30);
+    );
+    searchTotal = allMatches.length;
+    const matches = allMatches.slice(0, Math.max(1, searchLimit));
+    searchMatches = matches.length;
     const matchIds = new Set(matches.map(node => node.id));
     const neighborIds = [];
     for (const edge of result.edges) {
@@ -404,15 +412,32 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
       if (matchIds.has(edge.targetId)) neighborIds.push(edge.sourceId);
     }
     const byId = new Map(result.nodes.map(node => [node.id, node]));
-    nodes = [...matches, ...unique(neighborIds).slice(0, 50).map(id => byId.get(id)).filter(Boolean)];
+    const neighbors = unique(neighborIds).filter(id => !matchIds.has(id)).slice(0, 50)
+      .map(id => byId.get(id)).filter(Boolean);
+    searchNeighborIds = new Set(neighbors.map(node => node.id));
+    searchNeighborTotal = neighbors.length;
+    const changed = result.nodes.filter(node => changedIds.includes(node.id));
+    nodes = [...matches, ...neighbors, ...changed];
   }
   nodes = [...new Map(nodes.map(node => [node.id, node])).values()]
-    .slice(0, Math.max(80, baseNodes.length + changedIds.length));
+    .slice(0, Math.max(80, searchLimit + changedIds.length, baseNodes.length + changedIds.length));
+  searchNeighbors = nodes.filter(node => searchNeighborIds.has(node.id)).length;
+  const names = new Map();
+  for (const node of nodes) {
+    const name = node.name ?? node.path ?? node.id;
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  nodes = nodes.map(node => ({
+    ...node,
+    displayPath: names.get(node.name ?? node.path ?? node.id) > 1 ? node.path ?? node.filePath ?? node.id : '',
+  }));
   const ids = new Set(nodes.map(node => node.id));
   const projectedEdges = [];
   for (const item of result.edges) {
-    const sourceId = anchor(item.sourceId);
-    const targetId = anchor(item.targetId);
+    // A filtered file or symbol is already a precise visible endpoint. Projecting
+    // it back to a hidden parent can erase a real connection from the search view.
+    const sourceId = ids.has(item.sourceId) ? item.sourceId : anchor(item.sourceId);
+    const targetId = ids.has(item.targetId) ? item.targetId : anchor(item.targetId);
     if (!ids.has(sourceId) || !ids.has(targetId)) continue;
     projectedEdges.push({
       ...item,
@@ -456,6 +481,11 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
     internalEdges,
     hiddenNodes: Math.max(0, result.nodes.length - nodes.length),
     hiddenEdges: Math.max(0, allEdges.length - visibleEdges.length),
+    search: query ? {
+      query: filter.trim(), total: searchTotal, matches: searchMatches, neighbors: searchNeighbors,
+      neighborTotal: searchNeighborTotal,
+      incomplete: searchTotal > searchMatches,
+    } : null,
   };
 }
 
@@ -466,13 +496,25 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
  * underlying references. Callers can retain those reference IDs, drill into the
  * area, extend the catalog, and call this again against the child projection.
  */
-export function findInternalReferenceEdge(model, nodeId, referenceIds = []) {
+export function findInternalReferenceEdge(model, nodeId, referenceIds = [], catalog = null) {
   const node = model?.nodes?.find(item => item.id === nodeId);
   const edges = model?.allEdges ?? model?.edges ?? [];
   const directIds = new Set(node?.internalEdgeIds ?? []);
   const direct = edges.find(edge => directIds.has(edge.id));
   if (direct) return direct;
   const refs = new Set([...(node?.internalReferenceIds ?? []), ...referenceIds]);
+  if (!refs.size && catalog) {
+    const index = catalogIndex(catalog);
+    const owner = index.nodeById.get(nodeId);
+    const members = new Set(owner?.fileIds ?? [owner?.fileId].filter(Boolean));
+    const fileFor = id => {
+      const endpoint = index.nodeById.get(id);
+      return endpoint?.kind === 'file' ? endpoint.id : endpoint?.fileId ?? id;
+    };
+    for (const ref of catalog.refs ?? []) {
+      if (!ref.aggregateOnly && members.has(fileFor(ref.sourceId)) && members.has(fileFor(ref.targetId))) refs.add(ref.id);
+    }
+  }
   if (!refs.size) return null;
   return edges.find(edge => (edge.refIds ?? []).some(id => refs.has(id))) ?? null;
 }
