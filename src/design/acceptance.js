@@ -1,7 +1,9 @@
+import { executionConflict } from './verification-presentation.js';
+
 /** @typedef {{id: string, requirementId: string, requirementFingerprint?: string, title: string, level: string, executionId?: string, testCaseId?: string}} AcceptanceCheck */
 /** @typedef {{id: string, status: string, title: string, fileId?:string, startLine?:number, endLine?:number, expected?:string, observed?:string, assertion?:string}} NamedCase */
-/** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, command?: string, summary?:string, completedAt?:string, importedAt?:string, counts?:{total:number,passed:number,failed:number,skipped:number,todo:number}, testCases?: NamedCase[]}} Execution */
-/** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase}} AcceptanceResult */
+/** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, scope?: import('./verification-presentation.js').ExecutionEvidence['scope'], command?: string, summary?:string, completedAt?:string, importedAt?:string, counts?:{total:number,passed:number,failed:number,skipped:number,todo:number}, testCases?: NamedCase[]}} Execution */
+/** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase, conflictingEvidence?: string, conflictingExecutionId?: string}} AcceptanceResult */
 
 /** @param {{ acceptanceChecks?: AcceptanceCheck[] }} design
  * @param {{ executions?: Execution[], snapshotRevision: string }} catalog
@@ -10,7 +12,8 @@
  */
 export function acceptanceCheckResults(design, catalog, requirements) {
   const executions = new Map((catalog.executions ?? []).map(run => [run.id, run]));
-  return (design.acceptanceChecks ?? []).map(check => {
+  /** @type {AcceptanceResult[]} */
+  const results = (design.acceptanceChecks ?? []).map(check => {
     if (!requirements.has(check.requirementId)) return { ...check, status: 'requires-review',
       reason: 'The linked architectural requirement is no longer active in this design revision.' };
     if (!check.requirementFingerprint) return { ...check, status: 'requires-review',
@@ -53,6 +56,20 @@ export function acceptanceCheckResults(design, catalog, requirements) {
         ? 'The selected execution passed on the current source.'
         : 'The selected execution ' + (run.status === 'failed' ? 'failed' : 'is ' + run.status) + '.' };
   });
+  // Compare before the Design picker narrows runs to implementation files.
+  // A newer failure may be scoped only to the file that contains the test.
+  const current = (catalog.executions ?? []).filter(run => !run.stale && run.snapshotRevision === catalog.snapshotRevision);
+  for (const result of results) {
+    const conflict = executionConflict(result, current);
+    if (!conflict) continue;
+    result.conflictingExecutionId = conflict.id;
+    result.conflictingEvidence = conflict.warning;
+    if (result.status === 'implemented') {
+      result.status = 'requires-review';
+      result.reason = conflict.warning;
+    }
+  }
+  return results;
 }
 
 /** @param {{results: {status: string}[], reconciliation?: {compatible?: boolean}, governance?: {rules?: {status: string}[], assessments?: {status: string, exception?: unknown}[]}}} report

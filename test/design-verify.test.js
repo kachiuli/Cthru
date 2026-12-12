@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { verificationCheckpoint } from '../src/design/checkpoint.js';
 import { designPrompt } from '../src/design/prompt.js';
 import { verifyDesign } from '../src/design/verify.js';
 import { assessmentContextFingerprint, compareDesigns, designAction, designFingerprint } from '../src/server/design-review.js';
@@ -308,6 +309,43 @@ test('acceptance evidence is tied to the exact requirement text it checked', () 
   const changed = designAction(doc, observed).acceptanceChecks[0];
   assert.equal(changed.status, 'requires-review');
   assert.match(changed.reason, /requirement changed/i);
+});
+
+test('a paged design keeps every checkpoint ID and warns about a newer failure beyond the first page', () => {
+  const doc = design(), observed = catalog([receipt]);
+  doc.modules = [];
+  doc.changes = [{ id: 'change:preserve-receipt', kind: 'preserve', refIds: [receipt.id] }];
+  const requirement = designAction(doc, observed).results.find(item => item.id === 'change:preserve-receipt');
+  doc.acceptanceChecks = [{
+    id: 'acceptance:receipt', title: 'Retrieve a stored receipt', level: 'required',
+    requirementId: requirement.id, requirementFingerprint: requirement.requirementFingerprint,
+    executionId: 'verification:checkout', testCaseId: 'case:receipt',
+  }];
+  const scenario = { id: 'case:receipt', title: 'receipt retrieval', fileId: 'file:check', status: 'passed' };
+  const siblings = Array.from({ length: 80 }, (_, i) => ({ ...scenario, title: 'other ' + i, id: 'case:other-' + i }));
+  const earlier = {
+    id: 'verification:checkout', scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+    command: 'node check.mjs', status: 'passed', snapshotRevision: observed.snapshotRevision,
+    completedAt: '2026-12-10T12:00:00Z', testCases: [...siblings, scenario],
+  };
+  observed.executions = [earlier, { ...earlier, id: 'verification:latest', status: 'failed',
+    command: 'node latest.mjs', completedAt: '2026-12-11T12:00:00Z',
+    testCases: [...siblings, { ...scenario, status: 'failed' }] }];
+  // The later run covers only the test, outside the design's implementation files.
+  observed.executions[1].scope = { kind: 'files', fileIds: ['file:check'], ruleIds: [] };
+  const report = designAction(doc, observed, null, '', { browser: true });
+  const full = designAction(doc, observed);
+  assert.equal(full.executions[0].testCases.length, 81);
+  assert.equal(report.evidencePage.total, 164);
+  assert.equal(report.evidencePage.items[0].testCases.length, 39);
+  const [check] = report.acceptanceChecks;
+  assert.equal(check.testCase.id, 'case:receipt');
+  assert.equal(check.status, 'requires-review');
+  assert.equal(report.evidenceVerdict.passedRequiredChecks, 0);
+  assert.match(designAction(doc, observed, 'follow-up').prompt, /Newer conflicting evidence.*latest/);
+  assert.match(check.conflictingEvidence, /Newer conflicting evidence.*latest/);
+  assert.equal(check.execution.testCases, undefined, 'the linked receipt does not transfer unrelated cases');
+  assert.deepEqual(verificationCheckpoint(doc, report).executionIds, verificationCheckpoint(doc, full).executionIds);
 });
 
 test('follow-up distinguishes a failed or missing required receipt check from a fully implemented direct route', () => {
