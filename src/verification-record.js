@@ -11,6 +11,8 @@ const CASE_STATUSES = new Set(['passed', 'failed', 'skipped', 'todo']);
 const ID = /^verification:[a-z][a-z0-9._-]{0,119}$/;
 const CASE_ID = /^case:[a-z][a-z0-9._-]{0,119}$/;
 const MAX_RECORD_BYTES = 64 * 1024;
+const MAX_CASE_CHUNKS = 20;
+const MAX_CASES_PER_CHUNK = 50;
 
 export class VerificationRecordError extends Error {
   /** @param {string} message @param {string} [code] @param {number} [status] */
@@ -190,6 +192,26 @@ function testCases(value, context) {
   return Object.freeze(cases);
 }
 
+/** @param {Record<string, unknown>} input */
+function testCaseInput(input) {
+  if (input.testCases !== undefined && input.testCaseChunks !== undefined)
+    throw new VerificationRecordError('Provide either testCases or testCaseChunks, not both.');
+  if (input.testCaseChunks === undefined) return input.testCases;
+  if (!Array.isArray(input.testCaseChunks) || input.testCaseChunks.length > MAX_CASE_CHUNKS)
+    throw new VerificationRecordError(`testCaseChunks must be an array of at most ${MAX_CASE_CHUNKS} chunks.`);
+  const flattened = [];
+  for (const [index, chunk] of input.testCaseChunks.entries()) {
+    if (!Array.isArray(chunk) || chunk.length > MAX_CASES_PER_CHUNK)
+      throw new VerificationRecordError(
+        `testCaseChunks[${index}] must be an array of at most ${MAX_CASES_PER_CHUNK} records.`
+      );
+    flattened.push(...chunk);
+  }
+  if (flattened.length > 200)
+    throw new VerificationRecordError('testCaseChunks must contain at most 200 records in total.');
+  return flattened;
+}
+
 /** @param {unknown} value @param {VerificationContext} context @returns {VerificationScope} */
 function scope(value, context) {
   const input = object(value, 'scope');
@@ -314,7 +336,7 @@ function normalize(value, context) {
   const sourceCommit = optionalString(input.sourceCommit, 'sourceCommit', 64)?.toLowerCase();
   if (sourceCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sourceCommit))
     throw new VerificationRecordError('sourceCommit must be a full Git commit hash.');
-  const normalizedCases = testCases(input.testCases, context);
+  const normalizedCases = testCases(testCaseInput(input), context);
   const normalizedScope = scope(input.scope, context);
   for (const item of normalizedCases) {
     const nodeMembers = normalizedScope.nodeId && normalizedScope.membershipFingerprint
@@ -515,12 +537,24 @@ export function verificationRecordIsStaleForRules(
  * @param {ReadonlySet<string>} selectedFileIds
  * @param {boolean} [repositoryWide]
  * @param {ReadonlySet<string>} [selectedNodeIds]
+ * @param {(nodeId:string) => readonly string[] | null} [resolveNodeFileIds]
  */
-export function verificationRecordApplies(record, selectedFileIds, repositoryWide = false, selectedNodeIds = new Set()) {
+export function verificationRecordApplies(
+  record,
+  selectedFileIds,
+  repositoryWide = false,
+  selectedNodeIds = new Set(),
+  resolveNodeFileIds = undefined
+) {
+  const compactNodeId = record.scope.membershipFingerprint ? record.scope.nodeId : undefined;
+  const compactMembers = compactNodeId && !record.staleMembership && resolveNodeFileIds
+    ? resolveNodeFileIds(compactNodeId)
+    : null;
   return (
     repositoryWide ||
     record.scope.kind === 'repository' ||
-    Boolean(record.scope.nodeId && selectedNodeIds.has(record.scope.nodeId)) ||
-    record.scope.fileIds.some((fileId) => selectedFileIds.has(fileId))
+    Boolean(compactNodeId && selectedNodeIds.has(compactNodeId)) ||
+    record.scope.fileIds.some((fileId) => selectedFileIds.has(fileId)) ||
+    Boolean(compactMembers?.some((fileId) => selectedFileIds.has(fileId)))
   );
 }

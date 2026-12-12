@@ -9,6 +9,7 @@ import test from 'node:test';
 
 import { createApp } from '../src/server/http.js';
 import { createWorkspace } from '../src/server/workspace.js';
+import { verificationRecordApplies } from '../src/verification-record.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -182,12 +183,16 @@ test('verification imports persist atomically, remain immutable, and round-trip 
     id: 'verification:cli-import',
     command: `${process.execPath} -e "require('fs').writeFileSync('${marker}', 'executed')"`,
     scope: { nodeId: app.id, fileIds: [app.id], label: 'Application file' },
+    testCaseChunks: [[{
+      id: 'case:cli-import', title: 'CLI imports inert evidence', fileId: app.id, status: 'passed',
+    }]],
   });
   const input = path.join(temporary, 'verification.json');
   await writeFile(input, JSON.stringify(cliRecord));
   const cliImported = await cmd('verification-import', input);
   assert.equal(cliImported.imported, true);
   assert.equal(cliImported.verificationRuns, 2);
+  assert.deepEqual(workspace.state().verificationRuns.at(-1).testCases.map(item => item.id), ['case:cli-import']);
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
   await assert.rejects(
     cmd('verifications', '--offset', '1', '--state', state.stateRevision),
@@ -268,6 +273,12 @@ test('a 630-file service can record its exact execution across restart without i
   const run = workspace.state({summary:true}).verificationRuns[0];
   assert.equal(run.stale,false);
   assert.equal(run.scope.memberCount,630);
+  const members = workspace.state().snapshot.files.filter(file => file.path.startsWith('api/')).map(file => file.id);
+  const apiMember = members.at(-1);
+  const client = workspace.state().snapshot.files.find(file => file.path === 'client.js').id;
+  const resolveMembership = nodeId => nodeId === run.scope.nodeId ? members : null;
+  assert.equal(verificationRecordApplies(run, new Set([apiMember]), false, new Set(), resolveMembership), true);
+  assert.equal(verificationRecordApplies(run, new Set([client]), false, new Set(), resolveMembership), false);
   await writeFile(path.join(api,'new.js'),'export {};');
   await workspace.refresh();
   assert.equal(workspace.state().verificationRuns[0].staleMembership,true);

@@ -112,6 +112,12 @@
 .design-reference-controls input { min-width:150px; flex:1 1 170px; }
 .design-reference-selection { margin:0; color:var(--muted); font-size:12px; }
 .design-reference-counts { margin:0; color:#4d5060; font-size:11px; font-weight:650; }
+.dependency-count-explanation { margin:0; color:var(--muted); font-size:11px; line-height:1.4; }
+.design-reference-groups { padding:6px 8px; border:1px solid var(--line); border-radius:6px; font-size:11px; }
+.design-reference-groups summary { cursor:pointer; color:#4d5060; font-weight:700; }
+.design-reference-groups section { display:grid; gap:5px; margin-top:7px; }
+.design-reference-groups section>div { display:flex; flex-wrap:wrap; gap:5px; }
+.design-reference-groups section>button { justify-self:start; }
 .design-reference-scope-note { color:#89601d; font-size:11px; }
 .design-reference-pages { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .design-reference-pages span { min-width:0; flex:1; color:var(--muted); font-size:11px; text-align:center; }

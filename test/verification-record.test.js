@@ -245,6 +245,16 @@ test('a large semantic group is exact and becomes stale when membership changes 
   assert.deepEqual(saved.scope.fileIds, []);
   assert.equal(verificationRecordApplies(saved, new Set(), false, new Set(['group:large'])), true);
   assert.equal(verificationRecordApplies(saved, new Set(), false, new Set(['group:small'])), false);
+  const resolveMembership = nodeId => nodeId === 'group:large' ? memberIds : null;
+  assert.equal(verificationRecordApplies(saved, new Set(['file:629']), false, new Set(), resolveMembership), true);
+  assert.equal(verificationRecordApplies(saved, new Set(['file:700']), false, new Set(), resolveMembership), false);
+  assert.equal(verificationRecordApplies({ ...saved, staleMembership: true }, new Set(['file:630']),
+    false, new Set(), resolveMembership), false);
+  assert.equal(verificationRecordApplies({ ...saved, staleMembership: true }, new Set(),
+    false, new Set(['group:large']), resolveMembership), true);
+  assert.equal(verificationRecordApplies({ ...saved, scope: {
+    ...saved.scope, membershipFingerprint: undefined, memberCount: undefined, fileIds: ['file:1'],
+  } }, new Set(['file:700']), false, new Set(['group:large']), resolveMembership), false);
   const changedMembership = {
     ...context(),
     resolveNodeFileIds: nodeId => nodeId === 'group:large' ? files.slice(0, 631) : context().resolveNodeFileIds(nodeId),
@@ -259,6 +269,31 @@ test('a large semantic group is exact and becomes stale when membership changes 
     id: 'verification:wrong-membership',
     scope: { ...run.scope, membershipFingerprint: 'sha256:' + '0'.repeat(64) },
   }, context(), '2026-12-02T10:00:00.000Z'), /membership fingerprint/i);
+});
+
+test('bounded test case chunks normalize into one immutable run', () => {
+  const input = {
+    ...repositoryRun,
+    id: 'verification:chunked-cases',
+    counts: { total: 2, passed: 1, failed: 0, skipped: 1, todo: 0 },
+    testCaseChunks: [
+      [{ id: 'case:first-chunk', title: 'first chunk', fileId: 'file:0', status: 'passed' }],
+      [{ id: 'case:second-chunk', title: 'second chunk', fileId: 'file:1', status: 'skipped' }],
+    ],
+  };
+  const saved = appendVerificationRecord([], input, context(), '2026-12-02T10:00:00.000Z').record;
+  assert.deepEqual(saved.testCases.map(item => item.id), ['case:first-chunk', 'case:second-chunk']);
+  assert.equal(Object.hasOwn(saved, 'testCaseChunks'), false);
+  assert.equal(appendVerificationRecord([saved], input, context(), '2026-12-02T10:01:00.000Z').changed, false);
+  assert.throws(() => appendVerificationRecord([], {
+    ...input, id: 'verification:mixed-case-input', testCases: input.testCaseChunks[0],
+  }, context(), '2026-12-02T10:00:00.000Z'), /either testCases or testCaseChunks/i);
+  assert.throws(() => appendVerificationRecord([], {
+    ...input, id: 'verification:oversized-chunk',
+    testCaseChunks: [Array.from({ length: 51 }, (_, index) => ({
+      id: `case:chunk-${index}`, title: `chunk ${index}`, fileId: 'file:0', status: 'passed',
+    }))],
+  }, context(), '2026-12-02T10:00:00.000Z'), /at most 50/i);
 });
 
 test('named test cases retain exact outcomes without inheriting an aggregate pass', () => {

@@ -137,6 +137,7 @@ function statusSummary(report) {
   const value = report.summary;
   return [
     `Observed snapshot: ${report.snapshotRevision ?? report.observedRevision ?? 'unknown'}`,
+    ...(report.scanNotice ? [report.scanNotice] : []),
     `Architecture requirements implemented: ${value.implemented ?? value.verified ?? 0} of ${value.total ?? 0} (${value.percent ?? 0}%).`,
     ...(report.evidenceVerdict ? [
       `Overall evidence verdict: ${report.evidenceVerdict.status}. Required acceptance checks passed: ${report.evidenceVerdict.passedRequiredChecks} of ${report.evidenceVerdict.requiredChecks}.`,

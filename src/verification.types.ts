@@ -36,6 +36,14 @@ export interface VerificationCase {
   assertion?: string;
 }
 
+/** Optional import-only batching. Cthru flattens these into VerificationRecord.testCases. */
+export type VerificationCaseChunks = readonly (readonly VerificationCase[])[];
+
+export interface VerificationRecordImport {
+  testCases?: readonly VerificationCase[];
+  testCaseChunks?: VerificationCaseChunks;
+}
+
 export interface VerificationRecord {
   schemaVersion: 1;
   id: string;

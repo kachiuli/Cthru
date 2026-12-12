@@ -6,7 +6,7 @@ import { createApp } from '../src/server/http.js';
 import { ancestry, applyBrowserDetail, buildIndex } from '../src/web/items.js';
 import { splitDependencyReferenceBindings } from '../src/dependency-description.js';
 import { projectGraph } from '../src/web/graph.js';
-import { unpackEdges } from '../src/browser-transfer.js';
+import { browserDetailMatches, openingActionNeedsStatements, unpackEdges } from '../src/browser-transfer.js';
 import { openingRoutes } from '../src/server/browser-overview.js';
 
 test('Explore and Design select the same imported name even when a statement contains aliases and types', () => {
@@ -234,7 +234,7 @@ test('a large map opens on route counts and requests the exact pinned statements
     ...edge, id:'edge:reader:import:.%2Fstore.js:value:' + n, line:n + 1,
     bindings:[...edge.bindings, {imported:'submit',local:'place'}],
   }));
-  const server = createApp({state:() => large, guard(data) {
+  const server = createApp({state:() => large, scan:async () => large, reloadRules:async () => {}, guard(data) {
     if (data.stateRevision !== large.stateRevision) throw new Error('Workspace changed');
   }});
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -244,6 +244,24 @@ test('a large map opens on route counts and requests the exact pinned statements
   const overview = (await response.json()).snapshot;
   assert.equal(overview.edges.length, 0);
   assert.equal(overview.openingRoutes[0].count, 1600);
+  const openedResponse = await fetch(api + 'open?overview=1', {
+    method:'POST', headers:{'Content-Type':'application/json','X-Cthru-Viewer':'1'},
+    body:JSON.stringify({path:'C:\\fixture',browser:true}),
+  });
+  assert.equal(openedResponse.status, 200);
+  const opened = (await openedResponse.json()).snapshot;
+  assert.equal(opened.edges.length, 0,
+    'opening another checkout should return route counts instead of every statement');
+  assert.equal(opened.openingRoutes[0].count, 1600);
+  const switchedResponse = await fetch(api + 'updates?overview=1', {
+    method:'POST', headers:{'Content-Type':'application/json','X-Cthru-Viewer':'1'},
+    body:JSON.stringify({repositoryId:'repository:other',revision:'older',browser:true}),
+  });
+  assert.equal(switchedResponse.status, 200);
+  const switched = (await switchedResponse.json()).snapshot;
+  assert.equal(switched.edges.length, 0,
+    'switching the active workspace should keep the route-count opening response');
+  assert.equal(switched.openingRoutes[0].count, 1600);
   const detail = () => fetch(api + 'browser-edges',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({stateRevision:'state:1',inventoryRevision:'inventory-1',scannedAt:'scan-1'})});
   const loaded = unpackEdges(overview.files,await (await detail()).json());
@@ -258,6 +276,34 @@ test('a large map opens on route counts and requests the exact pinned statements
   const model = projectGraph({snapshot:semantic,idx,analysis:{groups},mode:'semantic',focus:idx.root});
   assert.deepEqual(model.edges.map(e => [e.source,e.target,e.count,e.members]),
     [['group:reader','group:store',1600,[]]]);
+
+  snapshot.edges.push({...edge, id:'edge:outside', sourceId:'file:outside'});
+  large.snapshot = {...snapshot, inventoryRevision:'inventory-2', scannedAt:'scan-2'};
+  const fallback = await fetch(api + 'browser-state?overview=1',{headers:{'X-Cthru-Viewer':'1'}});
+  const packed = (await fallback.json()).snapshot;
+  assert.equal(unpackEdges(packed.files, packed.edgeRows).at(-1).sourceId, 'file:outside',
+    'an unowned endpoint falls back to packed statements without losing the reference');
+});
+
+test('opening route summaries defer statements until dependency drill-down', () => {
+  for (const action of ['open', 'refresh', 'search', 'overview-areas', 'scan-settings', 'user-guide', 'graph-fit'])
+    assert.equal(openingActionNeedsStatements(action), false, action);
+  for (const action of ['select', 'drill', 'locate', 'page', 'resolution-filter', 'rule',
+    'toggle-external', 'trace-workflow', 'graph-mode', 'review-change'])
+    assert.equal(openingActionNeedsStatements(action), true, action);
+
+  const fixture = structuredClone(state.snapshot);
+  fixture.edges = [{...edge, resolutionKind:'stylesheet'}];
+  assert.equal(openingRoutes(fixture).openingRoutes[0].resolutionKind, 'stylesheet');
+});
+
+test('lazy browser detail cannot hydrate a different repository with the same revision', () => {
+  const expected = {repositoryId:'repository:fixture', snapshotRevision:'sha256:fixture'};
+  assert.equal(browserDetailMatches(expected, expected), true);
+  assert.equal(browserDetailMatches({...expected, repositoryId:'repository:other'}, expected), false);
+  assert.equal(browserDetailMatches({...expected, snapshotRevision:'sha256:new'}, expected), false);
+  assert.equal(browserDetailMatches({...expected, stateRevision:'state:old'},
+    {...expected, stateRevision:'state:new'}), false);
 });
 
 test('browser endpoints share one compact snapshot and bounded detail service', async (t) => {

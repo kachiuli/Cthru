@@ -332,6 +332,7 @@ export function buildIndex(s, analysis = {}) {
 }
 
 export function edgeLabel(e) {
+  if (e.resolutionKind === 'stylesheet') return 'Stylesheet import';
   const syntax = ({
     're-export': 're-export',
     'dynamic-import': 'dynamic import',
@@ -345,6 +346,7 @@ export function edgeLabel(e) {
 }
 
 export function moduleLoadLabel(edge) {
+  if (edge.resolutionKind === 'stylesheet') return 'Bundled stylesheet';
   return ({
     runtime: 'Runtime load',
     erased: 'No runtime load',

@@ -15,7 +15,7 @@ async function checkedOpen(request, body, reuse) {
     return confirmLayout() ? { confirmed: design } : null;
   }
   try {
-    return { next: await request('open', body) };
+    return { next: await request('open?overview=1', body) };
   } catch (error) {
     if (error.code === 'SCAN_BUDGET_REVIEW') {
       const suggested = error.details[0];
@@ -26,7 +26,7 @@ async function checkedOpen(request, body, reuse) {
     }
     if (error.code !== 'DESIGN_REPOSITORY_CONFIRMATION_REQUIRED') throw error;
     if (!confirmLayout()) return null;
-    return { next: await request('open', { ...body, confirmRepository: true }), confirmed: design };
+    return { next: await request('open?overview=1', { ...body, confirmRepository: true }), confirmed: design };
   }
 }
 

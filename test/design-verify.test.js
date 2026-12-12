@@ -211,6 +211,23 @@ test('recorded execution stays separate from architectural conformance', () => {
   assert.equal(designAction(doc, observed).executions[0].stale, true);
 });
 
+test('design evidence resolves compact node membership without broadening it to the repository', () => {
+  const doc = design(), observed = catalog([]);
+  observed.nodes[0] = { ...observed.nodes[0], fileIds: ['file:checkout'] };
+  observed.nodes.push({ id: 'group:large-api', kind: 'group', name: 'Large API',
+    fileIds: ['file:checkout', ...Array.from({ length: 629 }, (_, index) => `file:api-${index}`)] });
+  const run = {
+    id: 'verification:large-api', command: 'node api-check.mjs', status: 'passed',
+    snapshotRevision: observed.snapshotRevision,
+    scope: { kind: 'files', nodeId: 'group:large-api', fileIds: [], ruleIds: [],
+      memberCount: 630, membershipFingerprint: 'sha256:' + 'a'.repeat(64) },
+  };
+  observed.executions = [run];
+  assert.equal(designAction(doc, observed).executions[0].id, run.id);
+  observed.nodes.at(-1).fileIds = Array.from({ length: 630 }, (_, index) => `file:api-${index}`);
+  assert.equal(designAction(doc, observed).executions.length, 0);
+});
+
 test('author stage stays separate from requirement-linked acceptance evidence', () => {
   const doc = design(), observed = catalog([]);
   doc.status = 'verified';
@@ -309,6 +326,22 @@ test('acceptance evidence is tied to the exact requirement text it checked', () 
   const changed = designAction(doc, observed).acceptanceChecks[0];
   assert.equal(changed.status, 'requires-review');
   assert.match(changed.reason, /requirement changed/i);
+});
+
+test('a matched requirement stays visible but a truncated scan cannot certify the entire design', () => {
+  const doc = design();
+  doc.modules = [{id:'proposed:storage',name:'Storage',path:'src/storage'}];
+  doc.changes = [];
+  doc.governance = {ruleIds:[],exceptions:[]};
+  for (const key of Object.keys(doc.intent)) doc.intent[key] = '';
+  const observed = catalog([]);
+  assert.equal(designAction(doc,observed).evidenceVerdict.status,'verified');
+  observed.coverage.skippedByLimit = 3;
+  const limited = designAction(doc,observed);
+  assert.equal(limited.results[0].status,'implemented');
+  assert.equal(limited.evidenceVerdict.status,'requires-review');
+  assert.match(limited.warnings.join(' '),/3 skipped/);
+  assert.match(designAction(doc,observed,'follow-up').prompt,/Limited scan.*3 skipped/);
 });
 
 test('a paged design keeps every checkpoint ID and warns about a newer failure beyond the first page', () => {

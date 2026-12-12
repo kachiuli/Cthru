@@ -501,6 +501,8 @@ test('a large dependency aggregate stays searchable without rendering every oper
   const first = inspector(view, connection, idx);
   assert.equal((first.match(/data-dependency-id=/g) ?? []).length, 40);
   assert.match(first, /1–40 of 95 matching · 95 total/);
+  assert.match(first, /1 source file · 95 source statements · 95 distinct names · 95 editable occurrences/);
+  assert.match(first, /40 shown operations grouped by 1 file and 40 statements/);
   moveInspectorDependencyPage(connection.id, 'next');
   const second = inspector(view, connection, idx);
   assert.match(second, /41–80 of 95 matching · 95 total/);

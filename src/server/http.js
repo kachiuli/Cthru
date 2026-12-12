@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
 import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
-import { openingRoutes } from './browser-overview.js';
+import { openingRoutes, requestsOpeningOverview } from './browser-overview.js';
 import { packEdges } from '../browser-transfer.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { confirmPotetoRevision, deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
@@ -104,9 +104,11 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
     const send = async (status, value) => {
       if (request.headers['x-cthru-viewer'] === '1' && value?.browser?.staged &&
           value.snapshot?.edges.length > 1500) {
-        if (request.url === '/api/browser-state?overview=1') {
-          value = {...value, snapshot:openingRoutes(value.snapshot, value.agentAnalysis)};
-        } else {
+        const overview = requestsOpeningOverview(request.url)
+          ? openingRoutes(value.snapshot, value.agentAnalysis) : null;
+        if (overview?.openingRoutes) value = {...value, snapshot:overview};
+        else {
+          // When area ownership is incomplete, preserve every statement in the compact format.
           const {edges, ...snapshot} = value.snapshot;
           value = {...value, snapshot:{...snapshot, edgeRows:packEdges(snapshot.files, edges)}};
         }

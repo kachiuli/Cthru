@@ -69,6 +69,9 @@ for (const mode of ["Node16", "NodeNext"]) {
       assert.equal(edge("src/esm.ts", specifier).targetId, null);
       assert.equal(edge("src/esm.ts", specifier).resolutionKind, "relative-unresolved");
       assert.equal(edge("src/esm.ts", specifier).reason, "node-esm-extension-required");
+      assert.deepEqual(edge("src/esm.ts", specifier).association?.candidatePaths, [
+        "src/" + specifier.slice(2) + "/index.ts",
+      ], "a possible source file is a lead, not a resolved Node target");
     }
     assert.equal(edge("src/esm.ts", "./require-dir").to, "src/require-dir/index.ts");
     assert.equal(edge("src/common.cts", "./common-dir").to, "src/common-dir/index.ts");
@@ -207,6 +210,7 @@ test("Bundler relative resolution treats dotted stems as filenames and rejects u
   const edge = (specifier) => snapshot.edges.find((candidate) => candidate.specifier === specifier);
   for (const [specifier, target] of expected) assert.equal(edge(specifier).to, target);
   assert.equal(edge("./unsupported").resolutionKind, "relative-unresolved");
+  assert.deepEqual(edge("./unsupported").association?.candidatePaths, ["src/unsupported.mts"]);
   assert.equal(edge("./runtime.mjs").to, "src/runtime.mjs",
     "a declaration selected for type checking must not replace the executable runtime target");
   assert.equal(edge("./theme.css").reason, "unsupported-asset-reference");
@@ -216,6 +220,59 @@ test("Bundler relative resolution treats dotted stems as filenames and rejects u
   assert.equal(snapshot.coverage.unsupportedAssetReferences, 1);
   assert.match(resolutionSummary(snapshot), /1 existing asset reference needs bundler support confirmation/);
   assert.equal(snapshot.literalResolutionComplete, false);
+});
+
+test("an explicit Next app maps existing CSS resources without certifying ordinary Bundler assets", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-app-css-"));
+  t.after(() => rm(root, { recursive:true, force:true }));
+  const config = plugins => JSON.stringify({compilerOptions:{
+    module:"ESNext", moduleResolution:"Bundler", jsx:"preserve", plugins,
+  }});
+  const manifest = JSON.stringify({dependencies:{next:"16.0.0"}});
+  await write(root, "package.json", manifest);
+  await write(root, "tsconfig.json", config([{name:"next"}]));
+  await write(root, "src/app/layout.tsx", [
+    'import "./globals.css";',
+    'import styles from "./panel.module.css";',
+    'export const label = styles.title;',
+    'import missing from "./gone.module.css";',
+    'import raw from "./plain.css";',
+    'import "./upper.CSS";',
+    'import "./theme.scss";',
+    'import "./base.sass";',
+    'import "./palette.less";',
+    'export {raw,missing};',
+  ].join("\n"));
+  for (const sheet of ["globals.css","panel.module.css","plain.css","upper.CSS","theme.scss","base.sass","palette.less"])
+    await write(root, "src/app/" + sheet, ".title {}");
+  await write(root,"tools/script.ts",'import "../src/app/globals.css";');
+  const read = async () => (await scanRepository(root));
+  const snapshot = await read();
+  const edge = specifier => snapshot.edges.find(e => e.specifier === specifier);
+  for (const name of ["globals.css","panel.module.css"]) {
+    const style = edge("./" + name);
+    assert.equal(style.to, "src/app/" + name);
+    assert.equal(style.resolutionKind, "stylesheet");
+    assert.equal(style.association.kind, "next-css");
+    assert.equal(style.association.manifestPath, "package.json");
+    assert.equal(style.association.configPath, "tsconfig.json");
+    assert.equal(snapshot.files.find(file => file.id === style.targetId).analysisStatus,"unsupported");
+  }
+  assert.equal(snapshot.coverage.stylesheetReferences,2);
+  assert.equal(edge("./gone.module.css").targetId,null);
+  assert.equal(edge("./plain.css").targetId,null);
+  assert.equal(edge("../src/app/globals.css").targetId,null);
+  await write(root, "tsconfig.json", config([]));
+  assert.equal((await read()).coverage.stylesheetReferences,0);
+  await write(root, "tsconfig.json", config([{name:"next"}]));
+  await write(root, "package.json", "{}");
+  assert.equal((await read()).coverage.stylesheetReferences,0);
+  await write(root, "tsconfig.json", JSON.stringify({compilerOptions:{module:"CommonJS"}}));
+  const fallback = await read();
+  for (const specifier of ["./upper.CSS", "./theme.scss", "./base.sass", "./palette.less"])
+    assert.equal(fallback.edges.find(e => e.specifier === specifier).reason,"unsupported-asset-reference",specifier);
+  assert.equal(fallback.edges.find(e => e.specifier === "./globals.css").targetId,null,
+    "an exact stylesheet filename alone cannot prove the configured loader supports it");
 });
 
 test("baseUrl resolution precedes workspace package resolution and still falls through", async (t) => {

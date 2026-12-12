@@ -18,6 +18,7 @@
     "src/design/checkpoint.js",
     "src/design/catalog-bindings.js",
     "src/analysis/package-pattern.js",
+    "src/analysis/resolution-evidence.js",
     "src/resolution-status.js",
     "src/assertion-outcomes.js",
     "src/change-review-text.js",

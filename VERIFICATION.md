@@ -1,5 +1,29 @@
 # Cthru verification
 
+## Follow-up on dependency review, Design and verification · December 12, 2026
+
+Started at `d06a465946fec3acb06a57afbabbe9a192d686a0`. Tested the working changes committed as `53d469b812bd81ec8a6616cd97407318c423606e` on Windows, Node 24.18.1 and scanner `workspace-scan-v24`. This record was added separately.
+
+- `npm run check` passed. TypeScript checked 35 of 93 production modules. The build passed. Node ran 626 tests with 625 passes, zero failures and one Windows symlink privilege skip. Both real headless Chrome suites passed.
+- Chrome navigation covered history, search, narrow screens, rule previews, selection and invalid imports. Checkout searched and paged a 95-operation route, redirected only order submission, restarted the service and browser, preserved direct receipt retrieval and verified the implementation. It caught a reintroduced import and included the failed receipt case and command in the follow-up. Alternative designs and protection against external file edits passed.
+- Independent review prompted regression tests for package-local conditional imports incorrectly counted as workspace gaps, unsupported stylesheet extensions resolved by filename alone, and the compact fallback for unowned endpoints. The first two reproduced before correction. Normal external imports already have no internal target. The fallback case uses a synthetic unowned source. `node --test test/scanner-resolution-validity.test.js test/scanner-condition-environment.test.js test/browser-state.test.js` passed 25/25.
+- Focused tests also cover exact child-file membership for large executions, changes to that membership, bounded case groups, stale browser detail, incomplete scan warnings, file and statement selection and the design size guard.
+
+### Read-only Shello rerun
+
+Two clean checkouts, scope `**`, 128 MiB budget. No exclusions, skipped files, partial parses or truncated inventories. Timings are individual cold scans with no parse reuse. No Shello installation, application, tests or CI ran. Both working trees stayed clean.
+
+| Shello revision | Inventoried | Parsed | Inventory only | Internal | External | Unresolved literals v23 → v24 | Elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf1f67d462702e6178d5928a4e19798ceb494672` | 4,157 | 2,292 | 1,865 | 13,044 | 4,480 | 44 → 39 | 16.234 s |
+| `95e98e9cecf0540a0ee4bc668fcdac7f273f4909` | 4,161 | 2,311 | 1,850 | 13,092 | 4,504 | 44 → 39 | 27.130 s |
+
+The v23 baseline is recorded below. Five exact CSS imports now have matching Next.js app, package and compiler evidence. The 39 remaining literals on each checkout comprise 24 missing relative targets in fixtures, docs, generated files or tooling, seven fixture references without an importing project, four test references with incomplete inherited configuration, two extensionless Node ESM test imports and two blocked package subpaths in fixtures. File suggestions remain unresolved.
+
+On the newer checkout the CLI and Chrome agreed on 17,719 references and 374 distinct references needing review. The latter include 39 unresolved literals, 239 external references missing compiler context and 84 computed references. Two of 14 uncertain runtime loads overlap those groups. The application-path literal filter returned zero. Source purpose is a path heuristic. It cannot prove runtime completeness.
+
+With no model key, the CLI retrieved two three-row pages of test literals using `query edges --resolution literals --purpose tests --limit 3` and the returned offset. After restarting, Chrome showed the saved responsibility and four investigated relationships in the relevant lenses. The map opened with 820 route summaries. On a connection with 3,168 editable occurrences, Design showed 40 rows with none selected. Adding one file selected its three occurrences. Chrome also opened an unresolved Node ESM dependency and showed its possible source without asserting a link.
+
 ## Dependency and evidence review · December 12, 2026
 
 Started at `0069f387543e5d18367a01f07f31e8819e9d5bf2`. Tested the working tree committed as `38a0bdcce34f7d4b109926c8427bcde2ac58af64` on Windows with Node 24.18.1 and scanner `workspace-scan-v23`. No package changes. The verification record was added separately.

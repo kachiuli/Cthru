@@ -244,6 +244,20 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     };
   });
   report.evidenceVerdict = evidenceVerdict(report, report.acceptanceChecks);
+  const coverage = catalog.coverage;
+  if (coverage) {
+    const skipped = (coverage.skippedByLimit ?? 0) + (coverage.skippedByError ?? 0);
+    const incomplete = skipped || coverage.partialParsedFiles || coverage.inventoryTruncated;
+    if (incomplete || coverage.excludedFiles) {
+      report.scanNotice = `Limited scan · ${skipped} skipped, ${coverage.partialParsedFiles ?? 0} partial, ${coverage.excludedFiles ?? 0} outside scope` +
+        (coverage.inventoryTruncated ? ', inventory truncated' : '') +
+        '. Check the intended scope and rescan missing sources before drawing broader conclusions.';
+      report.warnings.unshift(report.scanNotice);
+      // Keep positive evidence about individual routes, even when unplanned
+      // omissions prevent a clean overall verdict.
+      if (incomplete && report.evidenceVerdict.status === 'verified') report.evidenceVerdict.status = 'requires-review';
+    }
+  }
   if (catalog.retainedMap) {
     report.warnings.push('Comparison uses the last valid map. Repair .poteto/project.yaml and rescan before verifying this checkout.');
     if (report.evidenceVerdict.status === 'verified') report.evidenceVerdict.status = 'requires-review';
@@ -264,8 +278,13 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     ...(design.verification.executionIds ?? []),
     ...report.acceptanceChecks.flatMap(check => [check.executionId, check.conflictingExecutionId]).filter(Boolean),
   ]);
+  const executionScopeFiles = new Map(catalog.nodes.map(node => [
+    node.id,
+    node.fileIds ?? (node.fileId ? [node.fileId] : node.kind === 'file' ? [node.id] : []),
+  ]));
+  const resolveExecutionScope = nodeId => executionScopeFiles.get(nodeId) ?? null;
   const executions = reconciliation.compatible ? (catalog.executions ?? []).filter(run =>
-    executionIds.has(run.id) || verificationRecordApplies(run, files) ||
+    executionIds.has(run.id) || verificationRecordApplies(run, files, false, new Set(), resolveExecutionScope) ||
     run.scope.ruleIds.some(rule => design.governance.ruleIds.includes(rule)))
     .map(({id,command,status,scope,snapshotRevision,stale,staleRuleIds,untrackedRuleIds,testCases,sourceUrl,sourceCommit,
       summary,counts,startedAt,completedAt,importedAt}) => ({
@@ -290,6 +309,7 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
       filename ? 'Read the attached .cthru.json design and inspect the current checkout with Cthru.' :
         'Ask for the exported .cthru.json at the requested revision if it is missing. Confirm its ID and revision before investigating.',
       `Run ${cli} design diff FILE --repo CHECKOUT. Investigate only the selected references, affected interfaces and applicable Poteto rules.`,
+      ...(report.scanNotice ? [report.scanNotice] : []),
       'Return a refined implementation prompt with exact current source citations, migration steps, proposed acceptance checks and remaining decisions. Keep observed source evidence separate from any check you actually executed; a citation is not a passing test result. Wait for a separate implementation instruction before editing source.',
       `To save the refinement, use the revision fields from the diff in a result JSON and run ${cli} design attach FILE RESULT.json --repo CHECKOUT --out REVIEWED.cthru.json.`,
       'Requested design ' + design.id + ', revision ' + design.revision + ', source ' + catalog.snapshotRevision + '.',

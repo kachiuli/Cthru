@@ -75,7 +75,7 @@ test('the CLI rejects a running viewer with missing or obsolete scanner semantic
   }
 });
 
-test('submit refuses contract records that an older viewer would silently discard', async (t) => {
+test('an older viewer cannot silently discard submitted contract details or grouped test cases', async (t) => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-cli-capabilities-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   let capabilities = { remove: true, evidenceLinks: true, namedTestCases: true };
@@ -107,6 +107,11 @@ test('submit refuses contract records that an older viewer would silently discar
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const env = { ...process.env, CTHRU_PORT: String(server.address().port) };
   const updateFile = path.join(tmp, 'update.json');
+  await writeFile(updateFile, JSON.stringify({testCaseChunks: [[{id: 'case:receipt', status: 'failed'}]]}));
+  await assert.rejects(
+    exec(process.execPath, [cli, 'verification-import', updateFile], { env }),
+    (error) => JSON.parse(error.stderr).code === 'VIEWER_MISMATCH'
+  );
   const submit = async (relationship) => {
     await writeFile(updateFile, JSON.stringify({
       schemaVersion: 1,
@@ -252,6 +257,7 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   const fileId = context.selection.fileIds[0];
   const updateFile = path.join(tmp, 'agent-update.json');
   const update = await cmd('template');
+  assert.equal(update.analysisCapabilities.testCaseChunks, true);
   assert.equal(update.analysisCapabilities.contractSides, true);
   assert.equal(update.analysisCapabilities.clientExpectations, true);
   assert.equal(update.schemaGuidance.clientExpectation.targetId, null);

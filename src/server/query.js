@@ -1,7 +1,7 @@
 import path from 'node:path';
-import { resolutionSummary } from '../resolution-status.js';
+import { matchesResolution, resolutionFilters, resolutionSummary } from '../resolution-status.js';
 import { dependencySentence } from '../dependency-description.js';
-import { sourcePurpose } from '../source-purpose.js';
+import { sourcePurpose, purposeNames } from '../source-purpose.js';
 import {
   createFilesForNode,
   evidenceLinkRelevant,
@@ -17,6 +17,7 @@ export const analysisCapabilities = Object.freeze({
   remove: true,
   evidenceLinks: true,
   namedTestCases: true,
+  testCaseChunks: true,
   contractSides: true,
   clientExpectations: true,
   externalEndpoints: true,
@@ -614,6 +615,8 @@ function recordsFor(state, request, scope) {
   if (request.collection === 'edges')
     return snapshot.edges
       .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId))
+      .filter(edge => matchesResolution(edge, request.resolution) &&
+        (!request.purpose || sourcePurpose(edge.from) === request.purpose))
       .map(edgeItem);
   if (
     ['analysis', 'groups', 'roles', 'relationships', 'assessments', 'evidence-links'].includes(
@@ -728,6 +731,14 @@ export function queryWorkspace(state, request) {
     throw new AgentAnalysisError('The file inventory changed. Request a fresh first page.', 'INVENTORY_STALE');
   if (!COLLECTIONS.has(request?.collection))
     throw new AgentAnalysisError('Choose a supported query collection: ' + [...COLLECTIONS].join(', ') + '.');
+  if (request.resolution !== undefined || request.purpose !== undefined) {
+    if (request.collection !== 'edges') throw new AgentAnalysisError('Dependency filters require an edges query.');
+    if (request.resolution !== undefined && !resolutionFilters.includes(request.resolution))
+      throw new AgentAnalysisError('Choose a resolution filter from ' + resolutionFilters.join(', ') + '.');
+    if (request.purpose !== undefined &&
+        (typeof request.purpose !== 'string' || !Object.hasOwn(purposeNames, request.purpose)))
+      throw new AgentAnalysisError('Choose a source purpose from ' + Object.keys(purposeNames).join(', ') + '.');
+  }
   if (request.category !== undefined) {
     if (request.collection !== 'investigations')
       throw new AgentAnalysisError('category is only supported for investigation queries.');
@@ -802,6 +813,8 @@ export function queryWorkspace(state, request) {
       inventoryRevision,
       stateRevision: state.stateRevision,
       collection: request.collection,
+      ...(request.resolution && {resolution:request.resolution}),
+      ...(request.purpose && {purpose:request.purpose}),
       ...(scope
         ? {
             selection: {
