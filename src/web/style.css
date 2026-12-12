@@ -42,6 +42,8 @@ button:disabled {
   opacity: 0.65;
 }
 button:focus-visible,
+select:focus-visible,
+a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
@@ -1186,7 +1188,22 @@ textarea {
 .map-coverage p { margin: 4px 0; font-size: 12px; }
 .map-foot .legend { font-size: 11px; }
 .inspector:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
-.page-head h1:focus { outline: none; }
+.page-head h1:focus-visible, .inspector h2:focus-visible, .design-report:focus-visible,
+.design-sidebar:focus-visible, .design-canvas-scroll:focus-visible, .design-selection-inspector:focus-visible {
+  outline: 2px solid #6449ba;
+  outline-offset: -2px;
+}
+.skip-content {
+  position: fixed;
+  left: 12px;
+  top: -100px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 6px;
+  color: white;
+  background: #493398;
+}
+.skip-content:focus { top: 12px; }
 .edge-rows .edge-row { font-size: 12px; }
 .edge-rows .edge-row small { max-width: 16em; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
@@ -1916,6 +1933,31 @@ marker#arrow-agent path {
 
 .welcome { padding: clamp(18px, 5vw, 62px); }
 .welcome p { margin: 14px 0; max-width: 64ch; }
+.first-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.first-tasks { display: grid; gap: 6px; margin: 18px 0; }
+.first-tasks > * {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  text-align: left;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f6f6fb;
+  line-height: 1.45;
+}
+.first-tasks > button:hover { background: var(--lavender); }
+.first-tasks .icon { color: #6744bb; }
+.first-tasks small { display: block; margin-top: 3px; color: #51576b; font-size: 13px; }
+.sample-steps { padding-left: 18px; line-height: 1.55; }
+.sample-steps li { margin: 7px 0; }
+@media (min-width: 1060px) {
+  .welcome .first-tasks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (forced-colors: active) {
+  :focus-visible { outline: 3px solid Highlight !important; }
+  button[aria-pressed="true"], [aria-current="page"] { border: 2px solid Highlight; }
+  .graph-viewport .edge-line, .design-edge path { stroke: CanvasText; }
+}
 .alert { overflow-wrap: anywhere; }
 .alert[hidden] { display: none; }
 .map-frame { position: relative; }

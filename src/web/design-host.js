@@ -8,11 +8,28 @@ let active;
 const filesByCheckout = new Map();
 export const dismissDesignForm = () => active?.controller?.dismissForm() ?? true;
 
+function designRevision({ snapshot, stateRevision }) {
+  return { root: snapshot.root, revision: snapshot.revision,
+    inventoryRevision: snapshot.inventoryRevision ?? snapshot.revision,
+    stateRevision, scannedAt: snapshot.scannedAt };
+}
+
+export function designStatus(view) {
+  return view?.snapshot && filesByCheckout.get(view.repositoryId)?.dirty ? 'Unsaved' : null;
+}
+
+// Only expose current-session results for the same checkout, scan and analysis.
+export function activeDesignContext(view) {
+  if (!active || active.repositoryId !== view.repositoryId) return null;
+  if (active.revision !== JSON.stringify(designRevision(view))) return null;
+  return active.controller?.getComparisonPlan() ?? null;
+}
+
 export function showDesignEditor(placeholder, options) {
   const { view, idx, focus, selected, mode } = options;
-  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.snapshot.inventoryRevision,
-    view.snapshot.scannedAt, view.stateRevision, options.allAreas,
-    options.includeExternal, options.nodeLimit]);
+  const pin = designRevision(view);
+  const revision = JSON.stringify(pin);
+  const key = JSON.stringify([view.repositoryId, revision, options.allAreas, options.includeExternal, options.nodeLimit]);
   const selection = JSON.stringify([focus.id, selected.id, mode,
     selected.refIds, selected.members, selected.record?.refIds, selected.record?.members]);
   if (active?.key === key) {
@@ -24,10 +41,10 @@ export function showDesignEditor(placeholder, options) {
     }
     active.selection = selection;
     if (options.startModule) active.controller?.startModule?.();
-    return;
+    return active.ready;
   }
   active?.controller?.destroy();
-  const entry = { key, host: placeholder, selection };
+  const entry = { key, repositoryId: view.repositoryId, revision, host: placeholder, selection };
   active = entry;
   const projections = new Map();
   function project(areaId, hierarchy = mode, showAll = options.allAreas, nodeLimit = options.nodeLimit ?? 30,
@@ -56,11 +73,7 @@ export function showDesignEditor(placeholder, options) {
     return { nodeIds: [...nodeIds], refIds: [...refIds] };
   }
   // Pin even an asynchronous request to the checkout that mounted this editor.
-  const request = (endpoint, data) => options.request(endpoint, {
-    ...data, root: view.snapshot.root, revision: view.snapshot.revision,
-    inventoryRevision: view.snapshot.inventoryRevision ?? view.snapshot.revision,
-    stateRevision: view.stateRevision, scannedAt: view.snapshot.scannedAt,
-  });
+  const request = (endpoint, data) => options.request(endpoint, { ...data, ...pin });
   const fetchCatalog = async scope =>
     expandCatalogBindings(await request('design-catalog', { statements: true, scope }));
   async function loadCatalog(areaId, hierarchy, showAll, design, nodeLimit, current, pinId = selected.id ?? '') {
@@ -121,14 +134,16 @@ export function showDesignEditor(placeholder, options) {
     } else session.setChecker(checkDocument);
     return session;
   }
-  Promise.resolve(mountDesignEditor(placeholder, {
+  entry.ready = Promise.resolve(mountDesignEditor(placeholder, {
     ...options, request, project, filesFor, loadCatalog, searchCatalog, searchReconciliation,
   })).then(controller => {
     if (active === entry) {
       entry.controller = controller;
       if (entry.pendingFocus) controller.setFocus(...entry.pendingFocus);
       if (options.startModule) controller?.startModule?.();
+      return controller;
     }
-    else controller?.destroy();
+    controller?.destroy();
   }).catch(error => { placeholder.textContent = error.message; });
+  return entry.ready;
 }

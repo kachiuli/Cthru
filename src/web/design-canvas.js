@@ -52,9 +52,12 @@ export function designEdgeCurve(source, target, lane = 0) {
       d: `M ${start.x} ${start.y} C ${start.x+22} ${start.y}, ${start.x+22} ${rail}, ${start.x+10} ${rail} L ${end.x-10} ${rail} C ${end.x-22} ${rail}, ${end.x-22} ${end.y}, ${end.x} ${end.y}` };
   }
   const lift = (lane % 4) * 17;
+  // The space between adjacent ports cannot contain an operation label.
+  const tight = Math.abs(start.y - end.y) < 85 && end.x - start.x < 200;
   return {
     d: 'M' + start.x + ',' + start.y + ' C' + bend + ',' + (start.y-lift) + ' ' + bend + ',' + (end.y-lift) + ' ' + end.x + ',' + end.y,
-    labelX:bend, labelY:(start.y+end.y)/2 - (lift * .75) - 6,
+    labelX: bend,
+    labelY: tight ? Math.max(source.y, target.y) + 96 + lane * 15 : (start.y + end.y) / 2 - lift * .75 - 6,
     start, end,
   };
 }

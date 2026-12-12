@@ -215,6 +215,8 @@ test('opposing design relationships use separate visual lanes', () => {
     operation: 'submitOrder', state: 'unchanged' }, positions, false, lanes);
   const reverse = renderDesignEdge({ id: 'reverse', sourceId: storage.id, targetId: checkout.id,
     operation: 'readReceipt', state: 'unchanged' }, positions, false, lanes);
+  const labelY = Number(forward.match(/<text x="[^"]+" y="([^"]+)/)[1]);
+  assert.ok(labelY > positions[checkout.id].y + 74, 'narrow route labels clear both adjacent nodes');
   assert.notEqual(forward.match(/<text x="([^"]+)" y="([^"]+)/)?.[0],
     reverse.match(/<text x="([^"]+)" y="([^"]+)/)?.[0]);
 });
@@ -277,6 +279,9 @@ test('contract and verification citations expose readable source links', () => {
       reason: 'Named test case passed.' }], reconciliation: { compatible: true },
   }, design, citedCatalog);
   assert.match(report, /POST \/orders · API request · line 12 · checkout\.ts → storage\.ts/);
+  assert.match(report, /Dependency verification/);
+  assert.match(report, /data-design-reference-result="change:submit"/);
+  assert.match(report, /The requested dependency exists/);
   assert.match(report, /src\/checkout\.ts:20–22/);
   assert.match(report, /data-design-source="file:storage" data-line="30" data-end="35"/);
   assert.match(report, /src\/checkout\.ts:12–14/);
@@ -443,6 +448,73 @@ test('the dependency plan shows conflicts without changing the other operation',
   const conflict = designReferenceInspector(bundle, catalog, design);
   assert.equal(conflict.match(/Conflicting decisions/g)?.length, 1);
   assert.match(conflict, /data-plan-id="edge:get-receipt"/);
+});
+
+test('dependency verification links redirect results without duplicated reference evidence', () => {
+  const design = orderServiceDesign();
+  const report = {
+    summary: { total: 1, implemented: 0, percent: 0 },
+    results: [{
+      id: 'change:redirect-submit', kind: 'redirect', status: 'outstanding',
+      reason: 'The selected dependency has not been redirected.',
+      details: [{ refId: submit.id, originalIds: [submit.id], expectedIds: [] }],
+    }],
+    agentResults: [], warnings: [], executions: [], reconciliation: { compatible: true, refs: {} },
+  };
+  const html = designReportHtml(report, design, catalog);
+  assert.match(html, /Dependency verification/);
+  assert.match(html, /POST \/orders/);
+  assert.match(html, /Checkout → Order Service/);
+  assert.match(html, /The selected dependency has not been redirected/);
+  assert.match(html, /data-design-reference-result="change:redirect-submit"/);
+  const inspector = designReferenceInspector({
+    state: 'unchanged', type: 'api', sourceId: checkout.id, targetId: storage.id,
+    refIds: [submit.id], changes: [],
+  }, catalog, design, null, report);
+  assert.match(inspector, /Checkout → Order Service/);
+  assert.match(inspector, /The selected dependency has not been redirected/);
+});
+
+test('conflicting redirect verification exposes every current route instead of choosing the first', () => {
+  const design = orderServiceDesign();
+  const service = { id: 'module:order-service', name: 'Order Service', kind: 'component',
+    fileIds: ['file:order-service'] };
+  design.bindings['proposed:order-service'] = service.id;
+  const redirected = {
+    ...submit, id: 'edge:redirected-order', targetId: service.id, line: 31,
+    operation: 'POST /orders through service',
+  };
+  const current = { ...catalog, nodes: [...catalog.nodes, service], refs: [submit, receipt, redirected] };
+  const report = {
+    summary: { total: 1, implemented: 0, conflicting: 1, percent: 0 },
+    results: [{
+      id: 'change:redirect-submit', kind: 'redirect', status: 'conflicting',
+      reason: 'The original and redirected dependencies both remain.',
+      details: [{ refId: submit.id, originalIds: [submit.id], expectedIds: [redirected.id] }],
+    }],
+    agentResults: [], warnings: [], executions: [], reconciliation: { compatible: true, refs: {} },
+  };
+  const html = designReportHtml(report, design, current);
+  assert.match(html, /2 current routes/);
+  assert.match(html, /POST \/orders · API request · line 12/);
+  assert.match(html, /POST \/orders through service · API request · line 31/);
+  assert.match(html, /The original and redirected dependencies both remain/);
+});
+
+test('a conflicting reused dependency identity is not presented as current source evidence', () => {
+  const design = orderServiceDesign();
+  const report = {
+    summary: { total: 1, implemented: 0, percent: 0 },
+    results: [{ id: 'change:redirect-submit', kind: 'redirect', status: 'requires-review',
+      reason: 'The dependency identity was reused.' }],
+    agentResults: [], warnings: [], executions: [],
+    reconciliation: { compatible: true, refs: {
+      [submit.id]: { status: 'conflicting', detail: 'The ID now describes another operation.' },
+    } },
+  };
+  const html = designReportHtml(report, design, catalog);
+  assert.match(html, /Not present in the current scan/);
+  assert.match(html, /Baseline only · no current source evidence/);
 });
 
 test('retiring a module hides its boundary but keeps every affected connection reviewable', () => {

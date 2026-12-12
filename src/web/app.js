@@ -1,3 +1,4 @@
+import { openSearch, openSource } from './source-browser.js';
 import './style.css';
 import { scanProgressLabel } from '../scan-progress.js';
 import './graph.css';
@@ -37,10 +38,12 @@ import { renderRules, openRuleEditor, ruleSelection } from './rule-view.js';
 import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
+import { keepKeyboardFocus } from './keyboard.js';
+import { firstTask, isCheckoutSample, welcome } from './getting-started.js';
 import { renderUserGuide } from './user-guide.js';
 import { openWorkflowTrace } from './workflow-trace.js';
 import { openChangeReview } from './change-review.js';
-import { showDesignEditor, dismissDesignForm } from './design-host.js';
+import { showDesignEditor, dismissDesignForm, activeDesignContext, designStatus } from './design-host.js';
 import {
   investigationChoices,
   investigationNeedsWorkspaceRefresh,
@@ -55,7 +58,7 @@ import {
   graphNodeAction,
   graphSelectionId,
   mountArchitectureGraph,
-  projectGraph,
+  projectViewport,
   renderRulePreviewGraph,
 } from './graph.js';
 
@@ -279,6 +282,15 @@ async function request(endpoint, data) {
       status: response.status,
     });
   return result;
+}
+
+async function workspaceUpdates() {
+  const { repositoryId, snapshot, browser } = view;
+  const next = await request('updates', { repositoryId, scannedAt: snapshot.scannedAt });
+  if (Object.hasOwn(next, 'snapshot')) return next;
+  return next.repositoryId === repositoryId && next.snapshotRevision === snapshot.revision
+    ? { ...next, snapshot, browser }
+    : request('browser-state');
 }
 
 async function accept(next, reset = false, fragment = '', revealVerification = false) {
@@ -524,112 +536,8 @@ function showDialog(title, body, wide = false) {
   if (!dialog.open) dialog.showModal();
 }
 
-async function displaySource(fileId, start = 1, end = 80) {
-  const src = await request('source', { fileId, startLine: start, endLine: Math.min(end, start + 159) });
-  let activeLine = src.startLine;
-  const lines = src.text.split(/\r?\n/);
-  const absolute = `${view.snapshot.root.replace(/[\\/]+$/, '')}/${src.path}`.replace(/\\/g, '/');
-  const editorLink = line => 'vscode://file/' + absolute.split('/').map(part => encodeURIComponent(part).replace(/%3A/g, ':')).join('/') + ':' + line;
-  showDialog(
-    src.path,
-    `<div class="source-head">${badge('Snapshot source', 'blue')} <span data-source-range>Lines ${src.startLine}–${src.endLine}</span><div class="source-tools"><button type="button" class="subtle-button" data-copy-source>${icon('copy', 14)}Copy path and line</button><a class="button" href="${esc(editorLink(activeLine))}">${icon('square-arrow-out-up-right', 14)}Open in VS Code</a></div></div><form class="source-search"><label>Find in this file<input name="literal" type="search" placeholder="Text or symbol"></label><button type="submit" class="button">Find</button></form><div class="source-search-results" role="status"></div><div class="source-code">${lines.map((line, i) => `<div><span>${src.startLine + i}</span><code>${esc(line) || ' '}</code></div>`).join('')}</div><div class="dialog-actions">${src.startLine > 1 ? `<button class="button" ${action('source', fileId)} data-line="${Math.max(1, src.startLine - 80)}" data-end="${src.startLine - 1}">Previous lines</button>` : ''}${src.endLine < src.totalLines ? `<button class="button" ${action('source', fileId)} data-line="${src.endLine + 1}" data-end="${src.endLine + 80}">Next lines</button>` : ''}</div>`,
-    true
-  );
-  dialog.querySelector('[data-copy-source]').addEventListener('click', async () => {
-    await navigator.clipboard.writeText(`${src.path}:${activeLine}`);
-    notice('Source location copied.');
-  });
-  const form = dialog.querySelector('.source-search');
-  const output = dialog.querySelector('.source-search-results');
-  const code = dialog.querySelector('.source-code');
-  const originalCode = code.innerHTML;
-  const range = dialog.querySelector('[data-source-range]');
-  const originalRange = range.textContent;
-  const tools = dialog.querySelector('.dialog-actions');
-  const originalPaging = tools.innerHTML;
-  let searchGeneration = 0, focusGeneration = 0;
-  const searchPage = async (searchStart = 1) => {
-    const generation = ++searchGeneration;
-    ++focusGeneration;
-    const literal = form.elements.literal.value;
-    if (!literal) return;
-    dialog.querySelectorAll('[data-match-control]').forEach(el => el.remove());
-    output.textContent = 'Searching this file…';
-    try {
-      const result = await request('search', { fileId, literal, startLine: searchStart, endLine: Math.min(searchStart + 399, src.totalLines) });
-      if (generation !== searchGeneration || !form.isConnected) return;
-      const next = result.nextPosition?.line ?? (result.requestedEndLine < src.totalLines ? result.requestedEndLine + 1 : null);
-      output.innerHTML = result.matches.length
-        ? `<p>${result.matched} matching line${result.matched === 1 ? '' : 's'} in lines ${searchStart}–${result.endLine}</p><div>${result.matches.map(match => `<button type="button" class="record" data-match-line="${match.line}"><span><strong>Line ${match.line}</strong><small>${esc(match.text)}</small></span></button>`).join('')}</div>${next ? `<button type="button" class="button" data-source-search-next="${next}">Search later lines</button>` : ''}`
-        : `<p>No matches in lines ${searchStart}–${result.endLine}.</p>${next ? `<button type="button" class="button" data-source-search-next="${next}">Search later lines</button>` : ''}`;
-    } catch (error) {
-      output.textContent = error.message;
-    }
-  };
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    await searchPage();
-  });
-  form.elements.literal.addEventListener('input', () => {
-    ++searchGeneration;
-    ++focusGeneration;
-    output.replaceChildren();
-    dialog.querySelectorAll('[data-match-control]').forEach(el => el.remove());
-    if (!form.elements.literal.value) {
-      activeLine = src.startLine;
-      dialog.querySelector('.source-head a').href = editorLink(activeLine);
-      code.innerHTML = originalCode;
-      code.scrollTop = 0;
-      range.textContent = originalRange;
-      tools.innerHTML = originalPaging;
-    }
-  });
-  output.addEventListener('click', async event => {
-    const hit = event.target.closest('[data-match-line]');
-    if (hit) {
-      const line = Number(hit.dataset.matchLine);
-      const generation = ++focusGeneration;
-      try {
-        const excerpt = await request('source', { fileId, startLine: Math.max(1, line - 12), endLine: Math.min(src.totalLines, line + 12) });
-        if (!form.isConnected || generation !== focusGeneration) return;
-        activeLine = line;
-        dialog.querySelector('.source-head a').href = editorLink(line);
-        dialog.querySelector('[data-source-range]').textContent = 'Match on line ' + line;
-        for (const row of output.querySelectorAll('[data-match-line]')) row.setAttribute('aria-current', String(row === hit));
-        code.innerHTML = excerpt.text.split(/\r?\n/).map((text, i) => {
-          const n = excerpt.startLine + i;
-          return '<div' + (n === line ? ' aria-current="line"' : '') + '><span>' + n + '</span><code>' + (esc(text) || ' ') + '</code></div>';
-        }).join('');
-        tools.replaceChildren();
-        for (const [label, from, to] of [
-          ['Previous lines', Math.max(1, excerpt.startLine - 80), excerpt.startLine - 1],
-          ['Next lines', excerpt.endLine + 1, Math.min(src.totalLines, excerpt.endLine + 80)],
-        ]) {
-          if (from <= to) tools.insertAdjacentHTML('beforeend',
-            `<button class="button" ${action('source', fileId)} data-line="${from}" data-end="${to}">${label}</button>`);
-        }
-        const addControl = (label, callback) => {
-          const control = document.createElement('button');
-          control.type = 'button';
-          control.className = 'button';
-          control.dataset.matchControl = '';
-          control.textContent = label;
-          control.onclick = callback;
-          tools.append(control);
-        };
-        const previous = hit.previousElementSibling, next = hit.nextElementSibling;
-        if (previous) addControl('Previous match', () => previous.click());
-        addControl('Back to matches', () => hit.focus());
-        if (next) addControl('Next match', () => next.click());
-        const later = output.querySelector('[data-source-search-next]');
-        if (!next && later) addControl('Search later lines', () => later.click());
-        code.querySelector('[aria-current=line]')?.scrollIntoView({block:'nearest'});
-      } catch(error) { notice(error.message); }
-      return;
-    }
-    const next = event.target.closest('[data-source-search-next]')?.dataset.sourceSearchNext;
-    if (next) searchPage(Number(next));
-  });
+function displaySource(fileId, start, end) {
+  return openSource({ dialog, showDialog, request, notice, root: view.snapshot.root }, fileId, start, end);
 }
 
 async function compareGuidance(linkId) {
@@ -743,82 +651,8 @@ async function restoreSelection(fragment) {
   if (source === idx) restoreMapLink(fragment);
 }
 
-function showSearch(options = {}) {
-  const kinds = [
-    ['', 'All'], ['group', 'Features'], ['package', 'Packages'], ['component', 'Areas'],
-    ['directory', 'Folders'], ['file', 'Files'], ['symbol', 'Functions & declarations'],
-    ['edge', 'Source references'], ['relationship', 'Investigated connections'],
-  ];
-  let activeKind = options.kind ?? '';
-  showDialog(
-    options.title ?? 'Search repository',
-    `<div class="dialog-pad">${options.hint ? `<p>${esc(options.hint)}</p>` : ''}<label class="searchbox">${icon('search')}<input id="search-query" aria-label="Find a feature, file, or declaration" autofocus placeholder="Feature, file, operation, or path…"></label><div class="search-kinds" role="group" aria-label="Search result type">${kinds.map(([id, label]) => `<button type="button" data-search-kind="${id}" aria-pressed="${id === activeKind}">${esc(label)}</button>`).join('')}</div><p class="search-count" id="search-count" role="status"></p><div id="search-results"></div></div>`
-  );
-  const input = document.querySelector('#search-query');
-  let start = 0, searchGeneration = 0;
-  const pageSize = 35;
-  const areas = [
-    ...(view.agentAnalysis?.groups ?? []).filter(group => group.parentId === 'repository').map(group => idx.get('group', group.id)),
-    ...idx.physicalChildren(idx.root),
-  ].filter(Boolean);
-  const display = (hits, term, total = hits.length) => {
-    if (!dialog.open) return;
-    const end = Math.min(total, start + hits.length);
-    document.querySelector('#search-count').textContent = total ? `${term ? 'Matches' : activeKind ? kinds.find(([kind]) => kind === activeKind)?.[1] : 'Top-level areas'} · ${start + 1}–${end} of ${total.toLocaleString()}` : 'No matches. Try a name, file path, or node ID.';
-    document.querySelector('#search-results').innerHTML = hits.map((x) => {
-      const title = x.title || (x.kind === 'edge' && x.description) || x.name || x.id;
-      const source = x.sourceId && idx.getAny(x.sourceId);
-      const file = idx.files.get(x.fileId ?? x.sourceId);
-      const owner = idx.getAny(file?.componentId)?.title || source?.title;
-      const path = x.sourcePath || x.path || x.filePath || file?.path || source?.record?.path;
-      const line = x.startLine ?? x.line;
-      const route = x.kind === 'relationship' ? (x.targetId
-        ? ' → ' + (idx.getAny(x.targetId)?.title || x.targetId.replace(/^external:/, '')) : ' → receiver unknown') : '';
-      const location = [owner, path && path + (line ? ':' + line : '')].filter(Boolean).join(' · ') + route;
-      const category = ({symbol:'Declaration', edge:'Source reference', relationship:'Investigated operation',
-        component:'Area', directory:'Folder', group:'Feature'})[x.kind] || words(x.kind);
-      const glyph = x.icon ?? ({ symbol: 'braces', file: 'file-code-2', directory: 'folder-tree', package: 'package', component: 'folder', group: 'shapes' })[x.kind] ?? 'box';
-      return `<button class="record" ${action('locate', x.id, x.kind)}>${icon(glyph)}<span><strong>${esc(title)}</strong><small>${esc(category)}${location ? ' · ' + esc(location) : ''}</small></span></button>`;
-    }).join('') + (total > pageSize ? `<div class="search-paging"><button class="button" type="button" data-shift="-1" ${start ? '' : 'disabled'}>Previous</button><button class="button" type="button" data-shift="1" ${end < total ? '' : 'disabled'}>Next</button></div>` : '');
-  };
-  const update = async () => {
-    const generation = ++searchGeneration;
-    const term = input.value.trim().toLowerCase();
-    if (!term && !activeKind) return display(areas.slice(start, start + pageSize), '', areas.length);
-    document.querySelector('#search-count').textContent = 'Searching the repository…';
-    try {
-      const response = await request('query', {
-        collection: 'nodes', query: term, offset: start, limit: pageSize,
-        ...(activeKind ? { kind: activeKind } : {}),
-      });
-      if (generation !== searchGeneration || !dialog.open) return;
-      display(response.items, term, response.total);
-    } catch (error) {
-      if (generation !== searchGeneration || !dialog.open) return;
-      document.querySelector('#search-count').textContent = error.message;
-      document.querySelector('#search-results').innerHTML = '';
-    }
-  };
-  document.querySelector('#search-results').addEventListener('click', async event => {
-    const shift = event.target.closest('[data-shift]')?.dataset.shift;
-    if (!shift) return;
-    start += Number(shift) * pageSize;
-    await update();
-    document.querySelector('#search-results .record')?.focus();
-  });
-  dialog.querySelector('.search-kinds').addEventListener('click', event => {
-    const control = event.target.closest('[data-search-kind]');
-    if (!control) return;
-    activeKind = control.dataset.searchKind;
-    start = 0;
-    for (const button of dialog.querySelectorAll('[data-search-kind]'))
-      button.setAttribute('aria-pressed', String(button === control));
-    update();
-  });
-  let timer;
-  input.addEventListener('input', () => { start = 0; clearTimeout(timer); timer = setTimeout(update, 180); });
-  update();
-  input.focus();
+function showSearch(options) {
+  openSearch({ dialog, showDialog, request, idx, analysis: view.agentAnalysis }, options);
 }
 
 async function currentAgentViewer() {
@@ -1006,12 +840,7 @@ async function loadInvestigations(offset = 0) {
     if (investigationNeedsWorkspaceRefresh(error)) {
       try {
         const previousSnapshot = view.snapshot.revision;
-        let next = await request('updates', { repositoryId: view.repositoryId, scannedAt: view.snapshot.scannedAt });
-        if (!Object.hasOwn(next, 'snapshot')) {
-          next = next.repositoryId === view.repositoryId && next.snapshotRevision === previousSnapshot
-            ? { ...next, snapshot: view.snapshot, browser: view.browser }
-            : await request('browser-state');
-        }
+        const next = await workspaceUpdates();
         if (next.repositoryId !== view.repositoryId) {
           showCheckoutChange(next);
           throw new Error('Active checkout changed. Review your work, then choose Reload analysis.');
@@ -1086,14 +915,15 @@ function showOmittedNodes() {
   update();
   input.focus();
 }
-function openPath() {
+function openPath(withDesign = false) {
   const settings = { budgetMiB: 30, scope: ['**'] };
   showDialog(
-    'Open repository',
-    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p>${button('Try Checkout · Sample', 'open-sample', 'route', 'subtle-button')}<label class="field">Local repository path<input name="path" required autofocus value="${esc(view?.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}Open repository</button></div></form>`
+    withDesign ? 'Open design' : 'Open repository',
+    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p>${withDesign ? '<label class="field">Design file<input type="file" name="design" required accept=".cthru.json,.json"></label><p>Choose the checkout this design belongs to. You’ll edit a copy and keep the original file.</p>' : button('Try Checkout · Sample', 'open-sample', 'route', 'subtle-button')}<label class="field">Local repository path<input name="path" required autofocus value="${esc(view?.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}${withDesign ? 'Open design' : 'Open repository'}</button></div></form>`
   );
   const form = document.querySelector('#open-form');
-  form.elements.path.select();
+  if (withDesign && view.snapshot) form.elements.design.focus();
+  else form.elements.path.select();
   form.elements.override.onchange = () => { form.querySelector('fieldset').disabled = !form.elements.override.checked; };
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -1103,17 +933,28 @@ function openPath() {
     submit.textContent = 'Scanning…';
     try {
       const scope = form.elements.scope.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
-      const next = await request('open', {
+      const file = form.elements.design?.files[0];
+      const reuse = file && !form.elements.override.checked && form.elements.path.value === view.snapshot?.root;
+      const next = reuse ? null : await request('open', {
         path: form.elements.path.value,
         ...(form.elements.override.checked && { scanSettings: { budgetMiB: Number(form.elements.budget.value), scope } }),
       });
       dialog.close();
-      await accept(next, true, pendingMapFragment);
+      if (next) await accept(next, true, pendingMapFragment);
+      if (file) {
+        page = designPage;
+        const editor = await render();
+        if (!editor || page !== designPage) return;
+        try {
+          await editor.importFile(file);
+          document.querySelector('.design-name')?.focus();
+        } catch (error) { notice(error.message); }
+      }
     } catch (e) {
       form.querySelector('.form-error').textContent = e.message;
     } finally {
       submit.disabled = false;
-      submit.textContent = 'Open repository';
+      submit.textContent = withDesign ? 'Open design' : 'Open repository';
     }
   };
 }
@@ -1302,6 +1143,10 @@ async function act(el) {
   if (['page', 'retry-link', 'locate', 'select'].includes(a) && !allowWorkspaceChange()) return;
   let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (!item && a === 'locate') item = await ensureIndexedItem(kind, id);
+  if (a === 'skip') {
+    document.querySelector('main h1').focus();
+    return;
+  }
   if (a === 'close') {
     if (dialog.open && canCloseDialog()) dialog.close();
     return;
@@ -1326,7 +1171,12 @@ async function act(el) {
     }
     return;
   }
-  if (a === 'open') return openPath();
+  if (el.closest('[data-start-tasks]')) dialog.close();
+  if (a === 'first-task') {
+    showDialog('Choose a task', firstTask(view.snapshot, currentGraph));
+    return;
+  }
+  if (a === 'open' || a === 'open-design') return openPath(a === 'open-design');
   if (a === 'retry-link' && brokenLink) return accept(await request('browser-state'), true, brokenLink.fragment);
   if (a === 'retry-start') return location.reload();
   if (a === 'open-sample') {
@@ -1428,7 +1278,7 @@ async function act(el) {
     if (record) return showInvestigationRequest(record);
     return;
   }
-  if (!view.snapshot) return openPath();
+  if (!view.snapshot) return openPath(a === 'page' && id === designPage);
   if (item && ['select', 'select-graph', 'inspect-graph', 'locate', 'drill', 'drill-graph', 'investigation-locate'].includes(a)) {
     const sourceIndex = idx;
     item = await ensureItemDetails(item);
@@ -1685,12 +1535,7 @@ async function act(el) {
       el.textContent = a === 'rescan' ? 'Rescanning…' : 'Loading updates…';
       try {
         if (a === 'refresh') {
-          let next = await request('updates', { repositoryId: view.repositoryId, scannedAt: view.snapshot.scannedAt });
-          if (!Object.hasOwn(next, 'snapshot')) {
-            next = next.repositoryId === view.repositoryId && next.snapshotRevision === view.snapshot?.revision
-              ? { ...next, snapshot: view.snapshot, browser: view.browser }
-              : await request('browser-state');
-          }
+          const next = await workspaceUpdates();
           const switched = next.repositoryId !== view.repositoryId;
           if (switched) {
             showCheckoutChange(next);
@@ -1774,6 +1619,7 @@ function setNavigation(open) {
   if (!sidebar || !toggle) return;
   open = narrowNavigation.matches && open;
   app.classList.toggle('nav-open', open);
+  app.querySelector('.skip-content').hidden = open;
   document.querySelector('.main-shell').inert = open;
   toggle.setAttribute('aria-expanded', String(open));
   if (open) {
@@ -1792,7 +1638,7 @@ document.addEventListener('pointerup', (event) => {
   if (event.target.closest?.('.graph-viewport')) flushMapHistoryState();
 });
 document.addEventListener('keydown', event => {
-  if (dialog.open) return;
+  if (dialog.open || document.querySelector('.design-popover')) return;
   if (app.classList.contains('nav-open')) {
     if (event.key === 'Escape') setNavigation(false);
     if (event.key === 'Tab') {
@@ -1824,16 +1670,7 @@ document.addEventListener('click', (event) => {
   if (!el) return;
   event.preventDefault();
   if (event.detail > 1 && el.closest('.arch-node')) return;
-  const keyboard = event.detail === 0 && document.activeElement === el;
-  act(el).then(() => {
-    if (keyboard && !el.isConnected && !dialog.open && document.activeElement === document.body) {
-      const selector = ['action', 'id', 'kind'].map(key => `[data-${key}="${CSS.escape(el.dataset[key] ?? '')}"]`).join('');
-      const replacement = el.dataset.action === 'drill-graph'
-        ? app.querySelector('.crumbs [aria-current="location"]')
-        : [...app.querySelectorAll(selector)].find(button => button.offsetWidth);
-      replacement?.focus({ preventScroll: true });
-    }
-  }).catch((error) => notice(error.message));
+  keepKeyboardFocus(event, app, () => act(el)).catch(error => notice(error.message));
 });
 app.addEventListener('input', (event) => {
   if (event.target.id === 'lens-search') {
@@ -1982,7 +1819,7 @@ openingState()
 
 function nav(label, glyph, count) {
   return `<button class="nav-item ${page === label ? 'active' : ''}" ${page === label ? 'aria-current="page"' : ''} ${action('page', label)}>
-    ${icon(glyph, 17)}<span>${esc(label)}</span>${count != null ? `<small>${count}</small>` : ''}</button>`;
+    ${icon(glyph, 17)}<span>${esc(label)}</span>${count != null ? `<small>${esc(count)}</small>` : ''}</button>`;
 }
 
 
@@ -2036,42 +1873,43 @@ function workspaceNotices(s) {
 }
 
 function render(revealVerification = false) {
+  let editorReady;
   resize.disconnect();
   const s = view.snapshot;
   document.title = [s?.name, page, 'Cthru'].filter(Boolean).join(' · ');
   const navOpen = app.classList.contains('nav-open');
   app.className = navOpen ? 'shell nav-open' : 'shell';
   const stamp = s ? revision(s.revision) : '';
-  const sample = s?.name === 'cthru-checkout-example' && /[\\/]examples[\\/]checkout[\\/]subject$/.test(s.root);
-  app.innerHTML = `<aside class="sidebar" id="workspace-nav" aria-label="Workspace navigation" ${navOpen ? 'role="dialog" aria-modal="true"' : ''}>
+  const sample = isCheckoutSample(s);
+  app.innerHTML = `<button class="skip-content" type="button" ${action('skip')} ${navOpen ? 'hidden' : ''}>Skip to content</button><aside class="sidebar" id="workspace-nav" aria-label="Workspace navigation" ${navOpen ? 'role="dialog" aria-modal="true"' : ''}>
     <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong><button class="icon-button nav-close" aria-label="Close navigation" ${action('mobile')}>${icon('x', 20)}</button></div>
     <div class="side-inner"><div class="nav-label">Repository</div>
     <button class="repo-switch" ${action('open')}><span class="repo-icon">${icon('folder-git-2', 18)}</span><strong>${esc(s?.name || 'Open repository')}</strong>${icon('chevrons-up-down', 14)}</button>
-    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(designPage, 'pencil-ruler')}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
+    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(designPage, 'pencil-ruler', page === designPage ? null : designStatus(view))}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
     <div class="nav-label views-label">Poteto lenses</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</nav></div>
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 18)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <button class="nav-scrim" tabindex="-1" aria-label="Dismiss navigation" ${action('mobile')}></button>
     <div class="main-shell" ${navOpen ? 'inert' : ''}><header class="topbar">
-      <div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>Local workspace</span>${icon('chevron-right', 13)}<strong title="${esc(s?.root)}">${esc(s?.name || 'Repositories')}</strong></div>
+      <div class="row workspace-path"><button class="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-nav" aria-expanded="${navOpen}" ${action('mobile')}>${icon('menu', 20)}</button>${icon('panels-top-left', 16)}<span>${s ? esc(s.root.split(/[\\/]/).slice(-2,-1)[0] || 'Local workspace') : 'Local workspace'}</span>${icon('chevron-right', 13)}<strong title="${esc(s?.root)}">${esc(s?.name || 'Repositories')}</strong></div>
       <div class="workspace-tools">${s ? `<button type="button" class="workspace-search" aria-label="Search repository" aria-keyshortcuts="Control+k Meta+k" ${action('search')}>${icon('search', 16)}<span>Search repository</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>` : ''}
         <button type="button" class="button" aria-haspopup="dialog" ${action('user-guide')}>${icon('book-open', 16)}User guide</button></div>
     </header>
-    <main><div class="page-head"><div><h1 tabindex="-1">${esc(page)}${sample ? ' ' + badge('Sample', 'violet') : ''}</h1><p>${s && page === mapPage ? 'Scanned ' + esc(new Date(s.scannedAt).toLocaleString()) + ' · ' + esc(stamp) : esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Reload analysis', 'refresh', 'refresh-cw') + button('Rescan code', 'rescan', 'scan-line') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Scan settings', 'scan-settings', 'settings-2')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
+    <main id="workspace-content" tabindex="-1"><div class="page-head"><div><h1 tabindex="-1">${esc(page)}${sample ? ' ' + badge('Sample', 'violet') : ''}</h1><p>${s && page === mapPage ? 'Scanned ' + esc(new Date(s.scannedAt).toLocaleString()) + ' · ' + esc(stamp) : esc(descriptions[page])}</p></div><div class="page-actions">${s && page === mapPage && investigationReturn ? button('Back to investigation', 'return-investigation', 'arrow-left') : ''}${s ? button('Reload analysis', 'refresh', 'refresh-cw') + button('Rescan code', 'rescan', 'scan-line') + `<details class="workspace-menu"><summary aria-label="More workspace actions" title="More workspace actions">${icon('ellipsis', 18)}</summary><div>${button('Scan settings', 'scan-settings', 'settings-2')}${button('Open repository', 'open', 'folder-open')}</div></details>` : button('Open repository', 'open', 'folder-open', 'button primary')}</div></div>
     <div id="checkout-change" class="alert" role="alert" ${switchedCheckout ? '' : 'hidden'}>${esc(switchedCheckout)}</div>
     ${brokenLink ? `<div class="alert" role="alert">This selection may have moved or been removed. Showing the closest available area. <code>${esc(brokenLink.id)}</code> ${button('Search repository','search','search')} ${button('Retry link','retry-link','refresh-cw')}</div>` : ''}
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     ${workspaceNotices(s)}
-    ${!s ? '<section class="panel welcome"><h2>What would you like to understand?</h2><p>Open a local JavaScript or TypeScript repository to trace dependencies, plan a change or check an implementation. Cthru reads files without running your application.</p><button type="button" class="button" data-action="open-sample">Try Checkout · Sample</button><p>Start with two operations. Route order submissions through a service and keep receipt retrieval direct.</p></section>' : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
+    ${!s ? welcome() : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === designPage && s) {
-    showDesignEditor(document.querySelector('#design-host'), {
+    editorReady = showDesignEditor(document.querySelector('#design-host'), {
       view, idx, focus, mode: graphMode, includeExternal, allAreas,
       selected: ['edge','relationship'].includes(selected.kind) ? { ...selected, refIds: [selected.id] } : selected,
       nodeLimit: graphNodeLimit, entryFocusId: designEntryFocusId,
       startModule: designStartModule,
-      request: (key, data = {}) => request(key, { stateRevision: view.stateRevision, ...data }),
+      request,
       rescan: () => rescanActive(true),
       revealVerification: revealVerification === true,
       onExplore: id => locate(idx.getAny(id?.id ?? id) || focus, false),
@@ -2093,6 +1931,7 @@ function render(revealVerification = false) {
     drawGraph();
   }
   syncMapLink();
+  return editorReady;
 }
 
 function metric(label, value, glyph, tone) {
@@ -2145,8 +1984,7 @@ function projectCurrentGraph() {
     pinId: projectedSelectionId || selected?.id || '',
     maxNodes: graphNodeLimit,
   };
-  if (!lastProjection || Object.keys(options).some(key => lastProjection.options[key] !== options[key]))
-    lastProjection = { options, graph: projectGraph(options) };
+  lastProjection = projectViewport(options, lastProjection);
   return lastProjection.graph;
 }
 
@@ -2207,11 +2045,13 @@ function mapContent(s) {
     .join(' · ');
   const startHere = focus?.kind === 'repository' && selected?.kind === 'repository'
     ? s.coverage?.parsedFiles
-      ? `<section class="start-here quick-start">${button('Overview', 'start-understand', 'compass', 'subtle-button')}
+      ? `<section class="start-here quick-start">${button(isCheckoutSample(s) ? 'Checkout walkthrough' : 'Start here', 'first-task', 'compass', 'subtle-button')}
+          ${button('Overview', 'start-understand', 'boxes', 'subtle-button')}
           ${button('Trace a function', 'start-trace', 'route', 'subtle-button')}
-          ${button(view.hasReviewBaseline ? 'Review my changes' : 'Set a baseline', 'review-change', 'list-checks', 'subtle-button')}</section>`
+          ${button(view.hasReviewBaseline ? 'Review my changes' : 'Set a baseline', 'review-change', 'list-checks', 'subtle-button')}
+          ${button('Open design', 'open-design', 'folder-open', 'subtle-button')}</section>`
       : `<section class="start-here empty-project"><div><strong>${s.files.some(f=>f.supported) ? 'No source was parsed. Check scan settings.' : 'Plan your first boundary'}</strong></div>
-          <div>${button('Design the first boundary', 'start-design', 'pencil-ruler', 'button primary')}${button('Draft a local rule', 'new-rule', 'notebook-tabs')}${button('Preview Poteto setup', 'poteto-adoption-preview', 'package-plus')}</div></section>`
+          <div>${button('Design the first boundary', 'start-design', 'pencil-ruler', 'button primary')}${button('Draft a local rule', 'new-rule', 'notebook-tabs')}${button('Preview Poteto setup', 'poteto-adoption-preview', 'package-plus')}${button('Open design', 'open-design', 'folder-open')}</div></section>`
     : '';
   return `${startHere}<button type="button" class="metrics-toggle" aria-controls="repo-totals" aria-expanded="${totalsExpanded}" ${action('toggle-totals')}>${icon('chart-no-axes-column', 16)}<strong>Repository totals</strong><span>${s.coverage?.parsedFiles ?? 0} parsed · ${s.files.length.toLocaleString()} inventoried</span>${icon('chevron-down', 14)}</button>
     <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Imports & re-exports, including external', s.importReferenceCount ?? s.edges.length, 'git-pull-request', 'amber')}<small class="metric-detail">${s.coverage?.unsupportedFiles ?? 0} inventory only (manifests, docs and other formats) · ${s.coverage?.excludedFiles ?? 0} outside scope · ${(s.coverage?.skippedByLimit ?? 0) + (s.coverage?.skippedByError ?? 0)} skipped · ${s.coverage?.partialParsedFiles ?? 0} partial. Totals include off-screen files and references. Agent relationships are counted separately (${view.agentAnalysis?.relationships?.length ?? 0}).</small></div>
@@ -2224,7 +2064,7 @@ function mapContent(s) {
     <div id="map-window" aria-label="Directed architecture graph"></div></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span></div></section>
     <div class="map-context-actions">${currentGraph.hiddenNodes ? button(`Browse hidden nodes (${currentGraph.hiddenNodes})`, 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Show ${Math.min(200 - graphNodeLimit, defaultGraphNodes, currentGraph.hiddenNodes)} more`, 'show-omitted', 'plus', 'subtle-button') : ''}</div>
-    ${summary ? `<details class="map-coverage"><summary>Map coverage and limits</summary><p>${esc(summary)}</p>${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</details>` : ''}</div>${connections()}</div>${inspector(view, selected, idx)}</div>`;
+    ${summary ? `<details class="map-coverage"><summary>Map coverage and limits</summary><p>${esc(summary)}</p>${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</details>` : ''}</div>${connections()}</div>${inspector(view, selected, idx, activeDesignContext(view))}</div>`;
 }
 
 function connections() {

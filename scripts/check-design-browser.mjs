@@ -676,6 +676,12 @@ try {
       return report;
     }, 'all Checkout requirements, including purpose and objective');
     assert.match(await ev('document.querySelector(".design-report").innerText'), /Evidence verdict · Verified/);
+    const verifiedRows = await ev(`Array.from(document.querySelectorAll('.design-report .dependency-comparison tbody tr'),
+      row => [row.querySelector('th').textContent, row.querySelector('.dependency-verification').textContent])`);
+    for (const operation of ['submitOrder', 'readReceipt']) {
+      assert.ok(verifiedRows.some(([label, status]) => label.includes(operation) && /implemented/i.test(status)),
+        'Verification identifies the checked route for ' + operation + ' ' + JSON.stringify(verifiedRows));
+    }
     const acceptanceText = await ev('document.querySelector(".design-acceptance").innerText');
     assert.match(acceptanceText, /Receipt retrieval behavior remains unchanged/);
     assert.match(acceptanceText, /IMPLEMENTED/);
@@ -981,6 +987,37 @@ try {
     await action('redo');
     assert.equal(await ev(`window.__cthruDesign().modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
     console.log('Combined and reopened planned modules, compared an observed retirement, and safely deleted a draft module.');
+  });
+  // Substitute only the chooser. Chrome provides real file handles in its
+  // isolated, origin-private directory. No file on the user's desktop is used.
+  await session(async ({ev, action}) => {
+    await ev(`(async () => {
+      const dir = await navigator.storage.getDirectory();
+      const handle = await dir.getFileHandle('Plan.cthru.json', { create: true });
+      window.showSaveFilePicker = async () => handle;
+      window.showOpenFilePicker = async () => [handle];
+      window.testHandle = handle;
+    })()`);
+    await action('save');
+    const saved = 'document.querySelector(".design-save-state").textContent.includes("Saved · Plan.cthru.json")';
+    await until(() => ev(saved), 'native Save');
+    const disk = 'testHandle.getFile().then(file => file.text())';
+    assert.equal(JSON.parse(await ev(disk)).schemaVersion, 1);
+    await action('open');
+    await until(() => ev('!!document.querySelector(".design-report")'), 'native Open');
+    await ev(`(async () => {
+      const input = document.querySelector('.design-name');
+      input.value = 'Keep my changes';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const writer = await testHandle.createWritable();
+      await writer.write('edited outside Cthru');
+      await writer.close();
+    })()`);
+    await action('save');
+    await until(() => ev('document.querySelector("#notice").textContent.includes("changed outside Cthru")'), 'external edit protection');
+    assert.equal(await ev(disk), 'edited outside Cthru');
+    assert.equal(await ev('document.querySelector(".design-name").value'), 'Keep my changes');
+    console.log('Chrome file handles saved, reopened and protected an externally edited design.');
   });
   assert.deepEqual(
     await Promise.all(lifecycleSources.map(file => readFile(file, 'utf8'))),
