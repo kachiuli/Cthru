@@ -165,3 +165,68 @@ rationale: Keep the app verified.
   assert.deepEqual(current.staleRuleIds, []);
   assert.equal(current.stale, false);
 });
+
+test('browser summaries bound verification freshness work without losing history totals or detail pages', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-verification-summary-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  const state = await workspace.scan(repository);
+  const runs = Array.from({ length: 45 }, (_, index) => ({
+    schemaVersion: 1,
+    id: `verification:history-${index}`,
+    repositoryId: state.repositoryId,
+    snapshotRevision: [24, 40].includes(index) ? 'snapshot:older' : state.snapshot.revision,
+    command: `node check-${index}.mjs`,
+    status: 'passed',
+    scope: { kind: 'repository', fileIds: [], ruleIds: [], nodeId: 'repository' },
+    counts: { total: index + 1, passed: index + 1, failed: 0, skipped: 0, todo: 0 },
+    testCases: [],
+    importedAt: '2026-12-11T20:00:00.000Z',
+    importedStateRevision: state.stateRevision,
+  }));
+  const analysisPath = path.join(state.workspace, 'analysis.json');
+  const saved = JSON.parse(await readFile(analysisPath, 'utf8'));
+  saved.verificationRuns = runs;
+  await writeFile(analysisPath, JSON.stringify(saved));
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  assert.equal(workspace.state().verificationRuns.length, 45);
+
+  const summary = workspace.state({ summary: true });
+  assert.deepEqual(summary.verificationRuns.map((run) => run.id),
+    runs.slice(-20).map((run) => run.id));
+  assert.equal(Object.isFrozen(summary.verificationRuns[0]), true);
+  assert.equal(Object.isFrozen(summary.verificationRuns[0].staleRuleIds), true);
+  assert.equal(summary.verificationRuns.find((run) => run.id === 'verification:history-40').stale, true);
+  assert.deepEqual(summary.verificationHistory, {
+    total: 45, returned: 20, nextOffset: 20, hasMore: true, limit: 20,
+  });
+
+  const page = workspace.listVerifications({ offset: 20, limit: 10 });
+  assert.deepEqual(page.items.map((run) => run.id),
+    runs.slice(15, 25).reverse().map((run) => run.id));
+  assert.equal(page.items[0].stale, true);
+  assert.equal(page.items[0].counts.total, 25);
+  assert.deepEqual({ total: page.total, returned: page.returned, nextOffset: page.nextOffset, hasMore: page.hasMore }, {
+    total: 45, returned: 10, nextOffset: 30, hasMore: true,
+  });
+  const oldest = workspace.listVerifications({ offset: 40, limit: 10 });
+  assert.equal(oldest.returned, 5);
+  assert.equal(oldest.nextOffset, null);
+  assert.equal(oldest.hasMore, false);
+
+  const server = createApp(workspace);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/browser-state`);
+  assert.equal(response.status, 200);
+  const browser = await response.json();
+  assert.deepEqual(browser.verificationRuns.map((run) => run.id),
+    runs.slice(-20).map((run) => run.id));
+  assert.deepEqual(browser.verificationHistory, summary.verificationHistory);
+});

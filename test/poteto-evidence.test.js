@@ -98,7 +98,10 @@ test('named case cards distinguish design requirements, Poteto links, and histor
   const html = renderNamedCaseResults([
     result({ status: 'passed' }),
     result({ id: 'case:required', title: 'receipt lookup', evidenceLinkId: undefined,
-      status: 'failed', startLine: 18, endLine: 20 }),
+      status: 'failed', startLine: 18, endLine: 20,
+      expected: 'The saved <order> object.', observed: 'Only the numeric total.',
+      assertion: 'assert.deepEqual(receipt, savedOrder)',
+    }),
   ], view, {
     historical: true,
     sourceCommit: '0123456789abcdef0123456789abcdef01234567',
@@ -109,6 +112,21 @@ test('named case cards distinguish design requirements, Poteto links, and histor
   assert.match(html, /Poteto assertion linked/);
   assert.match(html, /evidence was recorded at commit 0123456789ab/);
   assert.match(html, /<details[^>]*open/);
+  assert.match(html, /Expected outcome[\s\S]*The saved &lt;order&gt; object/);
+  assert.match(html, /Observed outcome[\s\S]*Only the numeric total/);
+  assert.match(html, /Reported assertion[\s\S]*assert\.deepEqual\(receipt, savedOrder\)/);
+});
+
+test('A GitHub Actions run links an old assertion to the recorded revision even after the test file moves', () => {
+  const cases = [result({ fileId: 'file:tests%2Fold%20name.ts', startLine: 6, endLine: 8 })];
+  const sourceCommit = 'a'.repeat(40);
+  const render = sourceUrl => renderNamedCaseResults(cases, view, { historical: true, sourceCommit, sourceUrl });
+  const pinned = render('https://github.com/shop/example/actions/runs/23/job/2');
+  assert.ok(pinned.includes('https://github.com/shop/example/blob/' + sourceCommit + '/tests/old%20name.ts#L6-L8'));
+  assert.doesNotMatch(pinned, /data-action="source"/);
+  const unknown = render('https://github.com.example.org/shop/example/actions/runs/23');
+  assert.match(unknown, /Source no longer available/);
+  assert.doesNotMatch(unknown, /href=|data-action="source"/);
 });
 
 test('historical cases without a commit label their line as a current-file comparison', () => {

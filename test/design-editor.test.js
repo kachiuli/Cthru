@@ -550,10 +550,12 @@ test('the dependency plan shows conflicts without changing the other operation',
     refIds: [submit.id, receipt.id] };
   const html = designReferenceInspector(bundle, catalog, design);
   assert.match(html, /data-plan-id="edge:get-receipt"/);
-  assert.match(html, /name="design-plan-ref" value="edge:get-receipt"/);
+  assert.match(html, /name="design-ref" value="edge:get-receipt"/);
   assert.match(html, /data-plan-command="redirect"/);
   assert.match(html, /data-plan-command="preserve"/);
-  assert.match(html, /Source and contract details · 2 operations/);
+  assert.equal(html.match(/type="checkbox"/g)?.length, 2, 'One selector per operation');
+  assert.equal(html.match(/data-reference-search=/g)?.length, 2);
+  assert.doesNotMatch(html, /design-reference-details/);
   assert.match(html, /design-change-state redirected/);
   design.changes.push({ id: 'change:keep-order', kind: 'preserve', refIds: [submit.id] });
   const conflict = designReferenceInspector(bundle, catalog, design);
@@ -1209,6 +1211,54 @@ test('verification report separates structural progress from failed behavior evi
   assert.doesNotMatch(html, /1 of 1 requirements verified/);
   assert.match(html, /Replace evidence/);
   assert.match(html, /data-requirement-fingerprint="sha256:receipt"/);
+});
+
+test('the leading failure pairs a failed case with its intact direct import and reported details', () => {
+  const directImport = {
+    ...receipt,
+    id: 'edge:receipt-import',
+    type: 'runtime-import',
+    kind: 'import',
+    operation: 'readReceipt',
+  };
+  const current = { ...catalog, refs: [directImport] };
+  const design = newDesign(current, 'Receipt-safe checkout');
+  design.changes.push({
+    id: 'change:keep-receipt', kind: 'preserve', refIds: [directImport.id],
+  });
+  const testCase = {
+    id: 'case:receipt', title: 'receipt lookup', status: 'failed',
+    fileId: 'file:check.mjs', startLine: 6, endLine: 6,
+    expected: 'The saved order object.', observed: 'Only the numeric total.',
+    assertion: 'assert.deepEqual(receipt, savedOrder)',
+  };
+  const execution = {
+    id: 'verification:receipt', status: 'failed', command: 'node check.mjs',
+    summary: 'The receipt assertion failed.', testCases: [testCase],
+  };
+  const html = designReportHtml({
+    summary: { total: 1, implemented: 1, percent: 100 },
+    evidenceVerdict: { status: 'conflicting' },
+    results: [{
+      id: 'change:keep-receipt', kind: 'preserve', status: 'implemented',
+      reason: 'Every selected dependency that must remain is still present.',
+    }],
+    acceptanceChecks: [{
+      id: 'acceptance:receipt', requirementId: 'change:keep-receipt',
+      title: 'Receipt lookup still works', level: 'required', status: 'conflicting',
+      reason: 'The named case failed.', testCase, execution,
+    }],
+    agentResults: [], warnings: [], executions: [execution],
+    reconciliation: { compatible: true },
+  }, design, current);
+
+  assert.match(html, /<strong>Receipt lookup failed\. The direct import is intact\.<\/strong>/);
+  assert.match(html, /Latest evidence[\s\S]*The receipt assertion failed/);
+  assert.match(html, /Expected outcome[\s\S]*The saved order object/);
+  assert.match(html, /Observed outcome[\s\S]*Only the numeric total/);
+  assert.match(html, /Reported assertion[\s\S]*assert\.deepEqual\(receipt, savedOrder\)/);
+  assert.match(html, /Rerun[\s\S]*node check\.mjs/);
+  assert.match(html, /data-design-source="file:check\.mjs" data-line="6" data-end="6"/);
 });
 
 test('a structural match without a required behavior check says behavior remains untested', () => {

@@ -117,6 +117,8 @@ For a first walkthrough, select the repository and choose **Use coding agent**. 
 
 The **Poteto summary** compares applicable rules across all four lenses. A feature shows how many member files are governed. A function inherits file rules and can also have assertion-specific evidence. **Show all rules** clears an active rule filter.
 
+When a required check fails, Design shows the failure alongside any confirmed match for the linked direct import. A follow-up prompt can carry the expected result, observed result, assertion and command so your agent knows what to reproduce.
+
 The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. Rule-linked runs are pinned to both the source snapshot and the linked rule definition, so changing a requirement does not make an older run look current. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
 
 The Prose lens classifies guidance as current, proposed, historical, or unclassified. **Compare guidance with code** opens a cited passage and implementation together. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)

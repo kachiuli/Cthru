@@ -623,11 +623,14 @@ test("reveals offscreen relationship endpoints without moving an already visible
     ],
   );
   const stage = { style: {} };
-  const viewport = { getBoundingClientRect: () => ({ width: 520, height: 320 }) };
+  let width = 520;
+  const count = {};
+  const viewport = { getBoundingClientRect: () => ({ width, height: 320 }) };
   const host = {
     innerHTML: '',
     querySelector(selector) {
       if (selector === '.graph-viewport') return viewport;
+      if (selector === '[data-graph-count]') return count;
       if (selector === '.graph-readable-hint')
         return { setAttribute() {}, removeAttribute() {} };
       return stage;
@@ -659,4 +662,14 @@ test("reveals offscreen relationship endpoints without moving an already visible
   const revealed = { ...controller.state };
   assert.equal(controller.revealSelection('edge:request'), false);
   assert.deepEqual(controller.state, revealed);
+
+  width = 340;
+  assert.equal(controller.revealSelection('edge:request'), true, 'A narrower panel still shows the route');
+  for (const id of ['area:client', 'area:api']) {
+    const rect = visible(id);
+    assert.ok(rect.left >= 13 && rect.right <= width - 13);
+  }
+  assert.equal(count.textContent, '2 of 3 in view');
+  controller.fit();
+  assert.equal(count.textContent, '3 nodes');
 });

@@ -347,11 +347,16 @@ try {
     let orderRef,receiptRef;
     for (const id of edgeIds) {
       await click('[data-design-select-edge="'+CSSescape(id)+'"]');
-      const refs=await ev('Array.from(document.querySelectorAll("input[name=design-ref]"),x=>({id:x.value,label:x.parentElement.textContent}))');
+      const refs=await ev('Array.from(document.querySelectorAll("input[name=design-ref]"),x=>({id:x.value,label:x.closest("th").textContent}))');
       if (refs.some(r=>r.label.includes('submitOrder')) && refs.some(r=>r.label.includes('readReceipt'))) {
         orderRef=refs.find(r=>r.label.includes('submitOrder')).id;
         receiptRef=refs.find(r=>r.label.includes('readReceipt')).id;
+        assert.equal(refs.length, 2, 'Order and receipt have one operation selector each');
+        const insertButton = 'document.querySelector("[data-design-action=insert-module]").disabled';
+        await action('clear-references');
+        assert.equal(await ev(insertButton), true, 'Inserting a module needs a selected operation');
         await ev('for(const x of document.querySelectorAll("input[name=design-ref]")){x.checked=x.value==='+JSON.stringify(orderRef)+';x.dispatchEvent(new Event("change",{bubbles:true}))}');
+        assert.equal(await ev(insertButton), false, 'Selecting the order enables insertion without redrawing');
         await action('fit');
         assert.deepEqual(
           await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'),
@@ -539,7 +544,7 @@ try {
     let selectedReceipt;
     for (const id of currentEdges) {
       await click('[data-design-select-edge="'+CSSescape(id)+'"]');
-      const refs = await ev('Array.from(document.querySelectorAll("input[name=design-ref]"), x=>({id:x.value,label:x.parentElement.querySelector("strong").textContent}))');
+      const refs = await ev('Array.from(document.querySelectorAll("input[name=design-ref]"), x=>({id:x.value,label:x.closest("th").textContent}))');
       selectedReceipt = refs.find(ref => ref.label.includes('readReceipt'))?.id;
       if (selectedReceipt) break;
     }
@@ -819,8 +824,12 @@ try {
   await session(async({ev, importFile, action}) => {
     await importFile(failedFile);
     await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Evidence verdict · Conflicting")'), 'failed receipt evidence');
+    const failure = await ev('document.querySelector(".design-report [role=alert]")?.innerText');
+    assert.match(failure, /failed\. The direct import is intact\./);
+    assert.match(failure, /Expected outcome[\s\S]*Saved order object[\s\S]*Observed outcome[\s\S]*Only its numeric total/);
     await action('follow-up');
     const prompt = await until(() => ev('document.querySelector(".design-prompt textarea")?.value'), 'receipt repair prompt');
+    assert.match(prompt, /Expected outcome.*Saved order object.*Observed outcome.*Only its numeric total/);
     assert.match(prompt, /receipt retrieval behavior.*failed.*case:receipt-retrieval.*node check.mjs/i);
     assert.match(prompt, /Required acceptance checks passed: 0 of 1/);
     assert.match(prompt, /Keep these direct dependencies[\s\S]*readReceipt/);
@@ -834,7 +843,8 @@ try {
       scope:{nodeId:'repository'}, command:'node check.mjs', status:'failed', exitCode:failure.status,
       summary:'The receipt assertion expected the saved order and received only its total.',
       testCases:[{id:'case:receipt-retrieval', title:'receipt retrieval behavior', fileId:'file:check.mjs',
-        startLine:6, endLine:6, status:'failed'}],
+        startLine:6, endLine:6, status:'failed',
+        expected:'Saved order object', observed:'Only its numeric total'}],
     });
   }});
   await writeFile(storagePath, goodStorage);
@@ -858,7 +868,7 @@ try {
     assert.match(await ev('document.querySelector(".design-selection-inspector h3").textContent'), /checkout.*storage/i,
       'The visible route label selects the wire it names');
     await realClick('[data-plan-id="' + CSSescape(orderRef) + '"]');
-    assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-plan-ref]:checked"), input => input.value)'),
+    assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"), input => input.value)'),
       [orderRef], 'Clicking an operation label selects only that underlying dependency');
     await realClick('[data-design-action="insert-module"]');
     const preview = await ev('document.querySelector("form[data-design-form=insert-module]").innerText');
@@ -903,8 +913,8 @@ try {
       .find(tr => tr.querySelector('.dependency-operation')?.textContent === 'readReceipt')
       ?.querySelector('[data-action=design-connection]')?.dataset.id`), 'Plan this operation for readReceipt');
     await realClick('.inspector [data-action=design-connection][data-id="' + CSSescape(target) + '"]');
-    await until(() => ev('!!document.querySelector("input[name=design-plan-ref]:checked")'), 'receipt plan');
-    assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-plan-ref]:checked"), el => el.value)'),
+    await until(() => ev('!!document.querySelector("input[name=design-ref]:checked")'), 'receipt plan');
+    assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"), el => el.value)'),
       [target], 'Plan this operation excludes submitOrder even in a shared import statement');
   }});
   await session(async({ev, importFile, expectConfirmation, action}) => {

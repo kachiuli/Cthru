@@ -12,6 +12,12 @@ const records = values => new Map((values ?? []).map(value => [value.id, value])
 const bindingRecords = bindings => Object.entries(bindings ?? {}).map(([id, targetId]) => ({
   id, targetId, name: `${id} → ${targetId}`,
 }));
+const approvalRecords = approvals => Object.entries(approvals ?? {}).map(([baselineId, approval]) => ({
+  ...approval,
+  id: baselineId,
+  approvedReferenceId: approval.id,
+  name: `${baselineId} → ${approval.id}`,
+}));
 const ruleRecords = ruleIds => (ruleIds ?? []).map(id => ({ id, name: id }));
 const exceptionRecords = exceptions => (exceptions ?? []).map(item => ({
   ...item, id: item.ruleId, name: `${item.ruleId} · ${item.reason}`,
@@ -48,6 +54,8 @@ export function compareDesignAlternatives(current, alternative, { confirmReposit
     ['changes', 'architecture changes', current.changes, alternative.changes],
     ['acceptanceChecks', 'acceptance checks', current.acceptanceChecks, alternative.acceptanceChecks],
     ['bindings', 'manual matches', bindingRecords(current.bindings), bindingRecords(alternative.bindings)],
+    ['referenceApprovals', 'approved dependency signatures', approvalRecords(current.referenceApprovals),
+      approvalRecords(alternative.referenceApprovals)],
     ['governanceRules', 'governance rules', ruleRecords(current.governance?.ruleIds),
       ruleRecords(alternative.governance?.ruleIds)],
     ['governanceExceptions', 'governance exceptions', exceptionRecords(current.governance?.exceptions),

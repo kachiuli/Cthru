@@ -60,7 +60,7 @@ test('requested source outranks earlier assets at the inventory cap', async (t) 
   assert.equal(snapshot.coverage.parsedFiles, 1);
 });
 
-test('inventory priority ties preserve the existing replacement order', async (t) => {
+test('project configurations outrank later source when the inventory is capped', async (t) => {
   const root = await fixture(t);
   await write(root, 'a.bin', 'asset');
   await write(root, 'b/tsconfig.json', '{}');
@@ -69,8 +69,8 @@ test('inventory priority ties preserve the existing replacement order', async (t
 
   const snapshot = await scanRepository(root, { maxFiles: 2 });
   assert.deepEqual(snapshot.files.map((file) => file.path), [
+    'b/tsconfig.json',
     'c/tsconfig.json',
-    'z/app.ts',
   ]);
 });
 

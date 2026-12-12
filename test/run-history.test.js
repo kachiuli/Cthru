@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { historyNotice, loadEarlierRuns } from '../src/web/run-history.js';
+import { historyNotice, loadEarlierRuns, loadRecentCases } from '../src/web/run-history.js';
 
 function browserView() {
   return {
@@ -19,6 +19,26 @@ test('execution history notice is honest, escaped, and disappears at completion'
   assert.match(historyNotice(view), /data-action="earlier-runs"/);
   view.verificationHistory.hasMore = false;
   assert.equal(historyNotice(view), '');
+});
+
+test('Verification restores the recent cases once and keeps previously loaded history', async () => {
+  const view = browserView();
+  const recent = { id: 'run:1', testCases: [{ title: 'Retrieve receipt' }] };
+  view.verificationRuns = [{ id: 'older' }, { id: 'run:2' }, { id: recent.id, casesDeferred: true, caseCount: 1 }];
+  const page = {
+    repositoryId: view.repositoryId, snapshotRevision: view.snapshot.revision, stateRevision: view.stateRevision,
+    items: [recent, { id: 'run:2' }],
+  };
+  await assert.rejects(loadRecentCases(view, async () => ({ ...page, stateRevision: 'stale' })), /changed/);
+  await assert.rejects(loadRecentCases(view, async () => ({ ...page, items: [] })), /unavailable/);
+  assert.equal(view.verificationRuns.at(-1).casesDeferred, true);
+  await loadRecentCases(view, async (endpoint, request) => {
+    assert.equal(endpoint, 'verifications');
+    assert.deepEqual(request, { offset: 0, limit: 2, stateRevision: view.stateRevision });
+    return page;
+  });
+  assert.deepEqual(view.verificationRuns, [{ id: 'older' }, { id: 'run:2' }, recent]);
+  await loadRecentCases(view, () => assert.fail('Already loaded'));
 });
 
 test('earlier execution pages prepend chronologically after revision pin checks', async () => {

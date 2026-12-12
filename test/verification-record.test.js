@@ -260,6 +260,50 @@ test('named test cases retain exact outcomes without inheriting an aggregate pas
   );
 });
 
+test('failed named cases retain bounded reported outcomes at the linked assertion', () => {
+  const failedCase = {
+    id: 'case:returns-value',
+    title: 'returns the value',
+    fileId: 'file:0',
+    status: 'failed',
+    startLine: 4,
+    endLine: 8,
+    evidenceLinkId: 'evidence:returns-value',
+    expected: 'The saved order object.',
+    observed: 'Only the numeric total.',
+    assertion: 'assert.deepEqual(receipt, savedOrder)',
+  };
+  const input = {
+    ...repositoryRun,
+    id: 'verification:failed-case-details',
+    status: 'failed',
+    counts: { total: 1, passed: 0, failed: 1, skipped: 0, todo: 0 },
+    testCases: [failedCase],
+  };
+
+  const { record } = appendVerificationRecord(
+    [], input, context(), '2026-12-02T10:00:00.000Z'
+  );
+  assert.deepEqual(
+    (({ expected, observed, assertion }) => ({ expected, observed, assertion }))(
+      record.testCases[0]
+    ),
+    {
+      expected: failedCase.expected,
+      observed: failedCase.observed,
+      assertion: failedCase.assertion,
+    }
+  );
+  assert.equal(Object.isFrozen(record.testCases[0]), true);
+  assert.throws(
+    () => appendVerificationRecord([], {
+      ...input,
+      testCases: [{ ...failedCase, observed: 'x'.repeat(2_001) }],
+    }, context(), '2026-12-02T10:00:00.000Z'),
+    /testCases\[0\]\.observed/
+  );
+});
+
 test('same-title case outcomes remain distinct when their assertion ranges are explicit', () => {
   const base = {
     title: 'handles a duplicate title',

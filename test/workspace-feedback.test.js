@@ -25,6 +25,20 @@ test('Reload highlights only a new answer for the requested dependency', () => {
   assert.equal(requestProgress({ ...view, repositoryId: 'another shop' }, question), '');
 });
 
+test('A verification request only highlights a new run covering the selected file and snapshot', () => {
+  const file = { id: 'file:receipt' };
+  const item = { id: file.id, kind: 'file', title: 'Receipt', file };
+  const run = (id, fileId) => ({ id, snapshotRevision: 'today', scope: { kind: 'files', fileIds: [fileId] } });
+  const view = { repositoryId: 'shop', stateRevision: 'one', snapshot: { revision: 'today' },
+    verificationRuns: [run('previous', file.id)] };
+  const question = copiedRequest(view, item, {}, 'verification');
+  view.stateRevision = 'two';
+  view.verificationRuns.push(run('unrelated', 'file:shipping'), { ...run('old', file.id), snapshotRevision: 'yesterday' });
+  assert.match(requestProgress(view, question), /Request copied/);
+  view.verificationRuns.push(run('related', file.id), run('another', 'file:shipping'));
+  assert.match(requestProgress(view, question), /New execution recorded/);
+});
+
 test('The project picker lists recoverable drafts and skips unrelated browser storage', () => {
   const entries = new Map([
     ['unrelated', 'private data'],

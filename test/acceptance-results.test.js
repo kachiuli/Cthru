@@ -66,12 +66,18 @@ test('follow-up text carries the imported summary, exact test source and rerun c
       testCases: [{
         id: 'case:receipt', title: 'receipt retrieval', status: 'failed',
         fileId: 'file:check', startLine: 8, endLine: 12,
+        expected: 'The saved order object.',
+        observed: 'Only the numeric total.',
+        assertion: 'assert.deepEqual(receipt, savedOrder)',
       }],
     })),
     requirements,
   );
   const text = describeAcceptanceResult(result);
   assert.match(text, /Recorded result: “Expected the saved order and received only its total.”/);
+  assert.match(text, /Expected outcome: “The saved order object.”/);
+  assert.match(text, /Observed outcome: “Only the numeric total.”/);
+  assert.match(text, /Reported assertion: “assert\.deepEqual\(receipt, savedOrder\)”/);
   assert.match(text, /Test source: file:check:8–12/);
   assert.match(text, /Rerun: node check.mjs/);
   assert.match(text, /Reference: acceptance:receipt · case:receipt · verification:receipt/);

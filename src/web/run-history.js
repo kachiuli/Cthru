@@ -19,14 +19,9 @@ export function historyNotice(view) {
     `${remaining ? ` (${esc(remaining)} remaining)` : ''}</button></p>`;
 }
 
-/**
- * Load the next immutable history page and prepend it to the chronological
- * browser collection. Both the response and the still-open view must match
- * the revisions captured before the request.
- */
-export async function loadEarlierRuns(view, request) {
-  const history = view?.verificationHistory;
-  if (!history?.hasMore || history.nextOffset === null) return null;
+// Check the response and the still-open view against the same snapshot.
+async function readPage(view, request, offset) {
+  const history = view.verificationHistory;
   const pin = {
     repositoryId: view.repositoryId,
     snapshotRevision: view.snapshot?.revision,
@@ -34,7 +29,7 @@ export async function loadEarlierRuns(view, request) {
     nextOffset: history.nextOffset,
   };
   const page = await request('verifications', {
-    offset: pin.nextOffset,
+    offset,
     limit: history.limit ?? 20,
     stateRevision: pin.stateRevision,
   });
@@ -42,7 +37,7 @@ export async function loadEarlierRuns(view, request) {
     view.repositoryId !== pin.repositoryId ||
     view.snapshot?.revision !== pin.snapshotRevision ||
     view.stateRevision !== pin.stateRevision ||
-    view.verificationHistory?.nextOffset !== pin.nextOffset ||
+    (offset !== 0 && view.verificationHistory?.nextOffset !== pin.nextOffset) ||
     page.repositoryId !== pin.repositoryId ||
     page.snapshotRevision !== pin.snapshotRevision ||
     page.stateRevision !== pin.stateRevision
@@ -50,6 +45,28 @@ export async function loadEarlierRuns(view, request) {
     throw staleHistory('Recorded execution history changed. Reload the analysis before loading an earlier page.');
   }
   if (!Array.isArray(page.items)) throw new Error('The execution history page is invalid.');
+  return page;
+}
+
+// The preview keeps cases used by Poteto links. Fill in the other cases once
+// on opening Verification, preserving any older pages already loaded.
+export async function loadRecentCases(view, request) {
+  if (!view.verificationRuns?.some(run => run.casesDeferred)) return;
+  const page = await readPage(view, request, 0);
+  const byId = new Map(page.items.map(run => [run.id, run]));
+  view.verificationRuns = view.verificationRuns.map(run => {
+    if (!run.casesDeferred) return run;
+    const full = byId.get(run.id);
+    if (!full || full.testCases?.length !== run.caseCount)
+      throw staleHistory('Some test cases are unavailable. Reload the analysis to retry.');
+    return full;
+  });
+}
+
+export async function loadEarlierRuns(view, request) {
+  const history = view?.verificationHistory;
+  if (!history?.hasMore || history.nextOffset === null) return null;
+  const page = await readPage(view, request, history.nextOffset);
   const existing = view.verificationRuns ?? [];
   const existingIds = new Set(existing.map(run => run.id));
   const older = [...page.items].reverse().filter(run => !existingIds.has(run.id));

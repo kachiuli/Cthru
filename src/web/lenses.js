@@ -225,7 +225,11 @@ function staticContent(view, idx, files, target, relevant, options) {
       "No extracted dependency touches this selection. Inspect the source or ask your coding agent to investigate communication that imports cannot show.");
 }
 
-function verificationRunText(run) {
+function caseText(item) {
+  return [item.id, item.title, item.status, item.fileId, item.expected, item.observed, item.assertion].join(" ");
+}
+
+function verificationRunText(run, includeCases = true) {
   return [
     run.id,
     run.command,
@@ -236,7 +240,7 @@ function verificationRunText(run) {
     run.scope.nodeId,
     ...run.scope.fileIds,
     ...run.scope.ruleIds,
-    ...(run.testCases ?? []).map(testCase => testCase.title),
+    ...(includeCases ? (run.testCases ?? []).map(caseText) : []),
   ].join(" ");
 }
 
@@ -291,9 +295,9 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
     view.agentAnalysis?.evidenceLinks, outcomeIndex).map(({testCase}) => testCase)));
   const relevantCases = (run.testCases ?? []).filter(item =>
     repositoryWide || selectedFileIds.includes(item.fileId) || linkedCases.has(item));
-  const cases = options.query
-    ? relevantCases.filter(item => [item.id, item.title, item.status, item.fileId]
-      .join(" ").toLowerCase().includes(options.query))
+  // A matching run (e.g. its command) should still explain which cases failed.
+  const cases = options.query && !verificationRunText(run, false).toLowerCase().includes(options.query)
+    ? relevantCases.filter(item => caseText(item).toLowerCase().includes(options.query))
     : relevantCases;
   const requiredCaseIds = new Set((options.design?.acceptanceChecks ?? [])
     .filter(check => check.executionId === run.id && check.testCaseId).map(check => check.testCaseId));
@@ -308,7 +312,7 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
     <button type="button" class="subtle-button" ${action("lens-page", String(casePage - 1), caseKey)} ${casePage === 0 ? "disabled" : ""}>Previous cases</button>
     <button type="button" class="subtle-button" ${action("lens-page", String(casePage + 1), caseKey)} ${casePage === lastCasePage ? "disabled" : ""}>Next cases</button></div>` : "";
   const named = cases.length ? `<div data-lens-list="${esc(caseKey)}">${renderNamedCaseResults(visibleCases, view, {
-    total: cases.length, historical: sourceStale, sourceCommit: run.sourceCommit, requiredCaseIds,
+    total: cases.length, historical: sourceStale, sourceCommit: run.sourceCommit, sourceUrl, requiredCaseIds,
     files: options.files,
   })}${casePages}</div>` : "";
   const failed = cases.find(item => item.status === "failed");

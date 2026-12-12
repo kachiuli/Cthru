@@ -1,4 +1,4 @@
-import { action, badge, esc, icon, words } from './items.js';
+import { action, badge, endpointNames, esc, icon, words } from './items.js';
 
 export function openSearch({ dialog, showDialog, request, idx, analysis }, options = {}) {
   const kinds = [
@@ -33,9 +33,12 @@ export function openSearch({ dialog, showDialog, request, idx, analysis }, optio
       const owner = idx.getAny(file?.componentId)?.title || source?.title;
       const path = x.sourcePath || x.path || x.filePath || file?.path || source?.record?.path;
       const line = x.startLine ?? x.line;
-      const route = x.kind === 'relationship' ? (x.targetId
-        ? ' → ' + (idx.getAny(x.targetId)?.title || x.targetId.replace(/^external:/, '')) : ' → receiver unknown') : '';
-      const location = [owner, path && path + (line ? ':' + line : '')].filter(Boolean).join(' · ') + route;
+      let location = [owner, path && path + (line ? ':' + line : '')].filter(Boolean).join(' · ');
+      if (x.kind === 'relationship') {
+        const [from, to] = endpointNames(source, x.targetId && idx.getAny(x.targetId));
+        location = (from || location || 'Unknown source') + ' → ' +
+          (to || x.targetId?.replace(/^external:/, '') || 'receiver unknown');
+      }
       const category = ({symbol:'Declaration', edge:'Source reference', relationship:'Investigated operation',
         component:'Area', directory:'Folder', group:'Feature'})[x.kind] || words(x.kind);
       const glyph = x.icon ?? ({ symbol: 'braces', file: 'file-code-2', directory: 'folder-tree', package: 'package', component: 'folder', group: 'shapes' })[x.kind] ?? 'box';
