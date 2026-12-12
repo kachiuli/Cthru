@@ -1,5 +1,21 @@
 # Cthru verification
 
+## Browser workflow and evidence corrections · December 11, 2026
+
+Tested the working tree on `156fb8a` committed as `6afd453e4c6295ec00dc610cde43bdbf947a825c`. Windows, Node 24.18.1 and TypeScript 5.9.3. This pass uses `workspace-scan-v18`. Earlier performance figures below belong to the prior scanner.
+
+- `npm test` completed with 499 passes, zero failures and one Windows symlink permission skip out of 500. The first run exposed two outdated expectations. The handoff fixture now checks exit 2 and the affected rule when an enforced check has no files, then exit 4 after adding a forbidden import. The recovery test checks the missing-snapshot code and explicit repair command. All 14 tests in `node --test test/workspace.test.js test/poteto-handoff.test.js` passed before the full rerun.
+- `npm run build`, `npm run typecheck` for the configured subset, `npm ls --depth=0` and `git diff --check` passed. Focused checks covered linked policy drift, unresolved evidence, exact references, marker repair lines, real JSDoc type imports versus prose, line boundaries and damaged workspace recovery.
+- In headless Chrome, `node scripts/check-map-history-browser.mjs` exercised search, paging, a missing bookmark, lens restoration, rule scope, both paths into Design, operation selection, hidden selections, draft cancellation and declining a checkout switch. At 1280 × 800 the three Checkout nodes and both comparison columns fit in Design. The phone check used viewport emulation.
+- `node scripts/check-design-browser.mjs` exercised selective redirects, keeping receipt retrieval direct, undo/redo, notes, layout, file export and import across restart, independent drafts, verification focus, narrow-screen controls, module edits, implementation, drift and follow-up. A deliberately failed receipt assertion in the isolated fixture reached the follow-up prompt with its test case and command. This uses Chrome downloads and imports. Native file pickers and other operating systems remain untested.
+
+### Read-only scan with the corrected scanner
+
+The local Shello rewrite checkout at `bf1f67d462702e6178d5928a4e19798ceb494672` was clean before and after. It was 28 commits behind its local remote-tracking branch. This check applies to the named revision only. Set `CTHRU_WORKSPACE` to a fresh temporary path outside the subject and run `node src/cli.js scan "<checkout>" --budget-mib 128 --scope "**"`. No Shello packages were installed and no Shello code or tests ran.
+
+- Scan time was 19,711 ms, with 21,184 ms elapsed for the command. Of 4,157 files, 2,292 parsed (61,783,338 bytes) and 1,865 were inventory only. Zero excluded, partial, reused, over budget or skipped on error.
+- 13,046 internal references resolved. 26 internal references remained unresolved, including two workspace targets. Another 550 lacked configuration context, 84 were computed and 3,941 were external. Execution was uncertain for 18 loads. This is an incomplete dependency map. The scan did not verify Shello behavior.
+
 ## Efficiency and correctness · December 11, 2026
 
 **Goal.** Remove repeated work from repository analysis, dependency exploration, design editing and verification. Preserve source evidence, explicit uncertainty, live content checks, file compatibility, synchronous draft recovery and the host-agent workflow. Measure 50% less handwritten code and 100× faster execution as exploratory targets for a redesign.
