@@ -61,11 +61,35 @@ export interface AgentAnalysisRecords {
   [key: string]: unknown;
 }
 
+export interface RuleRelationshipOverlap {
+  ruleIds?: string[];
+  fileIds?: string[];
+  fileCount?: number;
+  [key: string]: unknown;
+}
+
+export interface RuleRelationshipConflict {
+  ruleIds?: string[];
+  sourceFileIds?: string[];
+  sourceFileCount?: number;
+  targetFileIds?: string[];
+  targetFileCount?: number;
+  [key: string]: unknown;
+}
+
+export interface RuleRelationships {
+  overlaps?: RuleRelationshipOverlap[];
+  conflicts?: RuleRelationshipConflict[];
+  potentialConflicts?: RuleRelationshipConflict[];
+  [key: string]: unknown;
+}
+
 export interface WorkspaceStatePayload {
   repositoryId?: string;
   stateRevision?: string;
   snapshot: StructuralSnapshot | null;
   agentAnalysis?: AgentAnalysisRecords;
+  relationships?: RuleRelationships;
   [key: string]: unknown;
 }
 

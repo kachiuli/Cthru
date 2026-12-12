@@ -2,33 +2,48 @@ import { action, badge, button, cats, esc, icon, moduleLoadLabel, words } from "
 import { maintenancePresentation } from "./poteto-maintenance.ts";
 import { dependencyBindingLabel, dependencyTypeLabel } from "../dependency-description.js";
 
-const DEFAULT_RULE = `id: new-rule
-title: Describe this requirement
-requirement: State what the selected source files must do.
+// A connection provides evidence at both ends. Only its callers are default rule subjects.
+export function ruleSelection(item, idx) {
+  if (!item || item.kind === 'repository') return null;
+  const connection = ['connection', 'edge', 'relationship', 'external', 'unresolved'].includes(item.kind);
+  const records = item.kind === 'connection'
+    ? (item.record.members ?? []).map(id => idx.getAny(id)?.record)
+    : [item.record];
+  const sources = connection ? records.map(record => record?.sourceId) : [item.id];
+  const files = sources.map(id => idx.getAny(id)?.file ? [idx.getAny(id).file.id] : idx.filesForNode(id));
+  const complete = files.length && files.every(ids => ids.length);
+  return {
+    title: item.title, connection,
+    ids: complete ? [...new Set(files.flat())] : [],
+    targets: connection ? [...new Set(records.flatMap(r => idx.filesForNode(r?.targetId)))] : [],
+  };
+}
+
+const codeGlob = '**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}';
+const splitPaths = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+const yamlList = values => values.length
+  ? '\n' + values.map(value => '    - ' + JSON.stringify(value)).join('\n')
+  : ' []';
+
+function starterYaml(fields, paths) {
+  const title = fields.draftTitle.value.trim();
+  const id = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+  const include = splitPaths(fields.draftPaths.value).map(path => paths.get(path) ?? path);
+  const targets = splitPaths(fields.draftTargets.value);
+  return `id: ${id || '""'}
+title: ${JSON.stringify(title)}
+requirement: ${JSON.stringify(fields.draftRequirement.value.trim())}
 categories:
-  - Codebase
+  - ${fields.draftLens.value}
 scope:
-  include:
-    - src/**
-  exclude:
-    - "**/*.test.js"
-rationale: Explain why this requirement matters.
-# Optional examples make the boundary readable to people and agents:
-# examples:
-#   allowed: [Use the public service interface.]
-#   forbidden: [Import the service implementation directly.]
-# An exact project-authority passage can be reviewed for drift:
-# authority:
-#   - path: docs/architecture.md
-#     startLine: 12
-#     endLine: 14
-#     fingerprint: sha256:<fingerprint shown after review>
-# Add a supported structural check when useful:
-# check:
-#   kind: forbid-import
-#   targets:
-#     - src/internal/**
-`;
+  include:${yamlList(include)}
+  exclude:${yamlList(splitPaths(fields.draftExclude.value))}
+rationale: ${JSON.stringify(fields.draftReason.value.trim())}
+` + (targets.length ? `check:
+  kind: forbid-import
+  targets:${yamlList(targets)}
+` : '');
+}
 
 const statusTone = (status) =>
   ({
@@ -346,7 +361,8 @@ function renderRelationships(view, ruleId) {
   return `<div class="rule-relationships">${conflicts.map(renderConflict).join("")}${overlaps
     .map((overlap) => {
       const others = overlap.ruleIds.filter((id) => id !== ruleId);
-      return `<div>${badge("Overlapping scope", "amber")} <span>${esc(overlap.fileIds.length)} shared ${overlap.fileIds.length === 1 ? "file" : "files"} with </span>${others.map((id) => `<button class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(", ")}</div>`;
+      const fileCount = overlap.fileCount ?? overlap.fileIds?.length ?? 0;
+      return `<div>${badge("Overlapping scope", "amber")} <span>${esc(fileCount)} shared ${fileCount === 1 ? "file" : "files"} with </span>${others.map((id) => `<button class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(", ")}</div>`;
     })
     .join("")}</div>`;
 }
@@ -514,7 +530,7 @@ export function renderProjectMaintenance(view, maintenance = { status: "idle" })
   const potentialConflicts = result.potentialConflicts ?? { items: [], total: 0 };
   const conflictItems = [...maintenanceItems(conflicts), ...maintenanceItems(potentialConflicts)];
   const pages = [result.existing, result.introduced, result.resolved, result.uncertain,
-    result.unresolved, result.incompleteSubjects, result.waiversNeedingReview, conflicts, potentialConflicts];
+    result.unresolved, result.incompleteSubjects, result.incompleteRules, result.waiversNeedingReview, conflicts, potentialConflicts];
   const nextOffsets = pages.filter(Boolean).map((page) => page.nextOffset).filter(Number.isSafeInteger);
   const nextOffset = nextOffsets.length ? Math.min(...nextOffsets) : null;
   const offset = pages.find((page) => Number.isSafeInteger(page?.offset))?.offset ?? maintenance.offset ?? 0;
@@ -523,10 +539,10 @@ export function renderProjectMaintenance(view, maintenance = { status: "idle" })
     ? `<div class="maintenance-pagination"><button type="button" class="button" ${action("maintenance-page", String(Math.max(0, offset - limit)))} ${offset ? "" : "disabled"}>Previous results</button><span>Result offset ${offset.toLocaleString()}</span><button type="button" class="button" ${action("maintenance-page", String(nextOffset ?? offset))} ${nextOffset === null ? "disabled" : ""}>Next results</button></div>`
     : "";
   return `${profileCard}${renderRollout(result.rollout)}<section class="panel maintenance-panel"><header class="panel-head"><div><span class="eyebrow">Project-wide maintenance</span><h2>Current gate and reviewed debt</h2><p class="quiet">These classifications use the same project snapshot and baseline as the headless check.</p></div>${badge(statusText(result.status), statusTone(result.status))}</header>
-    <div class="rule-overview maintenance-overview"><div><span>Accepted findings</span><strong>${Number(counts.existing ?? maintenanceTotal(result.existing) ?? 0)}</strong></div><div class="${Number(counts.introduced ?? 0) ? "danger" : ""}"><span>New findings</span><strong>${Number(counts.introduced ?? maintenanceTotal(result.introduced) ?? 0)}</strong></div><div><span>Resolved debt</span><strong>${Number(counts.resolved ?? maintenanceTotal(result.resolved) ?? 0)}</strong></div><div class="${Number(counts.uncertain ?? 0) ? "warning" : ""}"><span>Uncertain debt</span><strong>${Number(counts.uncertain ?? maintenanceTotal(result.uncertain) ?? 0)}</strong></div><div class="${maintenanceTotal(result.waiversNeedingReview) ? "warning" : ""}"><span>Exceptions to review</span><strong>${maintenanceTotal(result.waiversNeedingReview)}</strong></div><div class="${Number(counts.unresolved ?? 0) ? "warning" : ""}"><span>Unresolved evidence</span><strong>${Number(counts.unresolved ?? maintenanceTotal(result.unresolved) ?? 0)}</strong></div><div class="${maintenanceTotal(conflicts) ? "danger" : ""}"><span>Rule conflicts</span><strong>${maintenanceTotal(conflicts)}</strong></div></div>
+    <div class="rule-overview maintenance-overview"><div><span>Accepted findings</span><strong>${Number(counts.existing ?? maintenanceTotal(result.existing) ?? 0)}</strong></div><div class="${Number(counts.introduced ?? 0) ? "danger" : ""}"><span>New findings</span><strong>${Number(counts.introduced ?? maintenanceTotal(result.introduced) ?? 0)}</strong></div><div><span>Resolved debt</span><strong>${Number(counts.resolved ?? maintenanceTotal(result.resolved) ?? 0)}</strong></div><div class="${Number(counts.uncertain ?? 0) ? "warning" : ""}"><span>Uncertain debt</span><strong>${Number(counts.uncertain ?? maintenanceTotal(result.uncertain) ?? 0)}</strong></div><div class="${maintenanceTotal(result.waiversNeedingReview) ? "warning" : ""}"><span>Exceptions to review</span><strong>${maintenanceTotal(result.waiversNeedingReview)}</strong></div><div class="${Number(counts.unresolved ?? 0) ? "warning" : ""}"><span>Unresolved evidence</span><strong>${Number(counts.unresolved ?? maintenanceTotal(result.unresolved) ?? 0)}</strong></div><div class="${Number(counts.incompleteRules ?? 0) ? "warning" : ""}"><span>Rules not evaluated</span><strong>${Number(counts.incompleteRules ?? maintenanceTotal(result.incompleteRules) ?? 0)}</strong></div><div class="${maintenanceTotal(conflicts) ? "danger" : ""}"><span>Rule conflicts</span><strong>${maintenanceTotal(conflicts)}</strong></div></div>
     ${maintenanceTotal(potentialConflicts) ? `<p>${maintenanceTotal(potentialConflicts)} potential ${maintenanceTotal(potentialConflicts) === 1 ? "conflict" : "conflicts"} involving future files.</p>` : ""}
     ${conflictItems.length ? `<div class="maintenance-conflicts">${conflictItems.map(renderConflict).join("")}</div>` : ""}
-    <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Exceptions to review", result.waiversNeedingReview, "amber", "No exception review is due.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
+    <div class="maintenance-grid">${renderMaintenanceFindings(view, "New findings", result.introduced, "red", "No findings above the reviewed baseline.")}${renderMaintenanceFindings(view, "Accepted findings", result.existing, "slate", "No accepted debt in the current snapshot.")}${renderMaintenanceFindings(view, "Exceptions to review", result.waiversNeedingReview, "amber", "No exception review is due.")}${renderMaintenanceFindings(view, "Resolved debt", result.resolved, "green", "No baseline findings were resolved.")}${renderMaintenanceFindings(view, "Uncertain debt", result.uncertain, "amber", "No baseline decisions need more evidence.")}${renderMaintenanceFindings(view, "Unresolved structural evidence", result.unresolved, "amber", "No unresolved evidence in deterministic checks.")}${renderMaintenanceFindings(view, "Rules with no governed files", result.incompleteRules, "amber", "Every deterministic rule governs at least one file.")}${renderMaintenanceFindings(view, "Governed files not evaluated", result.incompleteSubjects, "amber", "Every governed subject with a deterministic check was evaluated.")}</div>${pageActions}</section>`;
 }
 
 export function renderRules(view, selectedRuleId, maintenance = { status: "idle" }, options = {}) {
@@ -537,7 +553,7 @@ export function renderRules(view, selectedRuleId, maintenance = { status: "idle"
   return `<div class="rules-view">
     <div class="rules-maintenance">${renderProjectMaintenance(view, maintenance)}</div>
     <section class="panel rule-list"><header class="panel-head"><div><h2>Requirements</h2><p class="quiet">${view.potetoProject?.profile ? 'Project profile · ' + esc(view.potetoProject.profile.projectId) : 'Local workspace rules'}</p></div><div class="panel-actions">${view.potetoProject?.profile ? '' : button("Preview project setup", "poteto-adoption-preview", "package-plus", "button", selected?.rule.id ?? '', "rule")}${button("Use example", "example-rule", "file-plus-2")}${button("New rule", "new-rule", "plus", "button primary")}</div></header>
-      ${errors.length ? `<div class="notice">${badge("Refresh issue", "amber")}<ul>${errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul><p>The last usable rule remains visible. Correct the workspace file, then use Refresh.</p></div>` : ""}
+      ${errors.length ? `<div class="notice">${badge("Refresh issue", "amber")}<ul>${errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul><p>The last usable rule remains visible. Correct the workspace file, then choose Reload analysis.</p></div>` : ""}
       <div class="rule-rows">${
         entries.length
           ? entries
@@ -547,7 +563,7 @@ export function renderRules(view, selectedRuleId, maintenance = { status: "idle"
                 return `<button type="button" class="rule-row${current ? " selected" : ""}" ${action("rule", rule.id, "rule")} aria-pressed="${current}"><span><strong>${esc(rule.title)}</strong><small>${esc(rule.id)}</small></span><span>${badge(entry.evaluation.statusLabel ?? statusText(entry.evaluation.status), statusTone(entry.evaluation.status))}</span><span class="category-list">${categoryBadges(rule.categories)}</span></button>`;
               })
               .join("")
-          : `<div class="empty"><p>No authored rules yet.</p><p class="quiet">${view.potetoProject?.profile ? 'Add a reviewed YAML rule under .poteto/rules/, then use Refresh.' : 'Create one here or add a YAML file to the workspace rules directory, then use Refresh.'}</p></div>`
+          : `<div class="empty"><p>No authored rules yet.</p><p class="quiet">${view.potetoProject?.profile ? 'Add a reviewed YAML rule under .poteto/rules/, then choose Reload analysis.' : 'Create one here or add a YAML file to the workspace rules directory, then choose Reload analysis.'}</p></div>`
       }</div>
       ${view.workspace ? `<footer><span class="quiet">${view.potetoProject?.profile ? 'Project rule directory' : 'Rule directory'}</span><code>${esc(view.potetoProject?.profile ? '.poteto/rules/' : workspaceRulePath(view.workspace, ""))}</code></footer>` : ""}
     </section>
@@ -603,6 +619,7 @@ export async function openRuleEditor({
   notice,
   renderGraphOverlay,
   selection,
+  lens = 'Codebase',
 }) {
   if (!dialog || typeof request !== "function")
     throw new TypeError("Rule editor requires a dialog and request function.");
@@ -610,14 +627,15 @@ export async function openRuleEditor({
   dialog.className = "wide";
   const controller = new AbortController();
   dialog.__ruleEditorAbort = controller;
-  const rootRule = view.snapshot.files.some(file => file.path.startsWith('src/'))
-    ? DEFAULT_RULE : DEFAULT_RULE.replace('    - src/**','    - "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"');
-  const selectionList = selection?.ids?.map(id=>'    - ' + JSON.stringify(id)).join('\n');
-  const scoped = selectionList ? DEFAULT_RULE.replace('    - src/**', () => selectionList)
-    .replace('  exclude:\n    - "**/*.test.js"','  exclude: []') : '';
-  const useScope = scoped && new TextEncoder().encode(scoped).length < 65536;
-  const initialRaw =
-    typeof raw === "string" ? raw : (entry?.diskRaw ?? entry?.raw ?? (useScope ? scoped : rootRule));
+  const paths = new Map(view.snapshot.files.map(file => [file.path, file.id]));
+  const scoped = new Set(selection?.ids);
+  const chosen = view.snapshot.files.filter(file => scoped.has(file.id));
+  const ready = chosen.length && chosen.length === scoped.size &&
+    new TextEncoder().encode(yamlList(selection.ids)).length < 64000;
+  const include = selection ? (ready ? chosen.map(file => file.path).join('\n') : '') : codeGlob;
+  const targetIds = new Set(selection?.targets);
+  const targets = view.snapshot.files.filter(file => targetIds.has(file.id));
+  const initialRaw = raw ?? entry?.diskRaw ?? entry?.raw ?? '';
   const title = entry
     ? `Edit ${entry.rule.title}`
     : raw
@@ -626,16 +644,20 @@ export async function openRuleEditor({
   const projectEdit = entry ? entry.source === 'project' : Boolean(view.potetoProject?.profile);
   dialog.innerHTML = `<form class="rule-editor" method="dialog">
     <header class="panel-head"><div><span class="eyebrow">Poteto requirement</span><h2>${esc(title)}</h2></div>${button("Close", "close", "x")}</header>
-    <div class="editor-grid"><div class="editor-source">${!raw && !entry ? `<details class="rule-starter">
-    <summary>Write your first requirement</summary>
+    <div class="editor-grid"><div class="editor-source">${!raw && !entry ? `<details class="rule-starter" open>
+    <summary>Write a requirement</summary>
+    <p class="quiet">${selection ? esc(selection.title) : 'Repository-wide · JavaScript and TypeScript files'}
+      ${selection && !ready ? '<strong>Choose include paths. The selection is empty, unavailable or too large to list.</strong>' : ''}
+      ${selection?.connection ? 'Only the source side is selected. Targets provide context.' : ''}</p>
+    ${targets.length ? `<details><summary>Target context · ${targets.length}</summary>${targets.map(t=>esc(t.path)).join('<br>')}</details>` : ''}
     <fieldset><label>Title<input name="draftTitle" placeholder="Keep receipts direct"></label>
-    <label>Lens<select name="draftLens"><option>Codebase</option><option>Static analysis</option><option>Verification</option><option>Prose</option></select></label>
+    <label>Lens<select name="draftLens">${cats.map(name=>`<option ${name === lens ? 'selected' : ''}>${name}</option>`).join('')}</select></label>
     <label>What should happen?<input name="draftRequirement" placeholder="Checkout must retrieve receipts directly."></label>
-    <label>Why?<input name="draftReason" placeholder="Keep receipt lookup independent of submission."></label></fieldset>
-    <small>These fields fill in the YAML. Edit it directly for paths, checks and additional lenses.</small></details>` : ''}<label class="field"><span>Rule YAML</span>${!raw && !entry ? '<small>' +
-      (useScope ? 'Starting with ' + esc(selection.title) + ' · ' + selection.ids.length + ' explicit files. ' :
-        selectionList ? 'Selection too large to list. Use an inclusion path. ' : '') +
-      'Edit the requirement and its include paths, then preview before saving.</small>' : ''}<textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">${projectEdit ? 'Prepare a patch for the project rule. Apply it in your checkout and refresh the map.' : 'This editor and manual edits use the same workspace file. Use Rescan code after changing it outside Cthru.'}</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon(projectEdit ? "file-diff" : "save")}${projectEdit ? 'Prepare project patch' : 'Save rule'}</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
+    <label>Why?<input name="draftReason" placeholder="Keep receipt lookup independent of submission."></label>
+    <label>Include paths · one per line<textarea name="draftPaths" rows="3" placeholder="src/checkout/**">${esc(include)}</textarea></label>
+    <label>Exclude paths (optional)<textarea name="draftExclude" rows="1" placeholder="**/*.test.js"></textarea></label>
+    <label>Forbid direct runtime imports into (optional)<textarea name="draftTargets" rows="1" placeholder="src/internal/**"></textarea></label></fieldset>
+    <small>These fields fill in the YAML. Editing the YAML directly switches to manual editing.</small></details>` : ''}<label class="field"><span>Rule YAML</span><textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">${projectEdit ? 'Prepare a patch for the project rule. Apply it in your checkout and choose Rescan code.' : 'This editor and manual edits use the same workspace file. Choose Reload analysis after editing the workspace rule file.'}</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon(projectEdit ? "file-diff" : "save")}${projectEdit ? 'Prepare project patch' : 'Save rule'}</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
   </form>`;
 
   if (!dialog.open) dialog.showModal();
@@ -651,6 +673,10 @@ export async function openRuleEditor({
 
   function showPreview(result) {
     previewResult = result;
+    saveButton.disabled = false;
+    saveButton.title = '';
+    saveButton.textContent = (projectEdit ? 'Prepare patch' : 'Save rule') + ' · ' + fileCount(result.included.length);
+    previewRegion.scrollTop = 0;
     previewRegion.innerHTML = renderRulePreview(result, view, { dependencyPage: previewDependencyPage });
     const graphContainer = previewRegion.querySelector(".rule-preview-graph");
     if (typeof renderGraphOverlay === "function")
@@ -703,11 +729,18 @@ export async function openRuleEditor({
       event.target.closest(".draft-source-review")?.remove();
   }, { signal: controller.signal });
 
+  const starter = form.querySelector(".rule-starter");
+  if (starter) textarea.value = starterYaml(form.elements, paths);
   const original = textarea.value;
+  saveButton.disabled = true;
+  saveButton.title = 'Preview the current scope before saving.';
   function markPreviewStale() {
     form.dataset.dirty = String(textarea.value !== original);
     previewGeneration += 1;
     previewResult = null;
+    saveButton.disabled = true;
+    saveButton.title = 'Preview the current scope before saving.';
+    saveButton.textContent = projectEdit ? 'Prepare project patch' : 'Save rule';
     previewDependencyPage = 0;
     previewButton.disabled = false;
     previewRegion.innerHTML = `<div class="notice draft-stale">${badge("Draft changed", "amber")}<p>Preview again to resolve the current YAML against the snapshot.</p></div>`;
@@ -718,6 +751,8 @@ export async function openRuleEditor({
 
   async function preview() {
     const rawAtRequest = textarea.value;
+    saveButton.disabled = true;
+    previewResult = null;
     const generation = ++previewGeneration;
     previewButton.disabled = true;
     previewRegion.innerHTML = '<p class="quiet">Resolving scope…</p>';
@@ -739,20 +774,8 @@ export async function openRuleEditor({
   previewButton.addEventListener("click", preview, {
     signal: controller.signal,
   });
-  // Starter fields operate only while the generated template is intact.
-  // Never regenerate over free-form YAML or an imported rule.
-  const starter = form.querySelector(".rule-starter");
   starter?.addEventListener("input", () => {
-    const title = form.elements.draftTitle.value.trim();
-    const id = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-    let draft = original.replace(/^id: .+$/m, 'id: ' + (id || 'new-rule'))
-      .replace('  - Codebase', '  - ' + form.elements.draftLens.value);
-    for (const [key, value] of [['title',title], ['requirement',form.elements.draftRequirement.value],
-        ['rationale',form.elements.draftReason.value]]) {
-      if (value.trim()) draft = draft.replace(new RegExp('^' + key + ': .+$', 'm'),
-        () => key + ': ' + JSON.stringify(value.trim()));
-    }
-    textarea.value = draft;
+    textarea.value = starterYaml(form.elements, paths);
     markPreviewStale();
   }, {signal:controller.signal});
   textarea.addEventListener("input", () => {
@@ -765,6 +788,8 @@ export async function openRuleEditor({
     "submit",
     async (event) => {
       event.preventDefault();
+      if (saveButton.disabled || !previewResult) return;
+      if (!previewResult.included.length && !confirm('No files are covered. Save this requirement for future files?')) return;
       previewButton.disabled = true;
       saveButton.disabled = true;
       try {
@@ -814,7 +839,7 @@ export async function openRuleEditor({
         setNotice(notice, error.message, "error");
       } finally {
         previewButton.disabled = false;
-        saveButton.disabled = false;
+        saveButton.disabled = !previewResult;
       }
     },
     { signal: controller.signal },
@@ -827,5 +852,9 @@ export async function openRuleEditor({
     { signal: controller.signal },
   );
 
-  await preview();
+  if (!starter) await preview();
+  else {
+    previewRegion.innerHTML = '<h3>Preview scope</h3><p>Enter the title, requirement and reason. Review the included files, exclusions and findings before saving.</p>';
+    form.elements.draftTitle.focus();
+  }
 }

@@ -63,9 +63,16 @@ test('a second checkout receives the same policy before editing and the browser 
   const batch = JSON.parse((await cmd(clone, ...args, '--path', 'apps/web/test/excluded.js')).stdout);
   assert.deepEqual(batch.results[0].matches, second.matches);
   assert.equal(batch.results[1].excluded[0].ruleId, 'web-storage');
-  const override = JSON.parse((await cmd(clone, 'check', '--budget-mib', '48')).stdout);
-  assert.deepEqual(override.scanSettingsSource, {budgetMiB:'override',scope:'project'});
-  assert.deepEqual(override.scanSettings, {budgetMiB:48,scope:first.scanSettings.scope});
+  // The prospective web file does not exist yet, so the enforced check has no subjects.
+  await assert.rejects(cmd(clone, 'check', '--budget-mib', '48'), error => {
+    assert.equal(error.code, 2);
+    const override = JSON.parse(error.stdout);
+    assert.equal(override.status, 'incomplete');
+    assert.equal(override.incompleteRules.items[0].ruleId, 'web-storage');
+    assert.deepEqual(override.scanSettingsSource, {budgetMiB:'override',scope:'project'});
+    assert.deepEqual(override.scanSettings, {budgetMiB:48,scope:first.scanSettings.scope});
+    return true;
+  });
   assert.match(second.matches[0].instruction, /storage service/);
   assert.equal(JSON.parse((await cmd(clone, 'sync', '--check')).stdout).ok, true);
   await file(clone, prospective, "import {value} from '../../packages/storage/internal/read.js';\nexport {value};\n");

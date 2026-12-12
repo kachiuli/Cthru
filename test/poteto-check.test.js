@@ -88,6 +88,30 @@ test('check separates accepted debt, newly introduced findings, unresolved evide
   assert.equal(incomplete.exitCode, 2);
 });
 
+test('an enforced deterministic rule with no governed files is incomplete', () => {
+  const emptyScope = parseRule(`
+id: future-boundary
+title: Future boundary
+requirement: Future files cannot import internal implementation files.
+categories: [Codebase, Static analysis]
+scope: { include: [future/**/*.js], exclude: [] }
+rationale: Do not silently disable this policy when its folder moves.
+check: { kind: forbid-import, targets: [src/internal/**] }
+`);
+  const result = potetoCheck({
+    snapshot: subject([]),
+    rules: [emptyScope],
+    project: { projectId: 'demo', ci: 'all' },
+  });
+  assert.equal(result.status, 'incomplete');
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.gateFailed, false);
+  assert.equal(result.coverage.evaluatedSubjects, 0);
+  assert.equal(result.incompleteRules.total, 1);
+  assert.equal(result.incompleteRules.items[0].ruleId, 'future-boundary');
+  assert.match(result.incompleteRules.items[0].reason, /no governed files/i);
+});
+
 test('changed deterministic rules cannot inherit accepted debt by finding ID alone', () => {
   const base = { snapshot: subject([violation]), rules: [boundary], project: { projectId: 'demo' } };
   const baseline = capturePotetoBaseline(base);

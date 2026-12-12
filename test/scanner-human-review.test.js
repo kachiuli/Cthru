@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { scanRepository } from '../src/analysis/scanner.js';
+import { readSource as readAnalysisSource, scanRepository } from '../src/analysis/scanner.js';
 import { readSource, scan, workingTreeRevision } from '../src/scanner.js';
 import { resolutionSummary } from '../src/resolution-status.js';
 
@@ -60,6 +60,20 @@ test('requested source outranks earlier assets at the inventory cap', async (t) 
   assert.equal(snapshot.coverage.parsedFiles, 1);
 });
 
+test('inventory priority ties preserve the existing replacement order', async (t) => {
+  const root = await fixture(t);
+  await write(root, 'a.bin', 'asset');
+  await write(root, 'b/tsconfig.json', '{}');
+  await write(root, 'c/tsconfig.json', '{}');
+  await write(root, 'z/app.ts', 'export const app = true;\n');
+
+  const snapshot = await scanRepository(root, { maxFiles: 2 });
+  assert.deepEqual(snapshot.files.map((file) => file.path), [
+    'c/tsconfig.json',
+    'z/app.ts',
+  ]);
+});
+
 test('JSDoc imports and triple-slash path references are type-only dependencies', async (t) => {
   const root = await fixture(t);
   await write(root, 'package.json', JSON.stringify({ name: 'types', type: 'module' }));
@@ -67,10 +81,18 @@ test('JSDoc imports and triple-slash path references are type-only dependencies'
   await write(root, 'src/model.ts', 'export interface Model { id: string }\n');
   await write(root, 'src/shared.ts', 'export interface Shared { ok: true }\n');
   await write(root, 'src/app.js', '/** @param {import("./model.js").Model} model */\nexport function use(model) { return model.id; }\n');
+  await write(root, 'src/tagged.js', [
+    '/**',
+    ' * @import { Model as ImportedModel } from "./model.js"',
+    ' * @param {ImportedModel} model',
+    ' */',
+    'export function useTag(model) { return model.id; }',
+  ].join('\n'));
   await write(root, 'src/ref.ts', '/// <reference path="./shared.ts" />\nexport type Value = Shared;\n');
   const snapshot = await scanRepository(root);
   for (const [from, specifier, target] of [
     ['src/app.js', './model.js', 'src/model.ts'],
+    ['src/tagged.js', './model.js', 'src/model.ts'],
     ['src/ref.ts', './shared.ts', 'src/shared.ts'],
   ]) {
     const edge = snapshot.edges.find((candidate) => candidate.from === from && candidate.specifier === specifier);
@@ -78,6 +100,52 @@ test('JSDoc imports and triple-slash path references are type-only dependencies'
     assert.equal(edge.typeOnly, true);
     assert.equal(edge.moduleLoad, 'erased');
   }
+  assert.equal(snapshot.edges.find(edge => edge.from === 'src/tagged.js').moduleLoadReason, 'jsdoc-import-tag');
+});
+
+test('comment-shaped text outside JSDoc does not create type dependencies', async (t) => {
+  const root = await fixture(t);
+  await write(root, 'package.json', JSON.stringify({ name: 'types', type: 'module' }));
+  await write(root, 'tsconfig.json', JSON.stringify({ compilerOptions: { moduleResolution: 'Bundler', allowJs: true } }));
+  await write(root, 'src/model.ts', 'export interface Model { id: string }\n');
+  await write(root, 'src/app.js', [
+    '/** @type {import("./model.js").Model} */',
+    'export let model;',
+    'export const quoted = \'/** @type {import("./missing-string.js").Missing} */\';',
+    'export const templated = `/** @type {import("./missing-template.js").Missing} */`;',
+    'export const interpolated = `${model}/** @type {import("./missing-interpolation.js").Missing} */`;',
+    '// /** @type {import("./missing-line-comment.js").Missing} */',
+    'const glob = "src/**";',
+    'export const load = () => import("./model.js");',
+    'const other = "src/**/*";',
+  ].join('\n'));
+  await write(root, 'src/view.jsx', 'export const view = <div>/** import("./missing-jsx.js") */</div>;\n');
+
+  const snapshot = await scanRepository(root);
+  assert.deepEqual(snapshot.edges.map(edge => [edge.specifier, edge.moduleLoadReason]).sort(), [
+    ['./model.js', 'dynamic-import'],
+    ['./model.js', 'jsdoc-import-type'],
+  ]);
+  assert.equal(snapshot.literalResolutionComplete, true);
+});
+
+test('JSDoc prose does not become a dependency and source lines follow ECMAScript terminators', async (t) => {
+  const root = await fixture(t);
+  await write(root, 'src/app.js', '/** Example only: import("./ghost.js") */\n'
+    + 'export function first() {}\r'
+    + 'export function second() {}\u2028'
+    + 'export function third() {}\u2029'
+    + 'export function fourth() {}\r\n'
+    + 'export function fifth() {}');
+  const snapshot = await scanRepository(root);
+  assert.equal(snapshot.edges.length, 0);
+  const file = snapshot.files.find(candidate => candidate.path === 'src/app.js');
+  assert.deepEqual(file.symbols.map(symbol => [symbol.name, symbol.line]), [
+    ['first', 2], ['second', 3], ['third', 4], ['fourth', 5], ['fifth', 6],
+  ]);
+  const excerpt = await readAnalysisSource(snapshot, file.id, 3, 4);
+  assert.equal(excerpt.totalLines, 6);
+  assert.equal(excerpt.text, 'export function second() {}\nexport function third() {}');
 });
 
 test('external provenance, source access, overloads and route handlers stay explicit', async (t) => {

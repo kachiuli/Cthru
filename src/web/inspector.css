@@ -53,6 +53,26 @@
 .responsibility-empty {
   margin-bottom: 16px;
 }
+.symbol-investigation {
+  display: grid;
+  gap: 8px;
+}
+.symbol-investigation p,
+.symbol-investigation small {
+  margin: 0;
+}
+.symbol-investigation small {
+  color: #65697a;
+  line-height: 1.5;
+}
+.analysis-refresh {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #ead7aa;
+}
+.analysis-refresh p {
+  margin: 5px 0 10px;
+}
 .contract-route {
   display: flex;
   align-items: center;

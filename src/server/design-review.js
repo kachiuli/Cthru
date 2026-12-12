@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateDesign, reconcileDesign } from '../design/document.js';
+import { validateDesign, reconcileValidatedDesign, repositoryCompatibility } from '../design/document.js';
 import { exactCitation, verifyDesign } from '../design/verify.js';
 import { designPrompt } from '../design/prompt.js';
 import { acceptanceCheckResults, evidenceVerdict } from '../design/acceptance.js';
@@ -201,7 +201,7 @@ function hasExactCurrentCitations(result, catalog) {
 export function designAction(input, catalog, purpose = null, filename = '', options = {}) {
   const design = validateDesign(input);
   const fingerprint = designFingerprint(design);
-  const reconciliation = reconcileDesign(design, catalog, {
+  const reconciliation = reconcileValidatedDesign(design, catalog, {
     confirmRepository: options.confirmRepository === true,
   });
   const stale = result => result.kind === 'assessment' && result.assessmentFingerprint
@@ -224,14 +224,30 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     catalog,
     new Map(report.results.map(item => [item.id, item.requirementFingerprint]))
   );
+  const changedLinkedRules = [];
+  report.governance.rules = report.governance.rules.map(current => {
+    const rule = (catalog.rules ?? []).find(candidate => candidate.id === current.id);
+    const saved = design.governance.ruleFingerprints?.[current.id];
+    if (!rule?.fingerprint || saved === rule.fingerprint) return current;
+    const linkStatus = saved ? 'changed' : 'untracked';
+    changedLinkedRules.push({ id: current.id, linkStatus });
+    return {
+      ...current,
+      evaluationStatus: current.status,
+      status: 'requires-review',
+      linkStatus,
+      reason: saved
+        ? 'The linked rule definition or resolved membership changed. Review and accept the current rule before recording verification.'
+        : 'This older rule link does not record which rule definition and membership were reviewed. Review and accept the current rule before recording verification.',
+    };
+  });
   report.evidenceVerdict = evidenceVerdict(report, report.acceptanceChecks);
   if (agentResults.some(result => result.kind === 'assessment' && !result.assessmentFingerprint))
     report.warnings.push('An older agent assessment uses workspace-wide freshness. Reattach it from current source evidence to use targeted freshness tracking.');
-  for (const rule of catalog.rules || []) {
-    const saved = design.governance.ruleFingerprints?.[rule.id];
-    if (saved && saved !== rule.fingerprint)
-      report.warnings.push('Poteto rule ' + rule.id + ' changed since it was linked. Review its current requirements.');
-  }
+  for (const { id, linkStatus } of changedLinkedRules)
+    report.warnings.push(linkStatus === 'changed'
+      ? 'Poteto rule ' + id + ' changed since it was linked. Review and accept its current requirements before recording verification.'
+      : 'Poteto rule ' + id + ' was linked without a saved rule fingerprint. Review and accept its current requirements before recording verification.');
   const subjects = new Set(Object.values(reconciliation.nodes).map(match => match.id).filter(Boolean));
   const modulePaths = new Set(design.modules.map(module => module.path).filter(Boolean));
   const files = new Set();
@@ -281,8 +297,8 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
 
 export function compareDesigns(a, b) {
   const left = validateDesign(a), right = validateDesign(b);
-  const { compatible } = reconcileDesign(left, {repository: right.baseline.repository, snapshotRevision: right.baseline.snapshotRevision,
-    nodes: Object.values(right.baseline.nodes), refs: Object.values(right.baseline.refs), rules: []});
+  const { compatible } = repositoryCompatibility(left.baseline.repository, right.baseline.repository,
+    left.baseline.snapshotRevision === right.baseline.snapshotRevision, false);
   if (!compatible) throw new Error('The two designs concern different repositories.');
   const deltas = {};
   for (const field of ['modules','changes','acceptanceChecks']) {

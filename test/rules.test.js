@@ -10,6 +10,7 @@ import {
   analyzeRuleRelationships,
   evaluateRule,
   parseRule,
+  summarizeRuleRelationships,
   validateRuleSelectors,
 } from '../src/server/rules.js';
 
@@ -464,6 +465,67 @@ test('reports overlapping rule scopes independently from conflicts', () => {
   assert.equal(relationships.overlaps.length, 1);
   assert.deepEqual(relationships.overlaps[0].fileIds.sort(), ['file:asset', 'file:server']);
   assert.equal(relationships.conflicts.length, 0);
+});
+
+test('summarizes browser rule relationships without exposing evidence ID arrays', () => {
+  const forbidden = parseRule(ruleText);
+  const allowed = parseRule(ruleText
+    .replace('id: server-analysis-boundary', 'id: scanner-import-exception')
+    .replace('title: Keep the scanner behind a boundary', 'title: Permit the scanner adapter')
+    .replace('requirement: Server files may not directly import analysis implementation files.', 'requirement: The server adapter may directly import scanner implementation files.')
+    .replace('include: [src/server/**]', 'include: [src/server/app.js]')
+    .replace('kind: forbid-import', 'kind: allow-import')
+    .replace('targets: [src/analysis/**]', 'targets: [src/analysis/scanner.js]'));
+  const entries = [forbidden, allowed].map(rule => ({
+    rule,
+    evaluation: evaluateRule(snapshot, rule),
+  }));
+
+  const relationships = summarizeRuleRelationships(snapshot, entries);
+  assert.deepEqual(relationships.overlaps, [{
+    ruleIds: [forbidden.id, allowed.id],
+    fileCount: 1,
+  }]);
+  assert.equal(relationships.conflicts.length, 1);
+  assert.equal(relationships.conflicts[0].sourceFileCount, 1);
+  assert.equal(relationships.conflicts[0].targetFileCount, 1);
+  assert.equal('sourceFileIds' in relationships.conflicts[0], false);
+  assert.equal('targetFileIds' in relationships.conflicts[0], false);
+});
+
+test('a changed inventory invalidates rule membership even with identical source content', () => {
+  const previous = { ...snapshot, inventoryRevision: 'before' };
+  const current = { ...snapshot, inventoryRevision: 'after',
+    files: snapshot.files.filter(file => file.id !== 'file:asset') };
+  const first = parseRule(ruleText);
+  const entries = [first, { ...first, id: 'second' }].map(rule =>
+    ({ rule, evaluation: evaluateRule(previous, rule) }));
+  assert.equal(summarizeRuleRelationships(previous, entries).overlaps[0].fileCount, 2);
+  assert.equal(summarizeRuleRelationships(current, entries).overlaps[0].fileCount, 1);
+});
+
+test('relationship analysis skips singleton indexes and irrelevant target resolution', () => {
+  const rule = parseRule(ruleText);
+  const inaccessibleSnapshot = new Proxy({}, {
+    get() { throw new Error('singleton relationship analysis inspected the snapshot'); },
+  });
+  assert.deepEqual(analyzeRuleRelationships(inaccessibleSnapshot, [rule]), {
+    overlaps: [], conflicts: [], potentialConflicts: [],
+  });
+
+  const forbidden = [rule, { ...rule, id: 'second-forbid' }].map(item => ({
+    ...item,
+    check: Object.defineProperty({ kind: 'forbid-import' }, 'targets', {
+      get() { throw new Error('non-opposing rules resolved import targets'); },
+    }),
+  }));
+  const entries = forbidden.map(item => ({
+    rule: item,
+    evaluation: { evaluatedRevision: snapshot.revision, included: ['file:server'] },
+  }));
+  assert.deepEqual(summarizeRuleRelationships(snapshot, entries).overlaps, [{
+    ruleIds: [rule.id, 'second-forbid'], fileCount: 1,
+  }]);
 });
 
 test('reports an explicit allow/forbid conflict only for the same source and target', () => {

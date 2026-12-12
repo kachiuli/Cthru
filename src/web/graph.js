@@ -468,6 +468,7 @@ export function projectGraph({
   overlay: evaluation = null,
   scopeOnly = false,
   overview = null,
+  pinId = '',
   maxNodes = 34,
 }) {
   const navigationContext = projectionContext(snapshot, analysis);
@@ -757,6 +758,14 @@ export function projectGraph({
   let omittedNodes = [];
   let omittedEdges = [];
   if (nodes.size > maxNodes) {
+    const pinned = new Set([pinId]);
+    if (pinId && !nodes.has(pinId)) {
+      for (const edge of edges) {
+        if (edge.id !== pinId && !edge.members.includes(pinId)) continue;
+        pinned.add(edge.source);
+        pinned.add(edge.target);
+      }
+    }
     const required = new Set([focus.id, ...(neighborhood?.seedIds ?? [])].filter(Boolean));
     const reservedBoundaryNodes = new Set();
     if (boundaryAnchorId) {
@@ -803,6 +812,7 @@ export function projectGraph({
     };
     const ordered = [...nodes.values()].sort(
       (a, b) =>
+        Number(pinned.has(b.id)) - Number(pinned.has(a.id)) ||
         Number(required.has(b.id)) - Number(required.has(a.id)) ||
         Number(reservedBoundaryNodes.has(b.id)) - Number(reservedBoundaryNodes.has(a.id)) ||
         Number(Boolean(b.overlay?.scopeFileIds.length)) - Number(Boolean(a.overlay?.scopeFileIds.length)) ||
@@ -1223,7 +1233,7 @@ export function edgeRenderRecords(model, layout) {
     }
     const label = edgeDisplayLabel(edge);
     const visualLabel = edgeCanvasLabel(edge);
-    const labelWidth = Math.max(24, visualLabel.length * 5.4);
+    const labelWidth = Math.max(24, visualLabel.length * 7);
     const labelMinX = textAnchor === 'start' ? labelPoint.x : labelPoint.x - labelWidth / 2;
     const labelMaxX = textAnchor === 'start' ? labelPoint.x + labelWidth : labelPoint.x + labelWidth / 2;
     const xs = routePoints.map((point) => point.x);
@@ -1258,11 +1268,11 @@ export function edgeRenderRecords(model, layout) {
   }));
   const shown = [];
   for (const record of records) {
-    const width = Math.max(24, record.visualLabel.length * 5.4);
+    const width = Math.max(24, record.visualLabel.length * 7);
     const box = {
       left: record.textAnchor === 'start' ? record.labelX : record.labelX - width / 2,
       right: record.textAnchor === 'start' ? record.labelX + width : record.labelX + width / 2,
-      top: record.labelY - 10,
+      top: record.labelY - 13,
       bottom: record.labelY + 3,
     };
     record.labelCollision = nodes.some(node => overlaps(box, node)) || shown.some(other => overlaps(box, other));
@@ -1427,7 +1437,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
       const membership = node.partial
         ? '<span class="membership-note" title="Some files are grouped elsewhere at this level">Some files elsewhere</span>'
         : '';
-      const childText = node.childLabel
+      const childText = node.childLabel && node.childLabel !== displayedSubtitle
         ? `<small class="node-child-count" title="${esc(node.childBreakdown || node.childLabel)}">${esc(node.childLabel)}</small>`
         : '';
       const primaryLabel = canOpen
@@ -1520,7 +1530,8 @@ export function mountArchitectureGraph(host, model, options = {}) {
     apply();
   };
   const readableStart = () => {
-    const next = initialGraphTransform(renderLayout, viewportBox());
+    const next = initialGraphTransform(renderLayout, viewportBox(), model.nodes.length <= 3
+      ? { readableScale: 0.74, padding: 16 } : {});
     Object.assign(state, next);
     apply();
   };

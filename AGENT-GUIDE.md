@@ -88,6 +88,8 @@ This explicit import revalidates current groups, roles and relationships. It req
 
 If you don't know the file, use `cthru search "submitOrder"`. To narrow the search add `--selection <node-id>` from the map or query. Repeat the same literal and selection with `--cursor <nextCursor>` until the cursor is null. Even an empty page can have a continuation. Check the skipped paths on each page. An inventory, snapshot or workspace change requires a fresh search. When paging through `cthru query`, include `--inventory <inventoryRevision> --snapshot <snapshotRevision> --state <stateRevision>` from the first page. This also protects file offsets if an unrelated binary was added during a rescan. Add `--file <path>` for a specific file and line windows.
 
+Repository node queries accept both `src/server/app.js` and Windows-style `.\src\server\app.js`. Source search remains literal and does not rewrite the text being searched.
+
 `cthru source` reads 40 lines by default. A `--start` and `--end` pair selects up to 400 inclusive lines. Each page holds up to 32 KiB of UTF-8 text with normalized line endings. Pages preserve complete lines where possible. For an oversized line, the cursor resumes at the next UTF-8 boundary.
 
 `cthru search` inspects 200 lines by default and up to 400 per window. Each page returns one result per matching line, up to 80 results or 48 KiB of match records. Each result gives a one-based line and column and a snippet near the literal. Use `source` to read a matching line in full.
@@ -164,11 +166,11 @@ Use the optional `remove` object in a fresh `cthru template`. Each array takes s
 {"remove":{"relationships":["relationship:load-session"]}}
 ```
 
-To replace a group with a different ID, retract the old ID in `remove.groups` and include the new definition in `groups`. In the same update, reparent or retract its children, retract any role on the old ID, and repoint or retract relationships that use the old group. Role `dependencies` and `consumers` are descriptive text. Review them if they mention the old group. Cthru validates the resulting state as a single transaction. Empty arrays leave records alone. Retraction changes the analysis workspace only. Confirm the result with `cthru analysis --query <id>` and **Refresh** in the browser.
+To replace a group with a different ID, retract the old ID in `remove.groups` and include the new definition in `groups`. In the same update, reparent or retract its children, retract any role on the old ID, and repoint or retract relationships that use the old group. Role `dependencies` and `consumers` are descriptive text. Review them if they mention the old group. Cthru validates the resulting state as a single transaction. Empty arrays leave records alone. Retraction changes the analysis workspace only. Confirm the result with `cthru analysis --query <id>` and **Reload analysis** in the browser.
 
 ## Rule edits
 
-`cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Refresh** after manually editing workspace YAML.
+`cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Reload analysis** after manually editing workspace YAML.
 
 If an external edit leaves invalid YAML, Reload analysis loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. Rule, `scope`, and `check` fields are strict: a misspelling is an error rather than an ignored requirement. If another edit has intervened, refresh and compare the new disk content before retrying.
 
@@ -219,6 +221,8 @@ cthru verifications --limit 10
 Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. Cthru captures the linked rule definitions and resolved membership automatically; changing or repairing a linked rule makes that run older evidence until a new result is imported. Older records created before rule fingerprints remain readable but are not presented as current rule evidence. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
 
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.
+
+If Cthru reports a missing or damaged `snapshot-*.json`, first restore `analysis.json` and that snapshot from the same stopped-viewer backup. When no matching backup exists, run `cthru repair <repository-path>`. This deliberate operation archives the damaged manifest in the repository's Cthru workspace, scans the subject again without changing it, and retains prior interpretations as stale records that must be checked before reuse.
 ## Use a portable architecture design
 
 For a `combine-modules` change, read the selected `moduleIds`, the destination `targetId`, and each module’s saved responsibility. A selected destination survives. Check incoming and outgoing contracts individually, including which behaviors the user wants preserved. A `retire-module` change identifies the boundary in `nodeId`. Use the old and new source evidence to account for the affected behavior. An observed boundary can disappear while its callers still need migration.

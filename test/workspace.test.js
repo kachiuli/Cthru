@@ -1,15 +1,100 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createApp } from '../src/server/http.js';
-import { createWorkspace } from '../src/server/workspace.js';
+import { checkoutDirectory, createWorkspace } from '../src/server/workspace.js';
 import { authorityPassageFingerprint } from '../src/server/poteto-project.js';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
+
+test('explicit repair archives a missing structural snapshot and keeps interpretations stale', async t => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-workspace-repair-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  const storage = path.join(temporary, 'workspace');
+  await mkdir(repository);
+  await writeFile(path.join(repository, 'app.js'), 'export function app() { return 1; }\n');
+  let workspace = createWorkspace(storage);
+  let state = await workspace.scan(repository);
+  const file = state.snapshot.files.find(candidate => candidate.path === 'app.js');
+  state = await workspace.submitAnalysis({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    roles: [{
+      nodeId: file.id,
+      title: 'Application',
+      responsibility: 'Returns the fixture value.',
+      basis: 'inferred',
+      evidence: [{ fileId: file.id, startLine: 1, endLine: 1 }],
+    }],
+  });
+  const folder = checkoutDirectory(repository, storage);
+  const { files, edges, components, packages, ...metadata } = state.snapshot;
+  await writeFile(path.join(folder, 'analysis.json'), JSON.stringify({
+    ...state,
+    version: 3,
+    snapshot: metadata,
+    snapshotFile: `snapshot-${'0'.repeat(64)}.json`,
+  }));
+  workspace = createWorkspace(storage);
+  await assert.rejects(workspace.scan(repository), {
+    code: 'ANALYSIS_SNAPSHOT_MISSING', message: /missing.*cthru repair <repository-path>/i,
+  });
+  const repaired = await workspace.repair(repository);
+  assert.equal(repaired.agentAnalysis.roles.length, 1);
+  assert.equal(repaired.agentAnalysis.roles[0].stale, true);
+  assert.match(repaired.agentAnalysis.roles[0].staleReasons.join(' '), /repaired/i);
+  assert.ok(repaired.validationErrors.some(error => error.code === 'ANALYSIS_REPAIRED'));
+  assert.ok((await readdir(folder)).some(name => name.startsWith('analysis-before-repair-')));
+});
+
+test('a content-identical rescan invalidates Git-dependent design context', async t => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-git-refresh-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(path.join(repository, '.git'), { recursive: true });
+  await writeFile(path.join(repository, '.git', 'config'), '[remote "origin"]\nurl = https://github.com/example/first.git\n');
+  await writeFile(path.join(repository, 'app.js'), 'export const app = true;\n');
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  let state = await workspace.scan(repository);
+  const server = createApp(workspace);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const baseUrl = await listen(server);
+  const firstRequest = guarded(state, {
+    repositoryId: state.repositoryId,
+    inventoryRevision: state.snapshot.inventoryRevision,
+    stateRevision: state.stateRevision,
+    scannedAt: state.snapshot.scannedAt,
+    statements: true,
+  });
+  const first = await post(baseUrl, '/api/design-catalog', firstRequest);
+  assert.equal(first.value.repository.remote, 'github.com/example/first');
+  await writeFile(path.join(repository, '.git', 'config'), '[remote "origin"]\nurl = https://github.com/example/second.git\n');
+  state = (await post(baseUrl, '/api/refresh', guarded(state))).value;
+  const reloaded = await post(baseUrl, '/api/updates', {
+    repositoryId: firstRequest.repositoryId ?? first.value.repository.id,
+    revision: firstRequest.revision,
+    inventoryRevision: firstRequest.inventoryRevision,
+    scannedAt: firstRequest.scannedAt,
+    browser: true,
+  });
+  assert.ok(reloaded.value.snapshot, 'a rescan returns the compact snapshot even when source hashes are unchanged');
+  const stale = await post(baseUrl, '/api/design-catalog', { ...firstRequest, checkOnly: true });
+  assert.equal(stale.value.code, 'SCAN_STALE');
+  const second = await post(baseUrl, '/api/design-catalog', guarded(state, {
+    inventoryRevision: state.snapshot.inventoryRevision,
+    stateRevision: state.stateRevision,
+    scannedAt: state.snapshot.scannedAt,
+    statements: true,
+  }));
+  assert.equal(second.value.repository.remote, 'github.com/example/second');
+});
 
 test('local rule authority tracks the cited passage across save, refresh and reopen', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-workspace-authority-'));
@@ -140,6 +225,14 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
   const analysisRecord = state.snapshot.files.find((file) => file.path === 'src/analysis/scanner.js');
   assert.ok(serverRecord);
   assert.ok(analysisRecord);
+  const recheck = guarded(state, {
+    checkOnly: true, inventoryRevision: state.snapshot.inventoryRevision, stateRevision: state.stateRevision,
+  });
+  assert.deepEqual((await post(baseUrl, '/api/design-catalog', recheck)).value, { unchanged: true });
+  assert.match((await post(baseUrl, '/api/design-catalog', guarded(state, { checkOnly: true }))).value.error,
+    /requires inventory and workspace revisions/);
+  const staleInventory = await post(baseUrl, '/api/design-catalog', { ...recheck, inventoryRevision: 'old' });
+  assert.equal(staleInventory.value.code, 'INVENTORY_STALE');
   assert.ok(serverRecord.symbols.some((symbol) => symbol.name === 'open'));
   assert.ok(state.snapshot.edges.some((edge) => (
     edge.sourceId === serverRecord.id
@@ -169,6 +262,7 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
     previousRaw: null,
   }));
   assert.equal(saved.response.status, 200);
+  assert.equal((await post(baseUrl, '/api/design-catalog', recheck)).value.code, 'STATE_STALE');
   state = saved.value;
   assert.equal(state.rules.length, 1);
   assert.equal(state.rules[0].evaluation.status, 'violation-found');

@@ -55,6 +55,7 @@ export function reviewRow(row) {
     row.reason,
     row.decision,
     row.outcome,
+    row.answerStatus && 'Answer evidence ' + row.answerStatus,
     row.answer,
     row.archived && 'Archived',
     row.selectionStatus === 'needs review' && 'Original selection needs review',
@@ -157,7 +158,8 @@ export function reviewMarkdown(report) {
       for (const step of item.steps ?? [])
         lines.push('  - ' + literal(step.title) + ' — ' + literal(step.status));
       for (const result of item.results ?? [])
-        lines.push('  - ' + literal(result.title) + ' — ' + literal(result.status));
+        lines.push('  - ' + literal(result.title) + ' — evidence ' +
+          literal(result.evidenceStatus ?? 'unavailable') + ' · freshness ' + literal(result.status));
       if (item.supersedes) lines.push('  - Replaces archived investigation ' + literal(item.supersedes));
       for (const gap of item.gaps ?? []) lines.push('  - Open question: ' + literal(gap));
     }

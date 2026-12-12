@@ -25,6 +25,21 @@ test('endpoint search includes package roots and entry points and refreshes with
   assert.equal(queryWorkspace(refreshed, query).matched, 0);
 });
 
+test('repository node search accepts normalized Windows paths', () => {
+  const file = { id: 'file:server', path: 'src/server/app.js', name: 'app.js', symbols: [], supported: true };
+  const state = {
+    repositoryId: 'repo', stateRevision: 'one',
+    agentAnalysis: { groups: [], roles: [], relationships: [], assessments: [], evidenceLinks: [] },
+    rules: [], validationErrors: [],
+    snapshot: { name: 'subject', root: 'C:/subject', revision: 'one', inventoryRevision: 'one',
+      files: [file], components: [], packages: [], edges: [], warnings: [] },
+  };
+  for (const query of ['src\\server', '.\\src\\server\\app.js']) {
+    const result = queryWorkspace(state, { collection: 'nodes', query, limit: 10 });
+    assert.ok(result.items.some(item => item.id === file.id), query);
+  }
+});
+
 test('repository search ranks exact names and paths before broad substring matches', () => {
   const state = {
     repositoryId: 'repo', stateRevision: 'one', agentAnalysis: { groups: [], relationships: [] },
@@ -41,6 +56,24 @@ test('repository search ranks exact names and paths before broad substring match
   assert.deepEqual(result.items.map(item => item.id), ['file:exact']);
   const broad = queryWorkspace(state, { collection: 'nodes', query: 'order', limit: 10 });
   assert.equal(broad.items[0].id, 'file:exact');
+  const page = queryWorkspace(state, { collection: 'nodes', query: 'order', limit: 1 });
+  assert.equal(page.total, broad.total);
+  assert.deepEqual([page.items[0], ...queryWorkspace(state, {
+    collection: 'nodes', query: 'order', offset: page.nextOffset,
+  }).items], broad.items);
+});
+
+test('repository search preserves exact ranking for JSON-escaped names', () => {
+  for (const name of ['Quoted "fixture"', 'Back\\slash', 'Line\nbreak']) {
+    const state = {
+      repositoryId: 'repo', stateRevision: 'one', agentAnalysis: { groups: [], relationships: [] },
+      snapshot: {
+        revision: 'first', name, edges: [], packages: [], files: [], components: [],
+      },
+    };
+    const result = queryWorkspace(state, { collection: 'nodes', query: name, limit: 10 });
+    assert.equal(result.items[0]?.id, 'repository', name);
+  }
 });
 
 test('rule evaluation pages nested finding changes without leaking the full delta arrays', () => {

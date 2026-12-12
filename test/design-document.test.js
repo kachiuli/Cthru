@@ -9,7 +9,9 @@ import {
   MAX_DESIGN_BYTES,
   newDesign,
   reconcileDesign,
+  reconcileValidatedDesign,
   validateDesign,
+  validateSerializedDesign,
 } from '../src/design/document.js';
 import { verificationCheckpoint } from '../src/design/checkpoint.js';
 
@@ -425,6 +427,16 @@ test('validation rejects unknown fields, unsafe keys, malformed drafts, and over
   assert.throws(() => validateDesign(huge), /larger than 2 MiB/);
 });
 
+test('serialized validation preserves the same import boundary as object validation', () => {
+  const design = newDesign(catalog, 'Serialized design');
+  assert.deepEqual(validateSerializedDesign(JSON.stringify(design)), validateDesign(design));
+  assert.throws(() => validateSerializedDesign('{'), /valid JSON/i);
+  assert.throws(
+    () => validateSerializedDesign(JSON.stringify({ ...design, surprise: true })),
+    /surprise.*not supported/i,
+  );
+});
+
 test('reconciliation is conservative across moved, ambiguous, missing, and changed references', () => {
   const design = newDesign(catalog);
   captureBaseline(design, catalog, ['component:checkout', 'edge:submit', 'edge:receipt']);
@@ -478,6 +490,54 @@ test('reconciliation does not confuse a removed import with a distinct sibling t
   assert.deepEqual(result.refs['edge:receipt'], {
     status: 'matched', id: 'edge:submit', detail: 'Call operation “getReceipt” matched at a new record ID using its route and identifying evidence.',
   });
+});
+
+test('validated reconciliation keeps distinct operations on one route conservative and unambiguous', () => {
+  const references = Array.from({ length: 240 }, (_, index) => ({
+    id: `relationship:operation-${index}`,
+    sourceId: 'component:checkout',
+    targetId: 'component:storage',
+    type: 'call',
+    operation: `operation-${index}`,
+  }));
+  const observed = { ...catalog, refs: references };
+  const design = captureBaseline(
+    newDesign(observed, 'Many operations on one route'),
+    observed,
+    references.map(reference => reference.id),
+  );
+  const shifted = {
+    ...observed,
+    snapshotRevision: 'sha256:two',
+    refs: references.map((reference, index) => ({ ...reference, id: `relationship:shifted-${index}` })),
+  };
+  shifted.refs.push({ ...shifted.refs[17], id: 'relationship:ambiguous-17' });
+
+  const result = reconcileValidatedDesign(design, shifted);
+  assert.equal(result.refs['relationship:operation-16'].id, 'relationship:shifted-16');
+  assert.deepEqual(result.refs['relationship:operation-17'], {
+    status: 'requires-review',
+    detail: '2 possible matches.',
+    candidates: ['relationship:shifted-17', 'relationship:ambiguous-17'],
+  });
+  assert.deepEqual(result, reconcileDesign(design, shifted));
+});
+
+test('operation indexing does not hide an earlier same-route identity uncertainty', () => {
+  const saved = {
+    id: 'relationship:submit', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'api', operation: 'POST /orders', mechanism: 'http',
+  };
+  const observed = { ...catalog, refs: [saved] };
+  const design = captureBaseline(newDesign(observed), observed, [saved.id]);
+  const result = reconcileValidatedDesign(design, {
+    ...observed,
+    snapshotRevision: 'sha256:changed-mechanism',
+    refs: [{ ...saved, id: 'relationship:other', operation: 'consume orders', mechanism: 'queue' }],
+  });
+
+  assert.equal(result.refs[saved.id].status, 'requires-review');
+  assert.deepEqual(result.refs[saved.id].candidates, ['relationship:other']);
 });
 
 test('repository mismatch is reported without discarding the editable design', () => {

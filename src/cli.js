@@ -9,7 +9,6 @@ import { reviewMarkdown } from './change-review-text.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { parseRule } from './server/rules.js';
 import { SCANNER_VERSION } from './scanner-version.js';
 import { selectionFragment } from './viewer-link.js';
 import { encodeCursor } from './server/source-navigation.js';
@@ -26,6 +25,7 @@ const usage = {
   'mark-reviewed': 'mark-reviewed                 Pin the active scan as the comparison baseline',
   'review-save': 'review-save <action.json|->    Save a versioned workflow, investigation response, or maintainer decision',
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
+  repair: 'repair <repository-path>          Archive a damaged large-workspace manifest and rebuild structural facts',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
   query: 'query <collection> [--inventory REVISION] [--selection NODE-ID] [--category CATEGORY] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
@@ -333,6 +333,7 @@ async function main() {
     fail('--stale is only valid for analysis and query.');
   const required = [
     'scan',
+    'repair',
     'context',
     'query',
     'source',
@@ -351,7 +352,7 @@ async function main() {
   )
     fail(usage[command]);
   const url = 'http://127.0.0.1:' + integer(process.env.CTHRU_PORT, 4317, 1, 65535);
-  const handlesPath = ['viewer', 'scan', 'refresh', 'serve'].includes(command);
+  const handlesPath = ['viewer', 'scan', 'repair', 'refresh', 'serve'].includes(command);
   const subject = handlesPath && argument ? await realpath(path.resolve(argument)) : undefined;
   const hasSettings = values['budget-mib'] !== undefined || values.scope !== undefined;
   if (hasSettings && !['scan', 'serve'].includes(command)) fail('Use scan or serve to change the parsing budget or scope.');
@@ -367,7 +368,7 @@ async function main() {
     await startViewer(subject, scanSettings, message => process.stderr.write(message + '\n'));
     return { status: 'running', viewerUrl: url };
   }
-  const started = await ensureViewer(url, command === 'viewer' || command === 'scan', subject, scanSettings, values.view === 'design');
+  const started = await ensureViewer(url, ['viewer', 'scan', 'repair'].includes(command), subject, scanSettings, values.view === 'design');
   let metadata = await api(url, 'meta');
   if ((['review','mark-reviewed','review-save'].includes(command) || values.view === 'review') && metadata.changeReviewVersion !== 1)
     fail('Restart the local viewer from this Cthru checkout to use Change Review.', 'VIEWER_MISMATCH');
@@ -388,6 +389,8 @@ async function main() {
     }
     return info;
   }
+  if (command === 'repair')
+    return summary(await api(url, 'repair', { path: subject, compactResponse: true }), url);
   const info = summary(metadata, url);
   const call = (endpoint, data = {}) =>
     api(url, endpoint, { root: info.root, revision: info.snapshotRevision, ...data });
@@ -702,6 +705,7 @@ async function main() {
       return { ...info, ...(await query('rules', pageOptions())) };
     case 'rule-preview':
     case 'rule-save': {
+      const { parseRule } = await import('./server/rules.js');
       const raw = await input(argument);
       const rule = parseRule(raw);
       const saved = await query('rules', { ruleId: rule.id, limit: 1 });

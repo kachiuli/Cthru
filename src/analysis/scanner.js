@@ -6,6 +6,7 @@ import {
   readSource as readSnapshotSource,
   scan,
 } from "../scanner.js";
+import { splitSourceLines } from "../source-lines.js";
 
 const COMPONENT_ROOTS = new Set([
   "src",
@@ -182,9 +183,12 @@ export async function scanRepository(repositoryRoot, options = {}) {
     members.push(file.id);
     packageMembers.set(file.package, members);
   }
+  const legacyPackagesByPath = new Map(
+    (legacySnapshot.packages ?? []).map((item) => [item.path, item]),
+  );
   const packages = [...packageMembers]
     .map(([packagePath, fileIds]) => {
-      const legacyPackage = legacySnapshot.packages?.find((item) => item.path === packagePath);
+      const legacyPackage = legacyPackagesByPath.get(packagePath);
       return {
         id: stableId("package", packagePath),
         name: legacyPackage?.name
@@ -237,7 +241,7 @@ export async function readSource(
   const file = snapshot.files.find((candidate) => candidate.id === fileId || candidate.path === fileId);
   if (!file) throw new Error(`File is not present in this snapshot: ${fileId}`);
   const source = await readSnapshotSource(snapshot, file.path);
-  const lines = source.split(/\r?\n/);
+  const lines = splitSourceLines(source);
   const normalizedStart = Math.min(
     lines.length,
     Math.max(1, Number.isFinite(Number(startLine)) ? Math.trunc(Number(startLine)) : 1),

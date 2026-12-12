@@ -11,6 +11,7 @@ import {
   POTETO_TASKS,
   createRulePathResolver,
   createPathConflictResolver,
+  isCurrentEvaluation,
   validateRuleSelectors,
 } from './rules.js';
 
@@ -81,7 +82,7 @@ export async function loadPotetoProject(root, snapshot, previous = null) {
       const reusable = authoritiesValid && previousRules.find(
         (entry) => entry.source === 'project' && entry.projectPath === projectPath &&
           entry.raw === diskRaw && !entry.stale && sameAuthorityReview(entry.authorityReview, authorityReview) &&
-          entry.evaluation?.evaluatedRevision === snapshot.revision
+          isCurrentEvaluation(entry.evaluation, snapshot)
       );
       if (reusable) {
         if (rules.some((entry) => entry.rule.id === reusable.rule.id)) {

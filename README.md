@@ -34,7 +34,7 @@ For a remote coding environment, use an authorized port forward or run Cthru and
 
 ## A useful first session
 
-To try the design workflow on a small example, run `node src/cli.js viewer examples/checkout/subject --view design`. Open the [unfinished Checkout design](examples/checkout/unfinished.cthru.json), inspect the two Checkout → Storage imports and finish the route through Order Service. The [design walkthrough](docs/design-workflow.md) covers saving alternatives, handing a file to an agent and checking for drift.
+Choose **Try Checkout · Sample** in the repository picker to explore the bundled example. To start in Design, run `node src/cli.js viewer examples/checkout/subject --view design`. Open the [unfinished Checkout design](examples/checkout/unfinished.cthru.json), inspect the two Checkout → Storage imports and finish the route through Order Service. The [design walkthrough](docs/design-workflow.md) covers saving alternatives, handing a file to an agent and checking for drift.
 
 1. On Cthru’s own map, choose **Search repository** and enter `extractReferences`. Select the function in `src/scanner.js` to see its declaration and source.
 2. Open **Static analysis** to inspect dependencies for that selection. To explore another file, return to **Architecture map** and use the breadcrumbs or search.
@@ -180,7 +180,9 @@ To pin Cthru for teammates or CI, create a versioned package with `npm pack --pa
 
 ## Rules and storage
 
-Open **Rules** to edit a requirement and choose **Preview scope** to see which files it governs. Exclusions remove files from that scope. The graph can also show the dependencies of a governed file as context. Choose **Save rule** for a local workspace rule, or **Prepare project patch** to review a change to a project-owned rule in your checkout.
+Start a new rule from a file, module, connection or Poteto lens. A connection selects only its sources. Targets show why the connection matters. Repository scope starts with all supported JavaScript and TypeScript paths. Use **Write a requirement** for plain-language fields, paths and an optional forbidden import target. Direct YAML edits switch to manual editing.
+
+Open **Rules** to edit a requirement and choose **Preview scope** to see which files it governs. Exclusions remove files from that scope. Preview each edit before saving. An empty scope needs explicit confirmation. The graph can also show the dependencies of a governed file as context. Choose **Save rule** for a local workspace rule, or **Prepare project patch** to review a change to a project-owned rule in your checkout.
 
 The preview separates saved coverage, draft additions and removals, confirmed violations, and unresolved evidence. [Illustrative rule](examples/component-boundary.yaml)
 
@@ -200,6 +202,8 @@ The subject repository remains read-only during scanning. Cthru does not install
 </details>
 
 Moving the same checkout? See [transfer interpretations](AGENT-GUIDE.md#transfer-interpretations). Design files contain selected baseline evidence and your decisions. Local rules, runs and the full analysis stay in your workspace.
+
+**Back up the entire workspace folder with the viewer stopped.** Large scans keep structural facts in a separate `snapshot-*.json` file so that saving an explanation or rule only rewrites the smaller `analysis.json`. Keep both files together. This release reads older workspaces. Back up before upgrading if you might need to return to an older version. If a structural snapshot is missing or damaged, restore the matching pair from backup. As an explicit fallback, run `cthru repair <repository-path>`. Repair archives the damaged manifest, rebuilds structural facts from the read-only checkout, and marks preserved interpretations for reassessment.
 
 ## Coverage
 

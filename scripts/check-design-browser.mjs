@@ -287,7 +287,7 @@ async function exploreCheckout({ev, click}) {
   'selected Checkout to Storage connection before Design');
 }
 try {
-  await session(async({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,screenshot,send})=>{
+  await session(async({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,screenshot,send,expectConfirmation})=>{
     assert.equal(await ev('performance.getEntriesByType("resource").filter(entry=>entry.name.includes("/api/design-catalog")).length'), 1,
       'A new design reuses its opening catalog instead of loading the same scope twice');
     assert.match(await ev('document.querySelector(".design-selection-inspector")?.innerText'), /Checkout.*Storage/is,
@@ -374,6 +374,10 @@ try {
         assert.equal(await ev('Array.from(document.querySelectorAll("[data-reference-search]"),row=>!row.hidden).filter(Boolean).length'), 1,
           'Underlying dependencies are searchable without changing the selection');
         assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'), [orderRef]);
+        assert.match(await ev('document.querySelector("[data-design-reference-selection]").textContent'), /1 hidden selected/);
+        expectConfirmation(/selected reference is hidden/, false);
+        await action('preserve-references');
+        assert.equal(await ev('!!document.querySelector(".design-popover")'), false);
         await ev('(()=>{const input=document.querySelector("[data-design-reference-filter]");input.value="";input.dispatchEvent(new Event("input",{bubbles:true}))})()');
         assert.ok(await ev('document.querySelector(".design-sidebar").firstElementChild.classList.contains("design-selection-inspector")'),
           'The selected connection inspector is the first sidebar section');
@@ -391,6 +395,7 @@ try {
     await ev('(()=>{const form=document.querySelector("form[data-design-form=redirect]");for(const [name,pattern] of [["sourceId",/checkout/i],["targetId",/storage/i]]){const select=form.elements.namedItem(name);const option=Array.from(select.options).find(item=>item.value&&!item.value.startsWith("__")&&pattern.test(item.textContent));if(!option)throw Error("Missing original "+name);select.value=option.value}form.requestSubmit()})()');
     await until(() => ev('document.querySelector("form[data-design-form=redirect] .design-form-error")?.textContent.includes("different source or target")'),
       'explicit original endpoint no-op explanation');
+    expectConfirmation(/Discard the unfinished architectural change/, true);
     await action('cancel-form');
     const sourceTarget=proposed;
     assert.deepEqual(await ev('({endpoint:!!document.querySelector("[data-design-endpoint=source]"),target:!!document.querySelector('+JSON.stringify('[data-design-node="'+CSSescape(sourceTarget)+'"] .design-node-main')+')})'),
@@ -426,6 +431,7 @@ try {
     await action('rescan');
     await until(()=>ev('!!document.querySelector(".design-report .design-change-state.outstanding")'),'verification report');
     assert.match(await ev('document.querySelector(".design-report").textContent'),/Structural progress/);
+    assert.equal(await ev('document.activeElement.classList.contains("design-report")'), true, 'Verification brings the result into focus');
     assert.match(await ev('document.querySelector(".design-report").textContent'),/Outstanding/);
     await action('checkpoint');
     const checkpoint=await until(()=>ev('window.__cthruDesign().verification?.verifiedAt'),'verification checkpoint');
@@ -473,6 +479,12 @@ try {
     assert.ok(mobile.page<=mobile.viewport,'The mobile editor does not overflow the page');
     assert.ok(mobile.sidebar<=mobile.viewport,'The mobile inspector fits the viewport');
     assert.ok(mobile.canvasScroll>mobile.canvasClient,'The fixed design surface remains independently scrollable on mobile');
+    await action('toggle-tools');
+    assert.equal(await ev('document.querySelector("[data-design-action=rescan]").offsetWidth>0'), true);
+    await action('toggle-tools');
+    await action('to-details');
+    assert.equal(await ev('document.activeElement.classList.contains("design-sidebar")'), true);
+    await action('to-canvas');
     await wheel('.design-canvas-scroll',180,80);
     await key('.design-canvas-scroll','ArrowRight','ArrowRight');
     const pan=await until(()=>ev('(()=>{const p=window.__cthruDesign().layout.pan;return p&&(p.x>0||p.y>0)?p:null})()'),'persisted canvas pan');
@@ -798,8 +810,7 @@ try {
   await session(async({ev, importFile, action}) => {
     await importFile(failedFile);
     await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Evidence verdict · Conflicting")'), 'failed receipt evidence');
-    await ev('(()=>{const p=document.querySelector("[data-design-purpose]");p.value="follow-up";p.dispatchEvent(new Event("change",{bubbles:true}))})()');
-    await action('prompt');
+    await action('follow-up');
     const prompt = await until(() => ev('document.querySelector(".design-prompt textarea")?.value'), 'receipt repair prompt');
     assert.match(prompt, /receipt retrieval behavior.*failed.*case:receipt-retrieval.*node check.mjs/i);
     assert.match(prompt, /Required acceptance checks passed: 0 of 1/);

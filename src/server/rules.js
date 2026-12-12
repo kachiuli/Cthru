@@ -262,6 +262,12 @@ function validRelativePath(value) {
   return filePath;
 }
 
+export function isCurrentEvaluation(evaluation, snapshot) {
+  // Binary and unreadable files can participate in scope without affecting source hashes.
+  return evaluation?.evaluatedRevision === (snapshot.revision ?? null) &&
+    (evaluation.evaluatedInventoryRevision ?? null) === (snapshot.inventoryRevision ?? null);
+}
+
 /**
  * Resolve a rule against a structural snapshot and evaluate its supported check.
  * Dependencies stay in dependencyContext and never become rule subjects.
@@ -280,6 +286,7 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
   const evaluations = [];
   const findings = [];
   const dependencyContext = [];
+  const importTargets = rule.check?.kind === 'forbid-import' ? createImportTargetMatcher(rule.check, index) : null;
 
   for (const fileId of included) {
     const file = index.filesById.get(fileId);
@@ -312,7 +319,7 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
 
     const fileFindings = [
       ...analysisCompletenessFindings(file, snapshot),
-      ...evaluateImportBoundary(file, fileEdges, rule.check, index),
+      ...evaluateImportBoundary(file, fileEdges, rule.check, index, importTargets),
     ];
     findings.push(...fileFindings);
     const hasViolation = fileFindings.some((finding) => finding.status === 'violation-found');
@@ -359,6 +366,7 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
     dependencyContext,
     selectorDiagnostics,
     evaluatedRevision: snapshot.revision ?? null,
+    evaluatedInventoryRevision: snapshot.inventoryRevision ?? null,
   };
   result.findingChanges = compareFindingChanges(
     result,
@@ -494,12 +502,34 @@ export function analyzeRuleRelationships(snapshot, rules) {
   if (!Array.isArray(rules)) {
     throw new TypeError('rules must be an array.');
   }
+  return collectRuleRelationships(snapshot, rules, false);
+}
+
+/** Return relationship counts for browser state without retaining per-file evidence arrays. */
+export function summarizeRuleRelationships(snapshot, entries) {
+  if (!Array.isArray(entries)) {
+    throw new TypeError('entries must be an array.');
+  }
+  return collectRuleRelationships(snapshot, entries, true);
+}
+
+function collectRuleRelationships(snapshot, inputs, countsOnly) {
+  if (inputs.length < 2) return { overlaps: [], conflicts: [], potentialConflicts: [] };
   const index = createSnapshotIndex(snapshot);
-  const resolved = rules.map((rule, position) => ({
-    rule,
-    position,
-    files: new Set(resolveScope(index, rule).filter((entry) => entry.status === 'applies').map((entry) => entry.fileId)),
-  }));
+  const resolved = inputs.map((input) => {
+    const rule = input?.rule ?? input;
+    const evaluation = input?.rule ? input.evaluation : null;
+    const evaluatedIds = isCurrentEvaluation(evaluation, snapshot) && Array.isArray(evaluation.included)
+      ? evaluation.included
+      : null;
+    return {
+      rule,
+      files: new Set(evaluatedIds ?? resolveScope(index, rule)
+        .filter((entry) => entry.status === 'applies')
+        .map((entry) => entry.fileId)),
+      targets: null,
+    };
+  });
   const overlaps = [];
   const conflicts = [];
   const potentialConflicts = [];
@@ -508,34 +538,64 @@ export function analyzeRuleRelationships(snapshot, rules) {
     for (let right = left + 1; right < resolved.length; right += 1) {
       const a = resolved[left];
       const b = resolved[right];
-      const fileIds = [...a.files].filter((fileId) => b.files.has(fileId));
-      if (fileIds.length > 0) {
-        overlaps.push({ ruleIds: [a.rule.id, b.rule.id], fileIds });
+      const sourceOverlap = intersectSets(a.files, b.files, countsOnly);
+      const sourceCount = countsOnly ? sourceOverlap : sourceOverlap.length;
+      if (sourceCount > 0) {
+        overlaps.push(countsOnly
+          ? { ruleIds: [a.rule.id, b.rule.id], fileCount: sourceCount }
+          : { ruleIds: [a.rule.id, b.rule.id], fileIds: sourceOverlap });
       }
-      const conflict = fileIds.length && importConflict(index, a.rule, b.rule);
+      let conflict = null;
+      if (sourceCount && opposingImportPermissions(a.rule, b.rule)) {
+        a.targets ??= resolveTargetFileIds(index, a.rule.check);
+        b.targets ??= resolveTargetFileIds(index, b.rule.check);
+        conflict = importConflict(index, a.rule, b.rule, a.targets, b.targets, countsOnly);
+      }
       if (conflict) {
         const collection = conflict.status === 'potential' ? potentialConflicts : conflicts;
-        collection.push({ ...conflict, sourceFileIds: fileIds });
+        collection.push(countsOnly
+          ? { ...conflict, sourceFileCount: sourceCount }
+          : { ...conflict, sourceFileIds: sourceOverlap });
       }
     }
   }
   return { overlaps, conflicts, potentialConflicts };
 }
 
-function importConflict(index, left, right) {
-  const kinds = [left.check?.kind, right.check?.kind];
-  if (!kinds.includes('allow-import') || !kinds.includes('forbid-import')) return null;
-  const leftTargets = resolveTargetFileIds(index, left.check);
-  const rightTargets = resolveTargetFileIds(index, right.check);
-  const targetFileIds = [...leftTargets].filter(id => rightTargets.has(id));
+function opposingImportPermissions(left, right) {
+  const leftKind = left.check?.kind;
+  const rightKind = right.check?.kind;
+  return (leftKind === 'allow-import' && rightKind === 'forbid-import') ||
+    (leftKind === 'forbid-import' && rightKind === 'allow-import');
+}
+
+function intersectSets(left, right, countsOnly) {
+  if (countsOnly) {
+    const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
+    let count = 0;
+    for (const value of smaller) if (larger.has(value)) count += 1;
+    return count;
+  }
+  return [...left].filter(value => right.has(value));
+}
+
+function importConflict(index, left, right, leftTargets = null, rightTargets = null, countsOnly = false) {
+  if (!opposingImportPermissions(left, right)) return null;
+  leftTargets ??= resolveTargetFileIds(index, left.check);
+  rightTargets ??= resolveTargetFileIds(index, right.check);
+  const targetOverlap = intersectSets(leftTargets, rightTargets, countsOnly);
+  const targetCount = countsOnly ? targetOverlap : targetOverlap.length;
+  const targetEvidence = countsOnly
+    ? { targetFileCount: targetCount }
+    : { targetFileIds: targetOverlap };
   const externalTargets = overlappingExternalTargets(index.snapshot, left.check, right.check);
-  if (!targetFileIds.length && !externalTargets.length) {
+  if (!targetCount && !externalTargets.length) {
     const example = prospectiveTargetOverlap(index, left.check, right.check);
     if (!example) return null;
-    return { ruleIds: [left.id, right.id], status: 'potential', targetFileIds, externalTargets, ...example,
+    return { ruleIds: [left.id, right.id], status: 'potential', ...targetEvidence, externalTargets, ...example,
       message: `Rules "${left.id}" and "${right.id}" would both forbid and allow a future target such as "${example.exampleTargetPath}".` };
   }
-  return { ruleIds: [left.id, right.id], targetFileIds, externalTargets,
+  return { ruleIds: [left.id, right.id], ...targetEvidence, externalTargets,
     message: `Rules "${left.id}" and "${right.id}" both forbid and allow the same direct import boundary.` };
 }
 
@@ -609,10 +669,13 @@ function createSnapshotIndex(snapshot) {
 
 function resolveScope(index, rule) {
   const scope = [];
+  const inclusions = compileFileSelectors(rule.include, index);
+  const exclusions = compileFileSelectors(rule.exclude, index);
   for (const file of index.snapshot.files) {
-    const includeMatches = rule.include.filter((selector) => selectorMatchesFile(selector, file, index));
+    const filePath = normalizePath(file.path);
+    const includeMatches = matchingSelectors(inclusions, file, filePath);
     if (includeMatches.length === 0) continue;
-    const excludeMatches = rule.exclude.filter((selector) => selectorMatchesFile(selector, file, index));
+    const excludeMatches = matchingSelectors(exclusions, file, filePath);
     scope.push({
       fileId: file.id,
       path: file.path,
@@ -635,13 +698,16 @@ function overlappingExternalTargets(snapshot, first, second) {
     ...(snapshot.edges ?? []).filter(edge => edge.resolution === 'external').map(edge => edge.specifier),
     ...[...left, ...right].filter(pattern => !picomatch.scan(pattern).isGlob),
   ]);
-  const matches = (patterns, name) => patterns.some(pattern => normalizedGlob(pattern)(name));
-  return [...new Set([...left.filter(pattern => right.includes(pattern)), ...[...candidates].filter(name => matches(left, name) && matches(right, name))])].sort();
+  const leftMatchers = left.map(normalizedGlob);
+  const rightMatchers = right.map(normalizedGlob);
+  const matches = (matchers, name) => matchers.some(match => match(name));
+  return [...new Set([...left.filter(pattern => right.includes(pattern)), ...[...candidates].filter(name => matches(leftMatchers, name) && matches(rightMatchers, name))])].sort();
 }
 
 function resolveTargetFileIds(index, check) {
+  const targets = compileFileSelectors(check.targets, index);
   return new Set(index.snapshot.files
-    .filter((file) => check.targets.some((selector) => selectorMatchesFile(selector, file, index)))
+    .filter((file) => matchesAnySelector(targets, file, normalizePath(file.path)))
     .map((file) => file.id));
 }
 
@@ -655,19 +721,39 @@ function resolveSavedIds(index, savedRule) {
 }
 
 function selectorMatchesFile(selector, file, index) {
+  return compileFileSelector(selector, index)(file, normalizePath(file.path));
+}
+
+function compileFileSelectors(selectors, index) {
+  return selectors.map(selector => ({ selector, matches: compileFileSelector(selector, index) }));
+}
+
+function matchingSelectors(compiled, file, filePath) {
+  return compiled.filter(item => item.matches(file, filePath)).map(item => item.selector);
+}
+
+function matchesAnySelector(compiled, file, filePath) {
+  return compiled.some(item => item.matches(file, filePath));
+}
+
+function compileFileSelector(selector, index) {
   if (selector.startsWith('package:')) {
-    return matchingPackages(selector, index).some((pkg) => pkg.fileIds?.includes(file.id));
+    const fileIds = new Set(matchingPackages(selector, index).flatMap(pkg => pkg.fileIds ?? []));
+    return file => fileIds.has(file.id);
   }
   if (selector.startsWith('component:')) {
-    return matchingComponents(selector, index).some(
-      (component) => file.componentId === component.id || component.fileIds?.includes(file.id)
-    );
+    const components = matchingComponents(selector, index);
+    const componentIds = new Set(components.map(component => component.id));
+    const fileIds = new Set(components.flatMap(component => component.fileIds ?? []));
+    return file => componentIds.has(file.componentId) || fileIds.has(file.id);
   }
   if (selector.startsWith('file:')) {
-    if (index.filesById.has(selector)) return file.id === selector;
-    return normalizedGlob(selector.slice('file:'.length))(normalizePath(file.path));
+    if (index.filesById.has(selector)) return file => file.id === selector;
+    const matches = normalizedGlob(selector.slice('file:'.length));
+    return (_file, filePath) => matches(filePath);
   }
-  return normalizedGlob(selector)(normalizePath(file.path));
+  const matches = normalizedGlob(selector);
+  return (_file, filePath) => matches(filePath);
 }
 
 function selectorMatchesProspective(selector, file, index) {
@@ -798,7 +884,18 @@ function ruleSelectorDiagnostics(index, rule) {
   return diagnostics;
 }
 
-function evaluateImportBoundary(file, edges, check, index) {
+function createImportTargetMatcher(check, index) {
+  const files = compileFileSelectors(check.targets, index);
+  const external = check.targets
+    .filter(selector => selector.startsWith('external:'))
+    .map(selector => normalizedGlob(selector.slice('external:'.length)));
+  return {
+    matchesFile: file => matchesAnySelector(files, file, normalizePath(file.path)),
+    matchesExternal: specifier => external.some(matches => matches(specifier)),
+  };
+}
+
+function evaluateImportBoundary(file, edges, check, index, targets) {
   const findings = [];
   for (const edge of edges) {
     if (!IMPORT_KINDS.has(edge.kind)) continue;
@@ -823,8 +920,8 @@ function evaluateImportBoundary(file, edges, check, index) {
     }
 
     const matchesTarget = target
-      ? check.targets.some((selector) => selectorMatchesFile(selector, target, index))
-      : check.targets.some((selector) => selector.startsWith('external:') && normalizedGlob(selector.slice(9))(edge.specifier ?? ''));
+      ? targets.matchesFile(target)
+      : targets.matchesExternal(edge.specifier ?? '');
     if (!matchesTarget) continue;
 
     if (executable.uncertain) {

@@ -1,4 +1,10 @@
-import { designFileText, MAX_DESIGN_BYTES, validateDesign } from '../design/document.js';
+import {
+  designFileText,
+  MAX_DESIGN_BYTES,
+  serializeForValidation,
+  validateDesign,
+  validateSerializedDesign,
+} from '../design/document.js';
 
 const fileTypes = [{ description: 'Cthru architecture design', accept: { 'application/json': ['.json'] } }];
 const maxBytes = MAX_DESIGN_BYTES;
@@ -61,14 +67,18 @@ export function createDesignFiles(repositoryKey, options = {}) {
   let lastEditTime = 0;
   let recoveryWarning = null;
   let busy = false, checker = options.checkDocument;
-  function check(value) {
-    const valid = validateDesign(value);
+  function check(value, validate = validateDesign) {
+    const valid = validate(value);
     checker?.(valid);
     return valid;
   }
-  function recoverable() {
+  function recoverable(serializedDoc = null) {
     try {
-      if (doc && (dirty || filename)) env.localStorage.setItem(key, JSON.stringify({ doc, filename, dirty, fileDisposition }));
+      if (doc && (dirty || filename)) {
+        const saved = `{"doc":${serializedDoc ?? JSON.stringify(doc)},"filename":${JSON.stringify(filename)},` +
+          `"dirty":${JSON.stringify(dirty)},"fileDisposition":${JSON.stringify(fileDisposition)}}`;
+        env.localStorage.setItem(key, saved);
+      }
       else env.localStorage.removeItem(key);
       recoveryWarning = null;
       return true;
@@ -124,7 +134,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
     if (!file) return false;
     if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
     const raw = await file.text();
-    const value = check(JSON.parse(raw.replace(/^\uFEFF/, '')));
+    const value = check(raw.replace(/^\uFEFF/, ''), validateSerializedDesign);
     if (!permitSwitch()) return false;
     return install(value, file.name, nextHandle || null, nextHandle ? raw : null, false,
       nextHandle ? 'native' : 'opened');
@@ -274,18 +284,20 @@ export function createDesignFiles(repositoryKey, options = {}) {
       const intentFields = [
         'name','status','intent','modules','changes','acceptanceChecks','bindings','referenceApprovals','governance','lineage',
       ];
-      const changedIntent = intentFields.some(field => JSON.stringify(next[field]) !== JSON.stringify(doc[field]));
-      if (JSON.stringify(next) === JSON.stringify(doc)) return false;
+      const changedIntent = intentFields.some(field =>
+        JSON.stringify(next[field]) !== JSON.stringify(doc[field]));
+      if (!changedIntent && JSON.stringify(next) === JSON.stringify(doc)) return false;
       if (changedIntent) next.revision++;
       next.updatedAt = new Date().toISOString();
-      validateDesign(next);
+      const serialized = serializeForValidation(next);
+      const valid = validateSerializedDesign(serialized);
       const now = Date.now();
       if (!group || lastEditGroup !== group || now - lastEditTime > 1000) {
         backward.push(doc); if (backward.length > 40) backward.shift();
       }
       lastEditGroup = group;
       lastEditTime = now;
-      forward.length = 0; doc = next; dirty = true; recoverable(); return true;
+      forward.length = 0; doc = valid; dirty = true; recoverable(serialized); return true;
     },
     editPresentation(mutator) {
       if (!doc) throw new Error('Open or create a design first.');
@@ -299,14 +311,15 @@ export function createDesignFiles(repositoryKey, options = {}) {
       };
       const next = apply(doc);
       if (JSON.stringify(next.layout) === JSON.stringify(doc.layout)) return false;
-      validateDesign(next);
+      const serialized = serializeForValidation(next);
+      const valid = validateSerializedDesign(serialized);
       // Presentation follows the user across semantic history. It is deliberately
       // excluded from the undo stack so panning cannot evict an architectural edit.
-      doc = next;
+      doc = valid;
       for (let index = 0; index < backward.length; index++) backward[index] = apply(backward[index]);
       for (let index = 0; index < forward.length; index++) forward[index] = apply(forward[index]);
       dirty = true;
-      recoverable();
+      recoverable(serialized);
       return true;
     },
     undo() { if (!backward.length) return false; lastEditGroup = null; forward.push(doc); doc = backward.pop(); dirty = true; recoverable(); return true; },

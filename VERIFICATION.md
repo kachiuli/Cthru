@@ -1,5 +1,66 @@
 # Cthru verification
 
+## Browser workflow and evidence corrections · December 11, 2026
+
+Tested the working tree on `156fb8a` committed as `6afd453e4c6295ec00dc610cde43bdbf947a825c`. Windows, Node 24.18.1 and TypeScript 5.9.3. This pass uses `workspace-scan-v18`. Earlier performance figures below belong to the prior scanner.
+
+- `npm test` completed with 499 passes, zero failures and one Windows symlink permission skip out of 500. The first run exposed two outdated expectations. The handoff fixture now checks exit 2 and the affected rule when an enforced check has no files, then exit 4 after adding a forbidden import. The recovery test checks the missing-snapshot code and explicit repair command. All 14 tests in `node --test test/workspace.test.js test/poteto-handoff.test.js` passed before the full rerun.
+- `npm run build`, `npm run typecheck` for the configured subset, `npm ls --depth=0` and `git diff --check` passed. Focused checks covered linked policy drift, unresolved evidence, exact references, marker repair lines, real JSDoc type imports versus prose, line boundaries and damaged workspace recovery.
+- In headless Chrome, `node scripts/check-map-history-browser.mjs` exercised search, paging, a missing bookmark, lens restoration, rule scope, both paths into Design, operation selection, hidden selections, draft cancellation and declining a checkout switch. At 1280 × 800 the three Checkout nodes and both comparison columns fit in Design. The phone check used viewport emulation.
+- `node scripts/check-design-browser.mjs` exercised selective redirects, keeping receipt retrieval direct, undo/redo, notes, layout, file export and import across restart, independent drafts, verification focus, narrow-screen controls, module edits, implementation, drift and follow-up. A deliberately failed receipt assertion in the isolated fixture reached the follow-up prompt with its test case and command. This uses Chrome downloads and imports. Native file pickers and other operating systems remain untested.
+
+### Read-only scan with the corrected scanner
+
+The local Shello rewrite checkout at `bf1f67d462702e6178d5928a4e19798ceb494672` was clean before and after. It was 28 commits behind its local remote-tracking branch. This check applies to the named revision only. Set `CTHRU_WORKSPACE` to a fresh temporary path outside the subject and run `node src/cli.js scan "<checkout>" --budget-mib 128 --scope "**"`. No Shello packages were installed and no Shello code or tests ran.
+
+- Scan time was 19,711 ms, with 21,184 ms elapsed for the command. Of 4,157 files, 2,292 parsed (61,783,338 bytes) and 1,865 were inventory only. Zero excluded, partial, reused, over budget or skipped on error.
+- 13,046 internal references resolved. 26 internal references remained unresolved, including two workspace targets. Another 550 lacked configuration context, 84 were computed and 3,941 were external. Execution was uncertain for 18 loads. This is an incomplete dependency map. The scan did not verify Shello behavior.
+
+## Efficiency and correctness · December 11, 2026
+
+**Goal.** Remove repeated work from repository analysis, dependency exploration, design editing and verification. Preserve source evidence, explicit uncertainty, live content checks, file compatibility, synchronous draft recovery and the host-agent workflow. Measure 50% less handwritten code and 100× faster execution as exploratory targets for a redesign.
+
+These measurements compare `e16558cfa436dcb2030fd8025873e36721f99591` with the uncommitted working tree on that revision. Windows, Node 24.18.1, TypeScript 5.9.3. No new runtime package, service, scan allowance or background worker.
+
+### What changed in practice
+
+| Workload | Before | After |
+|---|---:|---:|
+| Both scanners on the expanded Cthru test tree, false imports inside strings | 9 | 0 |
+| 5,000 distinct operations between two endpoints, all IDs changed, fresh process | 9,149 ms | 69 ms |
+| Same design, unchanged IDs | 19.1 ms | 18.3 ms |
+| Edit one objective in that design, including validation and recovery serialization | 25.4 ms | 17.6 ms |
+| Node search for `app`, first 35 results on the large map | 203 ms | 84 ms |
+| Node search without matches on the same map | 196 ms | 16 ms |
+| 16 rules covering the same 4,157 synthetic files, detailed relationship calculation | 378 ms | 47 ms |
+| Browser overlap data for those rules, decoded JSON | 24,315,383 B | 6,023 B |
+| Open Design from the 14-node overview, decoded catalog | 16,881,681 B | 7,507,754 B |
+| Return to the same Design scope, decoded response body | 16,881,681 B | 18 B |
+| Change workspace state with identical structural facts, atomic write only | 68,744,873 B | 65,568 B |
+| Production browser JavaScript + CSS before HTTP compression | 521,079 B | 502,981 B |
+
+- **Design.** Compare the same two-node fixture using `reconcileDesign` with named operations and matching bindings. Alternate the baseline and working implementation. Five fresh Node processes per version matched all 5,000 references. The respective ranges were 8,365–10,207 ms and 52–91 ms. Median peak process RSS fell from 135.9 to 88.3 MiB. A second in-process comparison checked the full result objects for equality and timed 15 unchanged comparisons and 15 edits per version. Editing measured a storage stub, excluding the DOM and actual disk. A changed route or ambiguous binding still requires the full identity checks.
+- **Search and rules.** Compare first-page objects for 14 queries including escaped characters. Nine paired timings for each reported search. The rule calculation used ten paired samples and compared the full results. Only the browser summary replaces per-file overlap arrays with counts. Both source and inventory revisions must match to reuse an evaluation. A regression with an asset removed but unchanged code originally counted two governed files and now counts one.
+- **Network.** Chrome 158 reported 1,507,722 → 1,106,658 compressed bytes on initial Design entry. Reopening the same scope checked checkout, source, inventory and workspace revisions twice. Each returned 18 body bytes plus headers. The initial entry still took about 0.8–1.1 seconds in the two candidate sessions. Smaller payloads do not establish a first-paint speedup.
+- **Storage.** Compare full JSON publication with a state-only update on the same corrected map. Median 1,145 ms over three full writes and 9.3 ms over seven small writes. The latter reuse 66,815,281 bytes of structural facts on disk. This excludes rescanning, rechecking live source and the initial snapshot write. Workspaces with at least 2,000 files and edges combined use a version 3 manifest with a content-addressed snapshot. Readers also accept versions 1 and 2. Tests exercise failed publication, concurrent calls, unchanged rescans, missing and modified snapshots. Cleanup is best effort after publication. A failed cleanup can leave an unused snapshot until a later scan.
+
+### Read-only compatibility check
+
+Local Shello rewrite `bf1f67d462702e6178d5928a4e19798ceb494672` was clean before and after. Run `node src/cli.js scan "<checkout>" --budget-mib 128 --scope "**"` with an isolated `CTHRU_WORKSPACE` outside the subject. The 10,000-file inventory cap was unchanged. No subject dependencies, scripts, tests or applications ran.
+
+- 4,157 files inventoried, 2,292 parsed (61,783,338 bytes), 1,865 unsupported. Zero exclusions, partial parses, budget skips or errors.
+- 17,647 references included 13,046 resolved internal, 26 unresolved internal (including two workspace targets), 550 missing configuration context, 84 computed and 3,941 external. Eighteen loads also had uncertain execution. The graph remains incomplete.
+- File content, declaration, export and warning checksums matched. All four removed references were spurious JSDoc edges. Three were inside string literals and one duplicated a real dynamic import that remains on the map. The new scanner identity is `workspace-scan-v17`.
+- Two cold comparisons in opposite orders gave 40.2 → 25.8 seconds and 42.6 → 48.0 seconds. CPU time decreased in both. Across five alternating warm pairs, wall medians were 12.12 → 11.42 seconds and CPU medians were 10.22 → 7.92 seconds. The machine and filesystem cache varied substantially. No consistent cold wall-time improvement has been demonstrated.
+
+### Limits, size and checks
+
+- The original Cthru tree had two false imports. The new regression fixtures expose seven more to the old scanner. Both scanners ran on the same expanded working tree. Across five fresh processes each, cold medians were 1.25 → 1.28 seconds. The peak RSS medians were 171 → 176 MiB, with overlapping ranges. Ten warm medians were 250 → 243 ms. These figures do not establish an across-the-board speedup or a guarantee of zero resource increases.
+- Handwritten production code grew **34,233 → 34,456** lines (+0.65%). Tests grew **18,068 → 18,351**. Count JS/TS lines with syntax tokens, plus nonblank CSS and markup after stripping comments. Count the browser scripts with tests. Exclude generated assets, packages, lockfiles, examples, tooling configuration and docs. The expense includes safer large-workspace publication, conservative matching and revision checks. Removing the single D3 path helper retired two runtime and two type packages. The production import graph has 205 local references and no detected cycles.
+- The 100× target was reached for specific operations. The project-wide goals of halving code and making all work 100× faster were not reached. No change trades away instant recovery, content checks, unresolved evidence, test cases or older design readers. The optional model route stays isolated. Interactive timings depend on the workload and machine.
+- `npm test` passed 477 of 478 with zero failures. Windows skipped one test because symlink creation was unavailable. `npm run build` passed, including the pretest build. `npm run typecheck` passed for its configured subset (18 of 70 JS/TS files). `npm ls --depth=0` and `git diff --check` passed.
+- `node scripts/check-map-history-browser.mjs` and `node scripts/check-design-browser.mjs` passed in actual headless Chrome. Checkout redirected orders only, retained direct receipts, restored typing on immediate reload, reopened an independent draft after restart, detected drift and included a failed receipt assertion with its command in the follow-up. The browser run used downloads and imports. Native file pickers and other operating systems were not exercised.
+
 ## Product review corrections · December 11, 2026
 
 These checks ran on Windows with Node 24.18.1, starting from `af042278e3810212bcdd11a90a4dd017d19abc0e` with the changes in this pass still uncommitted. [Review follow-up by finding](docs/review-fixes.md) covers G01–G03 and P01–P64. Earlier results below describe their own revisions.

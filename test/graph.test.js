@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ancestry, buildIndex, memberIds } from '../src/web/items.js';
+import { edgePath } from '../src/web/map.ts';
 import {
   graphChildSummary,
   graphConnectionsForSelection,
@@ -10,6 +11,15 @@ import {
   layoutDirectedGraph,
   projectGraph,
 } from '../src/web/graph.js';
+
+test('horizontal dependency curves retain rounded geometry, direction and parallel lanes', () => {
+  const start = { x: 0, y: 1 }, end = { x: 100, y: 2 };
+  assert.equal(edgePath(start, end), 'M0,1C50,1,50,2,100,2');
+  assert.equal(edgePath({ x: 121.1234, y: -12.2228 }, { x: -11.7777, y: 1.22221 }),
+    'M121.123,-12.223C54.673,-12.223,54.673,1.222,-11.778,1.222');
+  assert.equal(edgePath(start, end, { offset: 4 }), 'M0,1 C50,5 50,6 100,2');
+  assert.equal(edgePath(start, { x: 10, y: 2 }), 'M0,1 C80,1 80,2 10,2');
+});
 
 const snapshot = {
   name: 'fixture',

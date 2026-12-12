@@ -74,6 +74,7 @@ const READABLE_TEXT_NAMES = new Set([
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_CONFIG_DEPTH = 5;
 const boundedResolutionHosts = new WeakMap();
+const configPatternMatcherCache = new WeakMap();
 
 const BUILT_INS = new Set([
   ...builtinModules,
@@ -548,7 +549,8 @@ async function inventory(requestedRoot, options) {
   const maxFiles = positiveLimit(options.maxFiles, MAX_FILES);
   const discovered = [], warnings = [], collection = {
     limitReached: false,
-    priorityScores: new Map(),
+    priorityCounts: [0, 0, 0],
+    priorityScores: [],
     candidateFiles: 0,
     eligibleAnalyzedBytes: 0,
     maxAnalyzedFileBytes: positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES),
@@ -680,21 +682,18 @@ async function collectFiles(root, directory, files, warnings, maxFiles, state) {
         state.eligibleAnalyzedBytes += entryStat.size;
       if (files.length < maxFiles) {
         files.push(candidate);
-        state.priorityScores.set(relative, priority);
+        state.priorityCounts[priority] += 1;
+        state.priorityScores.push(priority);
       } else if (priority) {
-        let replace = -1;
-        let lowest = priority;
-        for (let index = files.length - 1; index >= 0; index--) {
-          const score = state.priorityScores.get(files[index].relative) ?? 0;
-          if (score < lowest) {
-            replace = index;
-            lowest = score;
+        const minimumPriority = state.priorityCounts.findIndex((count) => count > 0);
+        if (priority > minimumPriority) {
+          const replace = state.priorityScores.findLastIndex((score) => score === minimumPriority);
+          if (replace >= 0) {
+            state.priorityCounts[minimumPriority] -= 1;
+            state.priorityCounts[priority] += 1;
+            files[replace] = candidate;
+            state.priorityScores[replace] = priority;
           }
-        }
-        if (replace >= 0) {
-          state.priorityScores.delete(files[replace].relative);
-          files[replace] = candidate;
-          state.priorityScores.set(relative, priority);
         }
         state.limitReached = true;
       } else {
@@ -1298,7 +1297,12 @@ function configOwnershipStrength(config, filePath) {
 }
 
 function matchesAnyConfigPattern(patterns, filePath) {
-  return patterns.some((pattern) => picomatch(pattern, { dot: true })(filePath));
+  let matchers = configPatternMatcherCache.get(patterns);
+  if (!matchers) {
+    matchers = patterns.map((pattern) => picomatch(pattern, { dot: true }));
+    configPatternMatcherCache.set(patterns, matchers);
+  }
+  return matchers.some((matcher) => matcher(filePath));
 }
 
 function configDirectoryDepthForFile(config, filePath) {
@@ -1650,7 +1654,20 @@ function extractReferences(sourceFile, compilerContext) {
     });
   };
 
+  const visitedJsDoc = new Set();
+  const visitJsDoc = (node) => {
+    if (!node || visitedJsDoc.has(node)) return;
+    visitedJsDoc.add(node);
+    if (ts.isJSDocImportTag(node)) {
+      addTypeReferenceAt(node.getStart(sourceFile), literalText(node.moduleSpecifier), "jsdoc-import-tag");
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      addTypeReferenceAt(node.getStart(sourceFile), literalText(node.argument.literal), "jsdoc-import-type");
+    }
+    ts.forEachChild(node, visitJsDoc);
+  };
+
   function visit(node) {
+    for (const block of ts.getJSDocCommentsAndTags(node)) visitJsDoc(block);
     if (ts.isImportDeclaration(node)) {
       const specifier = literalText(node.moduleSpecifier);
       const groups = importBindingGroups(node.importClause);
@@ -1814,16 +1831,6 @@ function extractReferences(sourceFile, compilerContext) {
     addTypeReferenceAt(reference.pos, reference.fileName, "triple-slash-reference");
   }
 
-  // JSDoc import() types are also omitted from forEachChild. Restrict the
-  // search to documentation comments so executable dynamic imports retain
-  // their runtime classification through the normal visitor above.
-  const sourceText = sourceFile.getFullText();
-  for (const comment of sourceText.matchAll(/\/\*\*[\s\S]*?\*\//g)) {
-    const start = comment.index ?? 0;
-    for (const match of comment[0].matchAll(/\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g)) {
-      addTypeReferenceAt(start + (match.index ?? 0), match[2], "jsdoc-import-type");
-    }
-  }
   return references;
 }
 
@@ -2094,7 +2101,10 @@ function analyzeNonVerbatimImportLoads(sourceFile, compilerContext) {
           );
         }
       }
-      return root;
+      // Only the resolver decisions above are consumed. Returning an empty
+      // source file keeps the emit pipeline valid without transforming and
+      // printing the repository source that transpileModule would discard.
+      return ts.factory.updateSourceFile(root, []);
     };
     ts.transpileModule(sourceFile.text, {
       fileName: sourceFile.fileName,
@@ -3548,12 +3558,6 @@ function typescriptResolutionAssociation(resolution, compilerContext, root) {
   };
 }
 
-function resolveKnownFile(specifier, fromFile, knownFiles) {
-  if (!specifier.startsWith(".")) return null;
-  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
-  return resolveKnownBase(base, knownFiles);
-}
-
 function resolveKnownFileDetails(specifier, fromFile, knownFiles, moduleSuffixes, requireExecutable = false) {
   if (!specifier.startsWith(".")) return null;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
@@ -3604,10 +3608,6 @@ function nodeEsmReferenceRequiresExplicitExtension(
     importerFormat.format,
   );
   return referenceMode.mode === "import";
-}
-
-function resolveKnownBase(base, knownFiles) {
-  return resolveKnownBaseDetails(base, knownFiles)?.path ?? null;
 }
 
 function resolveKnownBaseDetails(base, knownFiles, configuredModuleSuffixes, requireExecutable = false) {

@@ -129,9 +129,10 @@ export async function openChangeReview({
       ${item.supersedes ? '<p>Replaces investigation <code>' + esc(item.supersedes) + '</code></p>' : ''}
       ${item.archived ? '<p><strong>Archived</strong> · Copy this ID to link a replacement question on another selection.</p><code>' + esc(item.id) + '</code>' : ''}
       ${item.selectionStatus === 'needs review' ? '<p>Original selection needs review. Select a current dependency and open a new investigation.</p>' : ''}
+      ${item.answerStatus === 'needs review' ? '<p><strong>Saved answer needs review.</strong> Its recorded outcome remains ' + esc(item.outcome) + ', but the current linked records no longer provide the required evidence.</p>' : ''}
 ${item.selectionStatus === 'needs review' || item.archived ? '' : `<textarea aria-label="Request for coding agent" readonly>${esc(requestText(item))}</textarea>
       <button type="button" class="subtle-button" data-copy-request="${esc(item.id)}">Copy request</button>`}
-      ${item.results.map(r => `<div>${esc(r.title)} · ${esc(r.status)}</div>`).join('')}
+      ${item.results.map(r => `<div>${esc(r.title)} · evidence ${esc(r.evidenceStatus || 'unavailable')} · freshness ${esc(r.status)}</div>`).join('')}
       ${item.archived ? `<button class="subtle-button" data-restore="${esc(item.id)}">Restore request</button>` :
         `<button class="subtle-button" data-archive="${esc(item.id)}">Archive request</button>`}</details>`;
     return `<li>${html}</li>`;

@@ -453,29 +453,51 @@ function searchableNodes(state, collection) {
   if (!cache) nodeSearchCache.set(state, cache = new Map());
   if (!cache.has(collection)) {
     const items = nodeItems(state, null, collection === 'endpoints');
-    const searchable = items.map(item => (collection === 'endpoints'
-      ? [item.kind, item.id, item.name, item.path, item.declarationKind].join('\n')
-      : JSON.stringify(item)).toLowerCase());
-    cache.set(collection, {
-      items,
-      searchable,
-      searchableByRecord: new Map(items.map((item, index) => [item, searchable[index]])),
-    });
+    const searchableByRecord = new Map();
+    for (const item of items) {
+      const text = collection === 'endpoints'
+        ? [item.kind, item.id, item.name, item.path, item.declarationKind].join('\n')
+        : JSON.stringify(item);
+      searchableByRecord.set(item, text.toLowerCase());
+    }
+    cache.set(collection, { items, searchableByRecord });
   }
   return cache.get(collection);
 }
 
+const SEARCH_PART_SEPARATOR = /[\\/.:#\s_-]/;
+function isSearchPart(value, query) {
+  if (SEARCH_PART_SEPARATOR.test(query)) return false;
+  let position = value.indexOf(query);
+  while (position !== -1) {
+    const before = position === 0 || SEARCH_PART_SEPARATOR.test(value[position - 1]);
+    const end = position + query.length;
+    const after = end === value.length || SEARCH_PART_SEPARATOR.test(value[end]);
+    if (before && after) return true;
+    position = value.indexOf(query, position + 1);
+  }
+  return false;
+}
+
 function searchRank(record, query, searchable) {
-  const names = [record.name, record.title].filter(Boolean).map(value => String(value));
-  const values = [...names, ...names.map(value => value.replace(/\.[^.]+$/, '')),
-    record.path, record.filePath, record.qualifiedName, record.id]
-    .filter(Boolean)
-    .map(value => String(value).toLowerCase());
+  const names = [];
+  if (record.name) names.push(String(record.name));
+  if (record.title) names.push(String(record.title));
+  const values = names.map(value => value.toLowerCase());
+  for (const value of names) values.push(value.replace(/\.[^.]+$/, '').toLowerCase());
+  for (const value of [record.path, record.filePath, record.qualifiedName, record.id]) {
+    if (value) values.push(String(value).toLowerCase());
+  }
   if (values.some(value => value === query)) return 0;
   if (values.some(value => value.startsWith(query))) return 1;
-  if (values.some(value => value.split(/[\\/.:#\s_-]+/).some(part => part === query))) return 2;
+  if (values.some(value => isSearchPart(value, query))) return 2;
   if (values.some(value => value.includes('/' + query) || value.includes(':' + query))) return 3;
   return searchable.includes(query) ? 4 : Number.POSITIVE_INFINITY;
+}
+
+function repositorySearchQueries(query) {
+  const normalized = query.replaceAll('\\', '/').replace(/^\.\//, '');
+  return normalized && normalized !== query ? [query, normalized] : [query];
 }
 
 function analysisItems(state, collection, scope) {
@@ -674,6 +696,7 @@ export function workspaceMetadata(state) {
     scanSettings: snapshot.scanSettings,
     scanSettingsSource: snapshot.scanSettingsSource,
     scanElapsedMs: snapshot.scanElapsedMs,
+    scannedAt: snapshot.scannedAt,
     analysis: {
       groups: state.agentAnalysis.groups.length,
       roles: state.agentAnalysis.roles.length,
@@ -705,6 +728,7 @@ export function queryWorkspace(state, request) {
   const limit = integer(request.limit, 40, 1, 200, 'limit');
   const scope = selectionScope(state, request.selection);
   const query = clipped(request.query, 1_000).toLowerCase();
+  const searchQueries = repositorySearchQueries(query);
   const index = !scope && !request.kind && !request.stale &&
     (request.collection === 'endpoints' || (request.collection === 'nodes' && query))
     ? searchableNodes(state, request.collection) : null;
@@ -725,15 +749,23 @@ export function queryWorkspace(state, request) {
   }
   if (request.stale === true) records = records.filter((record) => record.stale === true);
   const available = records.length;
+  let total = available;
   if (query) {
-    records = records.map((record, position) => {
+    // Keep stable order within each rank. Later results still count toward
+    // pagination, but cannot displace an earlier match in the same bucket.
+    const ranks = [[], [], [], [], []];
+    total = 0;
+    for (const record of records) {
       const searchable = index?.searchableByRecord.get(record) ?? JSON.stringify(record).toLowerCase();
-      return { record, position, rank: searchRank(record, query, searchable) };
-    }).filter(entry => Number.isFinite(entry.rank))
-      .sort((left, right) => left.rank - right.rank || left.position - right.position)
-      .map(entry => entry.record);
+      const rank = Math.min(...searchQueries.map(candidate => searchRank(record, candidate, searchable)));
+      if (rank === Number.POSITIVE_INFINITY) continue;
+      const bucket = ranks[rank];
+      if (!bucket) continue;
+      total++;
+      if (bucket.length < offset + limit) bucket.push(record);
+    }
+    records = [].concat(...ranks);
   }
-  const total = records.length;
   const candidates = records.slice(offset, offset + limit);
   const responseByteLimit = 512 * 1024;
   const items = [];

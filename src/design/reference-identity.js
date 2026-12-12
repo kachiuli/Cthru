@@ -135,25 +135,67 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
 /** Index the candidates once for all saved investigations in one snapshot.
  * @template {Reference & {id:string}} T
  * @param {T[]} records
+ * @param {Map<string, T>} [idIndex]
  */
-export function indexReferenceIdentities(records) {
-  const byId = new Map(records.map(record => [record.id, record]));
-  /** @type {Map<string | null | undefined, T[]>} */
-  const bySource = new Map();
-  for (const record of records) {
-    const bucket = bySource.get(record.sourceId);
+export function indexReferenceIdentities(records, idIndex) {
+  const byId = idIndex ?? new Map(records.map(record => [record.id, record]));
+  /** @type {Map<string, T[]> | null} */
+  let byRoute = null;
+  /** @type {Map<string, Map<string, T[]>> | null} */
+  let byRouteOperation = null;
+  /** @param {Reference} reference @param {{sourceId?: string | null, targetId?: string | null}} mapped */
+  const routeKey = (reference, mapped = {}) => JSON.stringify([
+    reference.type ?? null,
+    mapped.sourceId ?? reference.sourceId ?? null,
+    Object.hasOwn(mapped, 'targetId') ? mapped.targetId : reference.targetId ?? null,
+  ]);
+  /** @param {Map<string, T[]>} map @param {string} key @param {T} record */
+  const append = (map, key, record) => {
+    const bucket = map.get(key);
     if (bucket) bucket.push(record);
-    else bySource.set(record.sourceId, [record]);
+    else map.set(key, [record]);
+  };
+  const routeIndex = () => {
+    if (byRoute) return byRoute;
+    const built = new Map();
+    for (const record of records) append(built, routeKey(record), record);
+    byRoute = built;
+    return built;
+  };
+  const operationIndex = () => {
+    if (byRouteOperation) return byRouteOperation;
+    const built = new Map();
+    for (const record of records) {
+      const key = routeKey(record);
+      let operations = built.get(key);
+      if (!operations) built.set(key, operations = new Map());
+      append(operations, record.operation || '', record);
+    }
+    byRouteOperation = built;
+    return built;
+  }
+  /** @param {T[]} values @param {Set<string>} claimed */
+  const available = (values, claimed) => values.filter(candidate => !claimed.has(candidate.id));
+  /** @param {Reference} saved @param {Set<string>} claimed @param {{sourceId?: string | null, targetId?: string | null}} mapped */
+  function matching(saved, claimed, mapped = {}) {
+    const values = saved.operation
+      ? operationIndex().get(routeKey(saved, mapped))?.get(saved.operation) ?? []
+      : routeIndex().get(routeKey(saved, mapped)) ?? [];
+    return available(values, claimed).filter(candidate =>
+      referenceIdentityStatus(saved, candidate, mapped) === 'matched');
+  }
+  /** @param {Reference} saved @param {{sourceId?: string | null, targetId?: string | null}} mapped */
+  function route(saved, mapped = {}) {
+    return routeIndex().get(routeKey(saved, mapped)) ?? [];
   }
   /** @param {Reference & {id: string}} saved @param {Set<string>} claimed */
   function resolve(saved, claimed) {
     const exact = byId.get(saved.id);
     if (exact && !claimed.has(exact.id) && referenceIdentityStatus(saved, exact) === 'matched') return exact;
-    const candidates = (bySource.get(saved.sourceId) ?? []).filter(candidate =>
-      !claimed.has(candidate.id) && referenceIdentityStatus(saved, candidate) === 'matched');
+    const candidates = matching(saved, claimed);
     return candidates.length === 1 ? candidates[0] : null;
   }
-  return {byId, resolve};
+  return {byId, matching, route, resolve};
 }
 
 /**

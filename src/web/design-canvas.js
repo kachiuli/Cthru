@@ -1,7 +1,7 @@
 import { esc, icon, words } from './items.js';
 import { dependencyTypeLabel } from '../dependency-description.js';
 
-const gridPosition = index => ({ x: 35 + (index % 4) * 258, y: 58 + Math.floor(index / 4) * 148 });
+const gridPosition = index => ({ x: 24 + (index % 4) * 216, y: 58 + Math.floor(index / 4) * 148 });
 export function defaultDesignPositions(nodes) {
   return Object.fromEntries(nodes.map((node, index) => [node.id, gridPosition(index)]));
 }
@@ -31,7 +31,7 @@ export function renderDesignNode(node, position, selected, warning = '') {
     '<button type="button" class="design-node-main" data-design-select-node="' + esc(node.id) + '">' +
     '<span class="design-node-icon">' + icon(proposed ? 'sparkles' : 'box', 17) + '</span><span><strong>' +
     esc(node.name ?? node.path ?? node.id) + '</strong><small>' +
-    esc(stateLabel) +
+    esc(stateLabel) + (node.displayPath ? ' · ' + esc(node.displayPath) : '') +
     (internal ? ' · ' + internal + ' internal ' + (internal === 1 ? 'reference' : 'references') : '') +
     (warning ? ' · ⚠ ' + esc(warning) : '') + '</small></span></button>' +
     (connectable ? '<button type="button" class="design-port incoming" data-design-port="target" data-node-id="' +
@@ -45,7 +45,9 @@ export function designEdgeCurve(source, target, lane = 0) {
   const end = { x: target.x, y: target.y + 37 };
   const bend = (start.x + end.x) / 2;
   if (end.x <= start.x || (start.y === end.y && end.x - start.x > 205)) {
-    const rail = Math.max(12, Math.min(source.y, target.y) - 17 - (lane % 3) * 12);
+    const rail = lane < 3
+      ? Math.max(8, Math.min(source.y, target.y) - 17 - lane * 14)
+      : Math.max(source.y, target.y) + 102 + (lane - 3) * 14;
     return { start, end, labelX:bend, labelY:rail - 4,
       d: `M ${start.x} ${start.y} C ${start.x+22} ${start.y}, ${start.x+22} ${rail}, ${start.x+10} ${rail} L ${end.x-10} ${rail} C ${end.x-22} ${rail}, ${end.x-22} ${end.y}, ${end.x} ${end.y}` };
   }
@@ -61,18 +63,43 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
   const source = positions[item.sourceId];
   const target = positions[item.targetId];
   if (!source || !target) return '';
-  const pair = JSON.stringify([item.sourceId, item.targetId]);
-  const lane = lanes.get(pair) || 0;
-  lanes.set(pair, lane + 1);
+  // Allocate lanes by overlapping route spans rather than endpoint pair. Three
+  // different pairs can cross the same horizontal rail in an overview.
+  const routes = lanes.get('__routes__') ?? [];
+  if (!lanes.has('__routes__')) lanes.set('__routes__', routes);
+  const span = {
+    left: Math.min(source.x + 178, target.x), right: Math.max(source.x + 178, target.x),
+    top: Math.min(source.y, target.y), bottom: Math.max(source.y, target.y),
+  };
+  const overlaps = prior => span.left <= prior.right + 18 && span.right + 18 >= prior.left &&
+    span.top <= prior.bottom + 90 && span.bottom + 90 >= prior.top;
+  let lane = 0;
+  while (routes.some(route => route.lane === lane && overlaps(route))) lane++;
+  routes.push({ ...span, lane });
   const path = designEdgeCurve(source, target, lane);
   const label = item.operation || dependencyTypeLabel(item);
   const impact = item.state === 'affected' || item.boundaryState === 'affected';
   const visibleLabel = impact ? `Needs route · ${label}` : label;
+  const labelLimit = selected ? 72 : 32;
+  const clipped = visibleLabel.length > labelLimit ? visibleLabel.slice(0, labelLimit - 1) + '…' : visibleLabel;
+  const pieces = selected && clipped.length > 34
+    ? (() => {
+        const dot = clipped.lastIndexOf(' · ', 38);
+        const comma = clipped.lastIndexOf(', ', 38);
+        const split = Math.max(dot, comma);
+        const separator = split === dot ? 3 : 2;
+        return split > 12 ? [clipped.slice(0, split), clipped.slice(split + separator)] : [clipped];
+      })()
+    : [clipped];
+  const labelText = pieces.length === 1
+    ? esc(pieces[0])
+    : pieces.map((piece, index) => '<tspan x="' + path.labelX + '" dy="' + (index ? 13 : 0) + '">' +
+      esc(piece) + '</tspan>').join('');
   return '<g class="design-edge design-' + esc(item.state) + ' ' + (selected ? 'selected' : '') +
     '" data-design-edge="' + esc(item.id) + '"><path d="' + path.d + '"></path>' +
     '<path class="design-edge-hit" d="' + path.d + '" data-design-select-edge="' + esc(item.id) + '"></path>' +
     '<title>' + esc([visibleLabel, warning].filter(Boolean).join(' · ')) + '</title><text x="' + path.labelX + '" y="' + path.labelY +
-    '">' + (warning || impact ? '⚠ ' : '') + esc(visibleLabel.length > 28 ? visibleLabel.slice(0, 27) + '…' : visibleLabel) + '</text></g>';
+    '">' + (warning || impact ? '⚠ ' : '') + labelText + '</text></g>';
 }
 
 export function renderEndpointHandles(item, positions, width, height, zoom = 1) {
