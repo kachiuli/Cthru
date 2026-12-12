@@ -20,6 +20,12 @@ export const MAX_SOURCE_BYTES = MAX_ANALYZED_FILE_BYTES;
 export const MAX_FILES = 10_000;
 export const MAX_TOTAL_ANALYZED_BYTES = 30 * 1024 * 1024;
 
+const INVENTORY_PRIORITY = Object.freeze({
+  OTHER: 0,
+  SOURCE: 1,
+  CONFIGURATION: 2,
+});
+
 const IGNORED_DIRECTORIES = new Set([
   ".git",
   ".cthru-analysis",
@@ -549,7 +555,7 @@ async function inventory(requestedRoot, options) {
   const maxFiles = positiveLimit(options.maxFiles, MAX_FILES);
   const discovered = [], warnings = [], collection = {
     limitReached: false,
-    priorityCounts: [0, 0, 0],
+    priorityCounts: Array(INVENTORY_PRIORITY.CONFIGURATION + 1).fill(0),
     priorityScores: [],
     candidateFiles: 0,
     eligibleAnalyzedBytes: 0,
@@ -560,7 +566,7 @@ async function inventory(requestedRoot, options) {
   if (collection.limitReached)
     warnings.push({
       code: "file-limit-reached",
-      message: `${discovered.length} files were retained with requested source and configuration prioritized; ${Math.max(0, collection.candidateFiles - discovered.length)} other files were omitted by the ${maxFiles}-file limit`,
+      message: `${discovered.length} files were retained, giving configuration and requested source priority. The ${maxFiles}-file limit left out ${Math.max(0, collection.candidateFiles - discovered.length)} files. Scan a smaller folder or increase maxFiles in the scanner API. This inventory is incomplete.`,
     });
   discovered.sort((left, right) => left.relative.localeCompare(right.relative));
   const discoveryWarnings = warnings
@@ -678,7 +684,7 @@ async function collectFiles(root, directory, files, warnings, maxFiles, state) {
       state.candidateFiles += 1;
       const candidate = { absolute, relative, size: entryStat.size };
       const priority = inventoryPriorityPath(relative, state.inScope);
-      if (priority === 2 && entryStat.size <= state.maxAnalyzedFileBytes)
+      if (priority === INVENTORY_PRIORITY.SOURCE && entryStat.size <= state.maxAnalyzedFileBytes)
         state.eligibleAnalyzedBytes += entryStat.size;
       if (files.length < maxFiles) {
         files.push(candidate);
@@ -727,12 +733,14 @@ async function hasPackageManifest(directory) {
 function inventoryPriorityPath(relative, inScope) {
   const basename = path.posix.basename(relative).toLowerCase();
   const extension = path.posix.extname(relative).toLowerCase();
-  if (SUPPORTED_EXTENSIONS.has(extension) && inScope(relative)) return 2;
+  if (SUPPORTED_EXTENSIONS.has(extension) && inScope(relative)) return INVENTORY_PRIORITY.SOURCE;
+  if (compilerProjectConfigName(basename)) return INVENTORY_PRIORITY.CONFIGURATION;
   return basename === "package.json" ||
     basename === "pnpm-workspace.yaml" ||
     basename === "pnpm-workspace.yml" ||
-    compilerProjectConfigName(basename) ||
-    (relative.startsWith(".cthru/rules/") && /\.ya?ml$/i.test(relative)) ? 1 : 0;
+    (relative.startsWith(".cthru/rules/") && /\.ya?ml$/i.test(relative))
+    ? INVENTORY_PRIORITY.CONFIGURATION
+    : INVENTORY_PRIORITY.OTHER;
 }
 
 function isExcludedCthruDirectory(relative) {

@@ -503,6 +503,21 @@ test("multi-dot TypeScript projects keep priority when the inventory is capped",
   const edge = snapshot.edges.find(candidate => candidate.specifier === "@fixture/value");
   assert.equal(edge?.to, "value.ts");
   assert.equal(edge?.resolution, "internal");
+
+  const tightlyCapped = await scanRepository(root, { maxFiles: 2 });
+  assert.ok(tightlyCapped.files.some(file => file.path === "tsconfig.web.test.json"),
+    "a later source must not evict the project configuration");
+});
+
+test("package manifests keep priority when the inventory is capped", async (t) => {
+  const root = await temporaryDirectory(t, "cthru-package-manifest-priority-");
+  await write(root, "a/main.ts", "export const value = 1;\n");
+  await write(root, "package.json", JSON.stringify({ name: "manifest-priority" }));
+
+  const snapshot = await scanRepository(root, { maxFiles: 1 });
+  assert.deepEqual(snapshot.files.map(file => file.path), ["package.json"]);
+  assert.match(snapshot.warnings.find(warning => warning.code === "file-limit-reached")?.message ?? "",
+    /increase maxFiles/i);
 });
 
 test("generated-directory casing follows the host filesystem semantics", async (t) => {
