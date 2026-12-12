@@ -21,6 +21,7 @@ import { readPotetoBaseline, safeGit } from './poteto-check.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { updateReviewMemory } from './review-memory.js';
 import { buildChangeReview } from './change-review.js';
+import { INITIAL_VERIFICATION_LIMIT } from './browser-state.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -405,15 +406,37 @@ export function createWorkspace(
     return state();
   }
 
-  function verificationView() {
-    const ruleFingerprints = governanceRuleFingerprints(current.rules);
-    const verificationRuns = current.verificationRuns.map((record) => {
-      const validity = verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints);
+  function withVerificationValidity(record, ruleFingerprints, freeze = false) {
+    const validity = verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints);
+    if (freeze) {
       Object.freeze(validity.staleRuleIds);
       Object.freeze(validity.untrackedRuleIds);
-      return Object.freeze({ ...record, ...validity });
-    });
-    return { verificationRuns, verificationRuleFingerprints: Object.fromEntries(ruleFingerprints) };
+    }
+    const view = { ...record, ...validity };
+    return freeze ? Object.freeze(view) : view;
+  }
+
+  function verificationView(limit = null) {
+    const ruleFingerprints = governanceRuleFingerprints(current.rules);
+    const total = current.verificationRuns.length;
+    const records = limit === null
+      ? current.verificationRuns
+      : current.verificationRuns.slice(Math.max(0, total - limit));
+    const verificationRuns = records.map((record) =>
+      withVerificationValidity(record, ruleFingerprints, true));
+    return {
+      verificationRuns,
+      ...(limit === null ? {} : {
+        verificationHistory: {
+          total,
+          returned: verificationRuns.length,
+          nextOffset: verificationRuns.length < total ? verificationRuns.length : null,
+          hasMore: verificationRuns.length < total,
+          limit,
+        },
+      }),
+      verificationRuleFingerprints: Object.fromEntries(ruleFingerprints),
+    };
   }
 
   function state({ summary = false } = {}) {
@@ -424,7 +447,7 @@ export function createWorkspace(
     return {
       ...publicState,
       hasReviewBaseline: Boolean(reviewMemory?.baseline),
-      ...verificationView(),
+      ...verificationView(summary ? INITIAL_VERIFICATION_LIMIT : null),
       // Detail, search and design requests don't consume rule intersections.
       get relationships() {
         return relationships ??= summary
@@ -814,7 +837,7 @@ export function createWorkspace(
 
   function listVerifications(request = {}) {
     const offset = Number(request.offset ?? 0);
-    const limit = Number(request.limit ?? 20);
+    const limit = Number(request.limit ?? INITIAL_VERIFICATION_LIMIT);
     if (!Number.isSafeInteger(offset) || offset < 0)
       throw new Error('Verification offset must be a non-negative integer.');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30)
@@ -825,10 +848,8 @@ export function createWorkspace(
     // reversing so a page remains O(limit) instead of copying years of runs.
     const end = Math.max(0, total - offset);
     const start = Math.max(0, end - limit);
-    const items = current.verificationRuns.slice(start, end).reverse().map((record) => ({
-      ...record,
-      ...verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints),
-    }));
+    const items = current.verificationRuns.slice(start, end).reverse().map((record) =>
+      withVerificationValidity(record, ruleFingerprints));
     const nextOffset = offset + items.length < total ? offset + items.length : null;
     return {
       repositoryId: current.repositoryId,

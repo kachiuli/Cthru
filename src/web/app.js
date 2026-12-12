@@ -40,7 +40,7 @@ import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import { keepKeyboardFocus } from './keyboard.js';
 import { browseWarnings, copiedRequest, requestProgress } from './workspace-feedback.js';
-import { historyNotice, loadEarlierRuns } from './run-history.js';
+import { historyNotice, loadEarlierRuns, loadRecentCases } from './run-history.js';
 import { checkoutConnection, firstTask, isCheckoutSample, welcome } from './getting-started.js';
 import { renderUserGuide } from './user-guide.js';
 import { openWorkflowTrace } from './workflow-trace.js';
@@ -121,6 +121,7 @@ const resize = new ResizeObserver((entries) => {
   const width = Math.floor(entries[0].contentRect.width);
   if (width && width !== observedWidth) {
     observedWidth = width;
+    revealOnDraw = true;
     drawGraph();
   }
 });
@@ -1886,6 +1887,8 @@ function workspaceNotices(s) {
 }
 
 function lensMarkup() {
+  if (page === 'Verification' && view.verificationRuns?.some(run => run.casesDeferred))
+    return '<p id="loading-cases" role="status">Loading recorded test cases…</p>';
   return renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId, design: activeDesignContext(view)?.design });
 }
 
@@ -1938,6 +1941,15 @@ function render(revealVerification = false) {
     ${s ? historyNotice(view) : ''}
     ${!s ? welcome() : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : lensMarkup()}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
+  const loadingCases = document.querySelector('#loading-cases');
+  if (loadingCases) {
+    loadRecentCases(view, request).then(() => {
+      if (loadingCases.isConnected) render();
+    }).catch(error => {
+      loadingCases.textContent = 'Could not load recorded test cases. ' + error.message + ' ';
+      loadingCases.insertAdjacentHTML('beforeend', button('Reload analysis', 'refresh', 'refresh-cw'));
+    });
+  }
   if (page === designPage && s) {
     editorReady = showDesignEditor(document.querySelector('#design-host'), {
       view, idx, focus, mode: graphMode, includeExternal, allAreas,
@@ -2096,7 +2108,7 @@ function mapContent(s) {
     <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
     <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><div class="map-location">${canGoBack ? `<button type="button" class="map-back" aria-label="Back to previous map view" title="Back to previous map view" ${action('map-back')}>${icon('arrow-left', 15)}<span>Back</span></button>` : ''}<nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav></div><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
     <div class="map-toolbar"><span class="map-hint">Source → dependency</span><div class="graph-tools">${button('Review selection', 'review-change', 'list-checks', 'subtle-button', selected?.id, selected?.kind)}<button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
-    ${currentGraph.otherAreaCount ? `<div class="overview-filter"><span>${currentGraph.nodes.length} visible · ${allAreas ? 'All areas' : 'Main areas'}</span><button type="button" class="subtle-button" ${action('overview-areas')}>${allAreas ? 'Show main areas' : 'Show all areas (+' + currentGraph.otherAreaCount + ')'}</button></div>` : ''}
+    ${currentGraph.otherAreaCount ? `<div class="overview-filter"><span>${currentGraph.nodes.length} on map · ${allAreas ? 'All areas' : 'Main areas'}</span><button type="button" class="subtle-button" ${action('overview-areas')}>${allAreas ? 'Show main areas' : 'Show all areas (+' + currentGraph.otherAreaCount + ')'}</button></div>` : ''}
     <div class="map-frame"><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}<button type="button" class="subtle-button" aria-pressed="false" ${action('expand-map')}>Expand</button></div>
     <div id="map-window" aria-label="Directed architecture graph"></div></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span></div></section>

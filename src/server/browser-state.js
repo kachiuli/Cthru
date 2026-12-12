@@ -7,7 +7,7 @@
 /** @typedef {import('./browser-state.types.js').RuleRelationshipConflict} RuleRelationshipConflict */
 /** @typedef {import('./browser-state.types.js').RuleRelationships} RuleRelationships */
 
-const initialVerificationLimit = 20;
+export const INITIAL_VERIFICATION_LIMIT = 20;
 
 /** @param {StructuralSymbolRecord} symbol */
 function compactSymbol(symbol) {
@@ -154,7 +154,27 @@ export function compactBrowserState(state) {
     0
   );
   const verificationRuns = state.verificationRuns ?? [];
-  const visibleVerificationRuns = verificationRuns.slice(-initialVerificationLimit);
+  const verificationLimit = Math.min(
+    INITIAL_VERIFICATION_LIMIT,
+    state.verificationHistory?.limit ?? INITIAL_VERIFICATION_LIMIT
+  );
+  const verificationTotal = Math.max(
+    verificationRuns.length,
+    state.verificationHistory?.total ?? 0
+  );
+  const recent = verificationRuns.slice(-verificationLimit);
+  // One page of small results is cheaper to inline. On large runs the four
+  // lenses still need assertion matches; load other cases on Verification.
+  const deferred = recent.reduce((sum, run) => sum + (run.testCases?.length ?? 0), 0) > 40;
+  const linked = new Set(state.agentAnalysis?.evidenceLinks?.map(link => link.testCase));
+  const visibleVerificationRuns = deferred ? recent.map(run => {
+    const cases = run.testCases ?? [];
+    if (!cases.length || run.casesDeferred) return run;
+    const tested = cases.filter(item => linked.has(item.title));
+    if (tested.length === cases.length) return run;
+    return { ...run, casesDeferred: true, caseCount: cases.length,
+      caseFileIds: [...new Set(cases.map(item => item.fileId))], testCases: tested };
+  }) : recent;
   return {
     ...state,
     // Execution evidence can accumulate for years. The opening map needs the
@@ -163,13 +183,13 @@ export function compactBrowserState(state) {
     // map load and workspace update.
     verificationRuns: visibleVerificationRuns,
     verificationHistory: {
-      total: verificationRuns.length,
+      total: verificationTotal,
       returned: visibleVerificationRuns.length,
-      nextOffset: visibleVerificationRuns.length < verificationRuns.length
+      nextOffset: visibleVerificationRuns.length < verificationTotal
         ? visibleVerificationRuns.length
         : null,
-      hasMore: visibleVerificationRuns.length < verificationRuns.length,
-      limit: initialVerificationLimit,
+      hasMore: visibleVerificationRuns.length < verificationTotal,
+      limit: verificationLimit,
     },
     relationships: compactRuleRelationships(state.relationships),
     snapshot: {

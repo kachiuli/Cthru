@@ -92,7 +92,14 @@ test('compact browser state pages bulky execution history without pruning persis
       fileId: 'file:reader', detail: 'y'.repeat(200),
     })),
   }));
+  fixture.agentAnalysis = { evidenceLinks: [{ kind: 'test-assertion', testCase: 'Case 5' }] };
   const compact = compactBrowserState(fixture);
+  const latest = compact.verificationRuns.at(-1);
+  assert.equal(latest.casesDeferred, true);
+  assert.equal(latest.caseCount, 10);
+  assert.deepEqual(latest.caseFileIds, ['file:reader']);
+  assert.deepEqual(latest.testCases.map(item => item.title), ['Case 5'],
+    'The opening map only needs named outcomes that could match a Poteto assertion');
   assert.deepEqual(compact.verificationRuns.map(run => run.id),
     fixture.verificationRuns.slice(-20).map(run => run.id));
   assert.deepEqual(compact.verificationHistory, {
@@ -101,6 +108,13 @@ test('compact browser state pages bulky execution history without pruning persis
   const fullBytes = Buffer.byteLength(JSON.stringify(fixture));
   const compactBytes = Buffer.byteLength(JSON.stringify(compact));
   assert.ok(compactBytes < fullBytes / 20, `${compactBytes} should be below 5% of ${fullBytes}`);
+  const recompacted = compactBrowserState({
+    ...fixture,
+    verificationRuns: compact.verificationRuns,
+    verificationHistory: compact.verificationHistory,
+  });
+  assert.deepEqual(recompacted.verificationRuns, compact.verificationRuns);
+  assert.deepEqual(recompacted.verificationHistory, compact.verificationHistory);
 });
 
 test('compact browser state accepts summarized rule relationships and compacts detailed ones', () => {

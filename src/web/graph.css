@@ -3,7 +3,10 @@
   z-index: 6;
   top: 10px;
   left: 10px;
+  /* Leave the Fit and Expand controls unobscured, including on narrow maps. */
+  max-width: calc(100% - 150px);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   pointer-events: none;

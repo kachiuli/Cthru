@@ -384,6 +384,26 @@ try {
   await waitFor(() => workspace.state().snapshot.scannedAt !== agentScan &&
     evaluate('document.querySelector("#notice").textContent.includes("rescanned")'), 'a coherent rescan after an agent inventory change');
   assert.equal(workspace.state().snapshot.coverage.parsedFiles, 3);
+  // A synthetic run larger than one page exercises the transition from the
+  // map's compact history to the recorded cases in the Verification lens.
+  const current = workspace.state();
+  const fileId = current.snapshot.files.find(file => file.path === 'src/app.ts').id;
+  await workspace.importVerification({
+    schemaVersion: 1, id: 'verification:large-browser-fixture', command: 'synthetic browser fixture',
+    repositoryId: current.repositoryId, stateRevision: current.stateRevision,
+    snapshotRevision: current.snapshot.revision, scope: { nodeId: 'repository' }, status: 'passed',
+    testCases: Array.from({ length: 41 }, (_, index) => ({
+      id: 'case:example-' + index, title: 'Example ' + String(index).padStart(2, '0'), status: 'passed', fileId,
+    })),
+  });
+  await send('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/?cases=1' });
+  await waitFor(() => evaluate('location.search === "?cases=1" && !!document.querySelector(".arch-node")'), 'compact map');
+  await realClick('[data-action=page][data-id="Verification"]');
+  await waitFor(() => evaluate('document.querySelector(".poteto-named-cases")?.textContent.includes("Example 00")'),
+    'recent case details on opening Verification');
+  await realClick('[data-kind^="cases-"][data-id="1"]');
+  assert.match(await evaluate('document.querySelector(".poteto-named-cases").textContent'), /Example 40/);
+
   const staleUrl = new URLSearchParams({repository: workspace.state().repositoryId,
     selection: 'symbol:removed', focus: workspace.state().snapshot.files.find(f=>f.path==='src/app.ts').id});
   await send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/#${staleUrl}`});
@@ -544,7 +564,10 @@ try {
     else await click('.edge-row.chosen [data-action=design-connection]');
     await waitFor(() => evaluate('!!document.querySelector("input[name=design-ref]:checked")'), 'selected import via ' + entry);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('input[name=design-ref]:checked')]
-      .map(x=>x.parentElement.querySelector('strong').textContent)`), ['readReceipt · Runtime import · line 2 · ../storage/storage.js']);
+      .map(x => {
+        const heading = x.closest('th');
+        return [heading.querySelector('[data-plan-id]').textContent, heading.querySelector('small').textContent].join(' · ');
+      })`), ['readReceipt · Runtime import · line 2 · ../storage/storage.js']);
     if (entry === 'sidebar') {
       await checkControls('Design');
       await resize(320,640);

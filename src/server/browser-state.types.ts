@@ -47,6 +47,7 @@ export interface StructuralSnapshot {
 }
 
 export interface AgentAnalysisRecords {
+  evidenceLinks?: Array<{ kind?: string; testCase?: string }>;
   roles?: Array<Record<string, unknown> & {
     nodeId?: string;
     dependencies?: string[];
@@ -90,7 +91,7 @@ export interface WorkspaceStatePayload {
   snapshot: StructuralSnapshot | null;
   agentAnalysis?: AgentAnalysisRecords;
   relationships?: RuleRelationships;
-  verificationRuns?: Array<Record<string, unknown> & { id?: string }>;
+  verificationRuns?: Array<Record<string, unknown> & { id?: string; testCases?: readonly import("../verification.types.js").VerificationCase[] }>;
   verificationHistory?: {
     total: number;
     returned: number;

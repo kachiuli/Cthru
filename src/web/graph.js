@@ -1507,12 +1507,13 @@ export function mountArchitectureGraph(host, model, options = {}) {
     ? `<span class="graph-focus-status">${icon('focus', 12)} ${focus.edgeIds.size} connected ${focus.edgeIds.size === 1 ? 'relationship' : 'relationships'}</span>`
     : '';
   const graphStatus = interactive
-    ? `<div class="graph-canvas-status" aria-hidden="true"><span>${summary.nodes.length} nodes</span><span>${summary.connections.length} connections</span>${focusStatus}<span class="graph-readable-hint" hidden>Pan to explore · Fit shows all</span></div>`
+    ? `<div class="graph-canvas-status" aria-hidden="true"><span data-graph-count>${summary.nodes.length} nodes</span><span>${summary.connections.length} connections</span>${focusStatus}<span class="graph-readable-hint" hidden>Pan to explore · Fit shows all</span></div>`
     : '';
   host.innerHTML = `${localTools}<div class="graph-viewport ${interactive ? '' : 'preview'} ${navigable ? 'navigable' : ''} ${densityClass}" ${navigable ? 'tabindex="0"' : ''} aria-label="Directed architecture graph. ${summary.nodes.length} nodes and ${summary.connections.length} connections. Drag to pan, use the mouse wheel or plus and minus keys to zoom, and press Home to fit."><div class="graph-stage" style="width:${layout.width}px;height:${layout.height}px"><svg width="${layout.width}" height="${layout.height}" role="img" aria-label="Directed dependencies"><defs><marker id="arrow-extracted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker><marker id="arrow-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"></path></marker></defs>${edges}</svg>${nodes}</div>${graphStatus}${boundaryOverflow}${textSummary}</div>`;
   const viewport = host.querySelector('.graph-viewport');
   const stage = host.querySelector('.graph-stage');
   const readableHint = host.querySelector('.graph-readable-hint');
+  const nodeCount = interactive && host.querySelector('[data-graph-count]');
   const state = {
     x: Number(transform?.x) || 0,
     y: Number(transform?.y) || 0,
@@ -1528,6 +1529,17 @@ export function mountArchitectureGraph(host, model, options = {}) {
       state.y + bounds.minY * state.scale < -1 ||
       state.x + bounds.maxX * state.scale > box.width + 1 ||
       state.y + bounds.maxY * state.scale > box.height + 1;
+    if (nodeCount) {
+      const total = renderLayout.positions.size;
+      let visible = 0;
+      for (const p of renderLayout.positions.values()) {
+        if (state.x + p.x * state.scale >= 0 && state.y + p.y * state.scale >= 0 &&
+            state.x + (p.x + p.width) * state.scale <= box.width &&
+            state.y + (p.y + p.height) * state.scale <= box.height) visible++;
+      }
+      const count = visible === total ? total + ' nodes' : visible + ' of ' + total + ' in view';
+      if (nodeCount.textContent !== count) nodeCount.textContent = count;
+    }
     if (clipped) readableHint?.removeAttribute?.('hidden');
     else readableHint?.setAttribute?.('hidden', '');
     onTransform({ ...state });
@@ -1595,7 +1607,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
     });
     if (visible) return false;
 
-    const scale = Math.max(state.scale, readableScale);
+    let scale = Math.max(state.scale, readableScale);
     const targetBounds = (entries) => ({
       minX: Math.min(...entries.map(({ position }) => position.x)),
       minY: Math.min(...entries.map(({ position }) => position.y)),
@@ -1606,10 +1618,14 @@ export function mountArchitectureGraph(host, model, options = {}) {
     let bounds = targetBounds(targets);
     const availableWidth = Math.max(1, box.width - padding);
     const availableHeight = Math.max(1, box.height - padding);
-    const fitsTogether =
-      (bounds.maxX - bounds.minX) * scale <= availableWidth &&
-      (bounds.maxY - bounds.minY) * scale <= availableHeight;
-    if (!fitsTogether && targets.length > 1) {
+    // Fit this route first. For very distant endpoints retain a legible node
+    // and the existing pan, Fit and Neighbors controls.
+    const fitScale = Math.min(
+      availableWidth / (bounds.maxX - bounds.minX),
+      availableHeight / (bounds.maxY - bounds.minY)
+    );
+    if (fitScale >= 0.55) scale = Math.min(scale, fitScale);
+    else if (targets.length > 1) {
       const graphCenter = {
         x: (box.width / 2 - state.x) / state.scale,
         y: (box.height / 2 - state.y) / state.scale,
