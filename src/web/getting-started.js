@@ -11,24 +11,27 @@ const tasks = [
 
 function taskList(interactive) {
   return '<div class="first-tasks">' + tasks.map(([glyph, question, hint, target, id]) => {
-    const tag = interactive ? 'button' : 'div';
-    return `<${tag} ${interactive ? action(target, id) : ''}>${icon(glyph, 19)}<span><strong>${question}</strong><small>${esc(hint)}</small></span></${tag}>`;
+    return `<button ${interactive ? action(target, id) : action('begin-task', id || target)}>${icon(glyph, 19)}<span><strong>${question}</strong><small>${esc(hint)}</small></span></button>`;
   }).join('') + '</div>';
 }
 
 export function welcome() {
   return `<section class="panel welcome"><h2>Start with a repository or a saved plan</h2>
     <p>Open a local JavaScript or TypeScript project. Cthru reads files without installing packages or running your application.</p>
-    <div class="first-actions">${button('Open design', 'open-design', 'folder-open')}${button('Try Checkout · Sample', 'open-sample', 'route')}</div>
+    <div class="first-actions">${button('Open repository', 'open', 'folder-open', 'button primary')}${button('Open design', 'open-design', 'folder-open')}${button('Try Checkout · Sample', 'open-sample', 'route')}</div>
     ${taskList(false)}</section>`;
 }
 
-export function firstTask(snapshot, graph) {
+export function checkoutConnection(snapshot, graph) {
   const sample = isCheckoutSample(snapshot);
   const checkout = sample && snapshot.files.find(file => file.path === 'checkout/checkout.js');
   const order = checkout && snapshot.edges.find(ref =>
     ref.sourceId === checkout.id && ref.specifier === '../storage/storage.js');
-  const imports = order && graph.edges.find(edge => edge.members.includes(order.id));
+  return order && graph.edges.find(edge => edge.members.includes(order.id));
+}
+
+export function firstTask(snapshot, graph) {
+  const imports = checkoutConnection(snapshot, graph);
   return `<div class="dialog-pad" data-start-tasks>
     ${imports ? `<h3>Checkout · Separate two operations</h3>
     <ol class="sample-steps">

@@ -289,7 +289,14 @@ export function designProjection(design, catalog, mode = 'proposed') {
       .map(edge => moduleProjection.transform({ ...edge, state: 'affected' }));
     projectedEdges = [...projectedEdges, ...boundaryEdges];
   }
-  const proposedNodes = (design.modules ?? []).map(node => ({ ...node, kind: 'proposed-module', state: 'proposed' }));
+  const proposedNodes = (design.modules ?? []).map(node => {
+    const implementedId = proposedMatches.get(node.id);
+    const implemented = implementedId && catalogIndex(catalog).nodeById.get(implementedId);
+    return {
+      ...node, kind: 'proposed-module', state: 'proposed',
+      ...(implemented ? { implementedId, implementedPath: implemented.path ?? implemented.name ?? implementedId } : {}),
+    };
+  });
   let projectedNodes = [...catalogIndex(catalog).existingNodes, ...(mode === 'current' ? [] : proposedNodes)];
   if (mode === 'proposed') {
     projectedNodes = projectedNodes

@@ -3,28 +3,44 @@ import {
   dependencyReferenceLabel,
   dependencyRoute,
 } from '../dependency-description.js';
-import { esc, words } from './items.js';
+import { esc, words } from './text.js';
 
+/** @typedef {import('../verification.types.js').ComparableDependencyReference} ComparableDependencyReference */
+/** @typedef {import('../verification.types.js').DependencyComparisonEntry} DependencyComparisonEntry */
+/** @typedef {import('../verification.types.js').DependencyComparisonRow} DependencyComparisonRow */
+/** @typedef {import('../verification.types.js').DependencyDesign} DependencyDesign */
+/** @typedef {import('../verification.types.js').DependencyDesignChange} DependencyDesignChange */
+/** @typedef {import('../verification.types.js').DependencyReconciliation} DependencyReconciliation */
+/** @typedef {import('../verification.types.js').DependencyVerificationPresentation} DependencyVerificationPresentation */
+/** @typedef {import('../verification.types.js').DesignVerificationResult} DesignVerificationResult */
+
+/** @param {object} value @param {PropertyKey} key */
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
 // A scanner ID can be reused by a different operation after a rescan.
 // Keep the saved and current IDs in separate indexes, even when both exist.
+/** @param {DependencyDesign} design @param {DependencyDesignChange[]} additionalChanges @param {DependencyReconciliation} reconciliation */
 function dependencyDecisions(design, additionalChanges, reconciliation) {
+  /** @type {Map<string, Map<unknown, DependencyDesignChange>>} */
   const baseline = new Map();
+  /** @type {Map<string, Map<unknown, DependencyDesignChange>>} */
   const current = new Map();
+  /** @param {string} id @returns {string | null} */
   const binding = id => {
     if (design.bindings?.[id]) return design.bindings[id];
     const match = reconciliation.refs?.[id];
     if (!match) return id;
-    return match.status === 'matched' ? match.id : null;
+    return match.status === 'matched' ? match.id ?? null : null;
   };
+  /** @param {Map<string, Map<unknown, DependencyDesignChange>>} index @param {string | null} id @param {DependencyDesignChange} change */
   function add(index, id, change) {
     if (!id) return;
-    if (!index.has(id)) index.set(id, new Map());
-    index.get(id).set(change.id ?? change, change);
+    const changes = index.get(id) ?? new Map();
+    changes.set(change.id ?? change, change);
+    index.set(id, changes);
   }
   for (const change of [...(design.changes ?? []), ...additionalChanges]) {
-    if (!['remove', 'preserve', 'redirect'].includes(change.kind)) continue;
+    if (!change.kind || !['remove', 'preserve', 'redirect'].includes(change.kind)) continue;
     for (const id of change.refIds ?? []) {
       add(baseline, id, change);
       add(current, binding(id), change);
@@ -33,9 +49,10 @@ function dependencyDecisions(design, additionalChanges, reconciliation) {
   return { baseline, current, binding };
 }
 
+/** @param {DesignVerificationResult} [result] */
 export function dependencyVerificationReferenceIds(result = {}) {
   const evidence = result.evidence ?? {};
-  return [...new Set([
+  return /** @type {string[]} */ ([...new Set([
     ...(evidence.referenceIds ?? result.referenceIds ?? []),
     ...(evidence.baselineReferenceIds ?? []),
     ...(evidence.missingReferenceIds ?? []),
@@ -45,11 +62,14 @@ export function dependencyVerificationReferenceIds(result = {}) {
       ...(detail.originalIds ?? []),
       ...(detail.expectedIds ?? []),
     ]),
-  ].filter(Boolean))];
+  ].filter(id => typeof id === 'string' && id.length > 0))]);
 }
 
+/** @param {DesignVerificationResult[]} [results] */
 function verificationIndex(results = []) {
+  /** @type {Map<string, DesignVerificationResult>} */
   const byChange = new Map();
+  /** @type {Map<string, DesignVerificationResult[]>} */
   const byReference = new Map();
   for (const result of results) {
     if (result.id) byChange.set(result.id, result);
@@ -62,6 +82,13 @@ function verificationIndex(results = []) {
   return { byChange, byReference };
 }
 
+/**
+ * @param {string[]} ids
+ * @param {DependencyDesignChange | null} change
+ * @param {ReturnType<typeof verificationIndex>} index
+ * @param {boolean} conflicting
+ * @returns {DependencyVerificationPresentation}
+ */
 function verificationFor(ids, change, index, conflicting) {
   if (conflicting) return {
     status: 'requires-review',
@@ -72,7 +99,7 @@ function verificationFor(ids, change, index, conflicting) {
   const matches = direct ? [direct] : [...new Set(ids.flatMap(id => index.byReference.get(id) ?? []))];
   if (!matches.length) return { status: 'not-evaluated', label: 'Not evaluated' };
   if (!direct && matches.length > 1) {
-    const statuses = [...new Set(matches.map(result => result.status))];
+    const statuses = [...new Set(matches.map(result => result.status ?? 'not-evaluated'))];
     if (statuses.length > 1) {
       const labels = statuses.map(words);
       const summary = labels.length === 2 ? labels.join(' and ') : labels.join(', ');
@@ -82,24 +109,38 @@ function verificationFor(ids, change, index, conflicting) {
         reason: `${matches.length} verification results apply: ${summary}.`,
       };
     }
+    const status = statuses[0] ?? 'not-evaluated';
     return {
-      status: statuses[0],
-      label: `${words(statuses[0])} · ${matches.length} results`,
+      status,
+      label: `${words(status)} · ${matches.length} results`,
       reason: `${matches.length} verification results independently apply to this dependency.`,
     };
   }
   const open = matches.filter(result => result.status !== 'implemented');
   const selected = open[0] ?? matches[0];
+  if (!selected) return { status: 'not-evaluated', label: 'Not evaluated' };
+  const status = selected.status ?? 'not-evaluated';
   return {
-    status: selected.status,
-    label: words(selected.status),
+    status,
+    label: words(status),
     reason: selected.reason ?? selected.detail,
     resultId: selected.id,
   };
 }
 
 /** Normalize dependency decisions before presentation. This function deliberately
- * does not infer calls, behavior or verification from an import. */
+ * does not infer calls, behavior or verification from an import.
+ * @param {Array<DependencyComparisonEntry | ComparableDependencyReference>} entries
+ * @param {{
+ *   design?: DependencyDesign,
+ *   additionalChanges?: DependencyDesignChange[],
+ *   titleOf?: (id:string, fallback?:string) => string | undefined,
+ *   verificationResults?: DesignVerificationResult[],
+ *   reconciliation?: DependencyReconciliation,
+ *   noDecisionLabel?: string,
+ * }} [options]
+ * @returns {DependencyComparisonRow[]}
+ */
 export function dependencyComparisonRows(entries, {
   design = {},
   additionalChanges = [],
@@ -111,22 +152,27 @@ export function dependencyComparisonRows(entries, {
   const decisions = dependencyDecisions(design, additionalChanges, reconciliation);
   const verification = verificationIndex(verificationResults);
   const proposedNames = new Map((design.modules ?? []).map(module => [module.id, module.name]));
+  /** @param {string | null | undefined} id @param {string | undefined} fallback */
   const title = (id, fallback) => {
-    const proposed = proposedNames.get(id);
+    const proposed = id ? proposedNames.get(id) : undefined;
     if (proposed) return proposed;
     const candidate = id ? titleOf(id, fallback) : '';
-    return (candidate && candidate !== id ? candidate : fallback) || candidate || id;
+    return (candidate && candidate !== id ? candidate : fallback) || candidate || id || '';
   };
   return entries.map(entry => {
-    const reference = entry.reference ?? entry.ref ?? entry;
-    const selectionId = entry.selectionId ?? reference.id;
-    const matching = entry.baselineSelection
+    const candidate = /** @type {DependencyComparisonEntry} */ (entry);
+    const reference = /** @type {ComparableDependencyReference} */ (
+      candidate.reference ?? candidate.ref ?? entry
+    );
+    const selectionId = candidate.selectionId ?? reference.id;
+    const matching = candidate.baselineSelection
       ? decisions.baseline.get(selectionId) : decisions.current.get(reference.id);
-    const change = matching?.size === 1 ? matching.values().next().value : null;
+    const change = matching?.size === 1 ? matching.values().next().value ?? null : null;
     const bound = decisions.binding(selectionId);
-    const ids = entry.baselineSelection ? [selectionId, bound].filter(Boolean)
+    const ids = candidate.baselineSelection
+      ? /** @type {string[]} */ ([selectionId, bound].filter(id => typeof id === 'string'))
       : bound === reference.id ? [reference.id] : [];
-    const current = entry.currentLabel ?? dependencyRoute(reference, {
+    const current = candidate.currentLabel ?? dependencyRoute(reference, {
       source: title(reference.sourceId, reference.sourcePath || 'Unknown source'),
       target: title(reference.targetId, reference.targetPath || reference.specifier || 'Unresolved target'),
     });
@@ -134,7 +180,7 @@ export function dependencyComparisonRows(entries, {
     let status = 'not-planned';
     let preserve = Array.isArray(reference.preserve)
       ? reference.preserve.join(', ') : reference.preserve || '';
-    if (matching?.size > 1) {
+    if ((matching?.size ?? 0) > 1) {
       proposed = 'Conflicting decisions · review changes';
       status = 'conflicting';
     } else if (change?.kind === 'remove') {
@@ -145,8 +191,8 @@ export function dependencyComparisonRows(entries, {
       status = 'preserved';
       preserve = change.preserve || change.description || preserve || 'Keep this route unchanged';
     } else if (change?.kind === 'redirect') {
-      const sourceId = hasOwn(change, 'sourceId') ? change.sourceId : reference.sourceId;
-      const targetId = hasOwn(change, 'targetId') ? change.targetId : reference.targetId;
+      const sourceId = (hasOwn(change, 'sourceId') ? change.sourceId : reference.sourceId) ?? undefined;
+      const targetId = (hasOwn(change, 'targetId') ? change.targetId : reference.targetId) ?? undefined;
       proposed = dependencyRoute({ ...reference, sourceId, targetId }, {
         source: title(sourceId, sourceId === reference.sourceId
           ? reference.sourcePath || 'Unknown source' : 'Unknown source'),
@@ -166,17 +212,29 @@ export function dependencyComparisonRows(entries, {
       status,
       preserve,
       changeId: change?.id ?? null,
-      verification: verificationFor(ids, change, verification, matching?.size > 1),
+      verification: verificationFor(ids, change, verification, (matching?.size ?? 0) > 1),
     };
   });
 }
 
 /** Render the same compact comparison in Explore, Design and verification.
- * Caller-owned callbacks provide navigation without coupling the model to a screen. */
+ * Caller-owned callbacks provide navigation without coupling the model to a screen.
+ * @param {DependencyComparisonRow[]} rows
+ * @param {{
+ *   caption?: string,
+ *   actionAttributes?: (row:DependencyComparisonRow) => Record<string, unknown> | null,
+ *   evidenceHtml?: (row:DependencyComparisonRow) => string,
+ *   selectionControl?: (row:DependencyComparisonRow) => string,
+ *   planAction?: (row:DependencyComparisonRow) => string,
+ *   showVerification?: boolean,
+ * }} [options]
+ */
 export function renderDependencyComparison(rows, {
   caption = 'Dependency comparison',
   actionAttributes = () => null,
   evidenceHtml = () => '',
+  selectionControl = () => '',
+  planAction = () => '',
   showVerification = false,
 } = {}) {
   if (!rows.length) return '';
@@ -193,10 +251,10 @@ export function renderDependencyComparison(rows, {
       ? '<div class="dependency-verification"><span class="design-change-state ' + esc(row.verification.status) + '">' +
         esc(row.verification.label) + '</span>' + (row.verification.reason ? '<small>' + esc(row.verification.reason) + '</small>' : '') + '</div>'
       : '';
-    return '<tr data-dependency-id="' + esc(row.id) + '"><th scope="row">' + operation +
+    return '<tr data-dependency-id="' + esc(row.id) + '"><th scope="row">' + selectionControl(row) + operation +
       '<small>' + esc(row.detail) + '</small></th><td data-route="Current"><span>' + esc(row.current) +
       '</span>' + evidenceHtml(row) + '</td><td data-route="Proposed"><span class="design-change-state ' + esc(row.status) + '">' +
-      esc(row.proposed) + '</span>' + (row.preserve ? '<small><strong>Keep</strong> ' + esc(row.preserve) + '</small>' : '') +
+      esc(row.proposed) + '</span>' + planAction(row) + (row.preserve ? '<small>' + esc(row.preserve) + '</small>' : '') +
       verification + '</td></tr>';
   }).join('');
   return '<div class="dependency-comparison-wrap"><table class="dependency-comparison"><caption>' + esc(caption) +

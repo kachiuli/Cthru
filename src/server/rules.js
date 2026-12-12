@@ -352,6 +352,7 @@ export function evaluateRule(snapshot, rule, savedRule = null) {
 
   const result = {
     ruleId: rule.id,
+    checkKind: rule.check?.kind ?? null,
     status,
     statusLabel: statusLabel(status),
     included,

@@ -9,6 +9,7 @@ import {
   edgeLabel,
   moduleLoadLabel,
   itemLink,
+  selectionTitle,
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { communicationTypes, contractEvidenceLabel, operationsOnImportRoute } from "../contract.js";
@@ -19,6 +20,8 @@ import {
   dependencyBundleLabel,
   dependencyDetail,
   dependencyOperation,
+  dependencySourceReferenceId,
+  splitDependencyReferenceBindings,
   packageSpecifier,
   dependencyRoute,
   dependencyTypeLabel,
@@ -84,28 +87,30 @@ function dependencyComparison(item, idx, comparisonPlan) {
   else if (item.kind === "connection") references = (item.record.members ?? [])
     .map(id => idx.get("edge", id) ?? idx.get("relationship", id)).filter(Boolean);
   if (!references.length) return "";
-  const entries = references.map(reference => ({
-    selectionId: reference.id,
-    reference: reference.record,
-  }));
+  const design = comparisonPlan?.design ?? {};
+  const wholeStatements = new Set((design.changes ?? []).flatMap(change => change.refIds ?? []));
+  const entries = references.flatMap(item =>
+    item.kind === "edge" && !wholeStatements.has(item.id)
+      ? splitDependencyReferenceBindings(item.record) : [item.record]);
   const titleOf = (id, fallback) => {
     const endpoint = id ? idx.getAny(id) : null;
     return endpoint?.file?.path ?? endpoint?.record?.path ?? endpoint?.title ?? fallback ?? id;
   };
-  const design = comparisonPlan?.design ?? {};
   const report = comparisonPlan?.comparisonReport;
   const rows = dependencyComparisonRows(entries, {
     design,
     titleOf,
     verificationResults: report?.results ?? [],
     reconciliation: report?.reconciliation,
-    noDecisionLabel: design.id ? "No change planned" : "Open Design to plan a change",
+    noDecisionLabel: design.id ? "No change planned" : "",
   });
   return renderDependencyComparison(rows, {
     caption: design.id ? "Dependency plan" : "Dependency comparison",
     showVerification: Boolean(design.id),
+    planAction: row => !design.id ? button("Plan this operation", "design-connection",
+      "pencil-ruler", "subtle-button", row.id, idx.getAny(dependencySourceReferenceId(row.id))?.kind) : "",
     actionAttributes: row => {
-      const target = idx.get("edge", row.id) ?? idx.get("relationship", row.id);
+      const target = idx.get("edge", dependencySourceReferenceId(row.id)) ?? idx.get("relationship", row.id);
       return target ? {
         "data-action": "select",
         "data-id": target.id,
@@ -186,11 +191,13 @@ function dependencyContext(edges, ids, idx) {
   const summary = (partnerCount, referenceCount, partnerLabel) =>
     `${partnerCount} ${partnerLabel}${partnerCount === 1 ? "" : "s"} across ${referenceCount} ${referenceCount === 1 ? "reference" : "references"}`;
   return section("Dependencies",
+    '<details open><summary>What does this use?</summary>' +
     row("Uses outside this area", summary(new Set(outgoing.map(edge => dependencyPartner(edge, "outgoing", idx).key)).size, outgoing.length, "destination")) +
     dependencyPartners(outgoing, "outgoing", idx) +
+    '</details><details open><summary>Who uses this?</summary>' +
     row("Used by outside areas", summary(new Set(incoming.map(edge => dependencyPartner(edge, "incoming", idx).key)).size, incoming.length, "source")) +
     dependencyPartners(incoming, "incoming", idx) +
-    row("Internal references", `${internal.length} ${internal.length === 1 ? "reference" : "references"}`));
+    '</details>' + row("Internal references", `${internal.length} ${internal.length === 1 ? "reference" : "references"}`));
 }
 
 const dependencyRole = field => ({
@@ -650,7 +657,7 @@ function structuralFacts(item, idx, view, subjects) {
     const target = idx.get("file", record.targetId);
     const source = idx.get("file", record.sourceId);
     const loadSummary = record.moduleLoad === "runtime"
-      ? `This reference loads the target module at runtime through ${esc(edgeLabel(record))} syntax.`
+      ? `This file can load the target module at runtime.`
       : record.moduleLoad === "erased"
         ? "This source reference is erased from emitted JavaScript and does not load the target module at runtime."
         : record.moduleLoad === "uncertain"
@@ -658,7 +665,10 @@ function structuralFacts(item, idx, view, subjects) {
           : record.typeOnly
             ? "The source module references types from this target."
             : `The source module references this target through ${esc(edgeLabel(record))} syntax.`;
-    html += `<p class="intro">${loadSummary}</p>`;
+    const names = dependencyBindingNames(record);
+    if (source && target && names.length && !record.typeOnly && record.kind === "import")
+      html += `<p class="intro"><strong>${esc(source.title)} imports ${esc(names.join(", "))} from ${esc(target.title)}.</strong></p>`;
+    html += `<details open><summary>What does this prove?</summary><p>${loadSummary} An import alone does not establish a call.</p></details>`;
     html += `<p class="intro"><strong>${esc(dependencyRoute(record, {
       source: source?.file?.path,
       target: target?.file?.path,
@@ -905,7 +915,7 @@ export function inspector(view, item, idx, comparisonPlan = null) {
   return `<aside class="inspector panel"><header class="panel-head"><span>${icon("panel-right")} Inspector</span></header>
     <div class="inspector-body">
       <div class="inspect-kind"><b class="tile ${item.color}">${icon(item.icon, 20)}</b><span>${esc(item.kind)}</span></div>
-      <h2 tabindex="-1">${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : item.title)}</h2>
+      <h2 tabindex="-1">${esc(item.kind === "symbol" ? words(item.title.split(".").at(-1)) : selectionTitle(item, idx))}</h2>
       ${mainContent}
       ${item.kind === "group" ? section("Feature boundary evidence", evidenceList(item.record.evidence, idx)) : ""}
       ${renderPotetoSummary(potetoRows(view, item, idx, fileIds, links), item, true, links)}

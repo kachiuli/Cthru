@@ -5,6 +5,7 @@ import {
   newDesign,
   captureBaseline,
   repositoryCompatibility,
+  validateSerializedDesign,
 } from '../design/document.js';
 import { keepKeyboardFocus } from './keyboard.js';
 import { verificationCheckpoint } from '../design/checkpoint.js';
@@ -12,6 +13,7 @@ import { designGovernance, applyDesignGovernance } from './design-governance.js'
 import { ancestry, esc, icon, words } from './items.js';
 import { catalogIndex, designEditorModel, findInternalReferenceEdge, nodeTitle, originalRef } from './design-projection.js';
 import { defaultDesignPositions, nextDesignPosition, renderDesignEdge, renderDesignNode, renderEndpointHandles } from './design-canvas.js';
+import { compareDesignAlternatives, createProjectionGuard, insertModuleOnRoute } from './design-workflow-actions.js';
 import { isModuleBoundary, isModuleChange, moduleChangeTitle, moduleActionFields, bindModulePicker,
   discardDraftModule, saveModulePlan } from './design-module-actions.js';
 import {
@@ -26,6 +28,12 @@ import {
   dependencyVerificationReferenceIds,
   renderDependencyComparison,
 } from './dependency-comparison.js';
+import {
+  executionEvidenceLabel,
+  leadingAcceptanceFailure,
+  newerConflictingEvidence,
+  orderedExecutionEvidence,
+} from './verification-presentation.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
@@ -189,13 +197,27 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
     showVerification: Boolean(comparisonReport),
     actionAttributes: row => ({ 'data-plan-id': item.state === 'unchanged'
       ? row.reference.id : row.id }),
+    selectionControl: row => {
+      const value = item.state === 'unchanged' ? row.reference.id : row.id;
+      return '<label class="dependency-choice"><input type="checkbox" name="design-plan-ref" value="' +
+        esc(value) + '"' + (selected.has(value) ? ' checked' : '') +
+        '><span class="visually-hidden">Select ' + esc(row.operation) + '</span></label>';
+    },
+    planAction: row => {
+      const value = item.state === 'unchanged' ? row.reference.id : row.id;
+      return '<span class="dependency-row-actions"><button type="button" data-plan-command="redirect" data-ref-id="' +
+        esc(value) + '">Redirect</button><button type="button" data-plan-command="preserve" data-ref-id="' +
+        esc(value) + '">Keep direct</button></span>';
+    },
   });
   const title = id => id?.startsWith('design-impact:') ? 'Undecided boundary' : nodeTitle(catalog,id,design);
   return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(title(item.sourceId)) + ' → ' +
     esc(title(item.targetId)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
     esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
     (item.state === 'affected' || item.boundaryState === 'affected' ? '<p>A planned module change affects this connection. The references below show the original endpoints. Select specific references to redirect or remove.</p>' : '') +
-    comparison + (refs.length ? '<fieldset class="design-reference-list"><legend>Underlying references · <span data-design-reference-count aria-live="polite">' +
+    comparison + (refs.length ? '<details class="design-reference-details"><summary>Source and contract details · ' +
+      values.length + ' operation' + (values.length === 1 ? '' : 's') +
+      '</summary><fieldset class="design-reference-list"><legend>Underlying references · <span data-design-reference-count aria-live="polite">' +
       selectedCount + ' of ' + values.length + ' selected</span></legend>' +
       '<div class="design-reference-controls"><button type="button" class="subtle-button" data-design-action="select-all-references">Select all</button>' +
       '<button type="button" class="subtle-button" data-design-action="clear-references">Clear selection</button>' +
@@ -216,10 +238,11 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
         '"' + (selected.has(value) ? ' checked' : '') + '><span><strong>' + esc(title) +
         '</strong><small>' + esc(detail) +
         '</small></span></label>' + evidenceReference(ref, catalog, design) + designContractDetails(ref, catalog) + '</div>';
-      }).join('') + '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
+      }).join('') + '</fieldset></details>' : '<p class="design-help">Proposed connection</p>') +
     (item.changes ?? []).map(change => designContractDetails(change, catalog)).join('') + observedContext +
     '<div class="design-actions">' + (refs.length
       ? '<button type="button" class="button" data-design-action="redirect"' + (selectedCount ? '' : ' disabled') + '>Redirect selected</button>' +
+        '<button type="button" class="button primary" data-design-action="insert-module"' + (selectedCount ? '' : ' disabled') + '>Insert module on selected route</button>' +
         '<button type="button" class="button" data-design-action="preserve-references"' + (selectedCount ? '' : ' disabled') + '>Keep selected direct</button>' +
         '<button type="button" class="button danger" data-design-action="remove-references"' + (selectedCount ? '' : ' disabled') + '>Remove selected</button>'
       : '') + (item.changes ?? []).map(change => '<button type="button" class="subtle-button" data-design-revert="' +
@@ -252,7 +275,11 @@ function nodeInspector(node, design, nodes = []) {
     designEndpointOptions(nodes.filter(candidate => candidate.id !== proposed.id && PARENT_KINDS.has(candidate.kind)), proposed.parentId ?? '') +
     '</select></label>' +
     field('Responsibility', 'responsibility', proposed.responsibility, 3) +
-    field('Notes', 'notes', proposed.notes, 3) + '<div class="design-actions"><button class="button primary">Update module</button>' +
+    field('Notes', 'notes', proposed.notes, 3) +
+    (node.implementedId ? '<p><strong>Implementation match</strong><br>' + esc(node.implementedPath) +
+      '</p><button class="subtle-button" type="button" data-design-select-node="' + esc(node.implementedId) +
+      '">Show implementation</button>' : '') +
+    '<div class="design-actions"><button class="button primary">Update module</button>' +
     combine+'<button class="button danger" type="button" data-design-action="remove-module">Delete draft module</button></div></form>';
 }
 
@@ -434,26 +461,34 @@ export function designReportHtml(report, design, catalog) {
   const acceptance = [...(report.acceptanceChecks ?? [])].sort(pendingFirst);
   const requiredAcceptance = acceptance.filter(check => check.level === 'required');
   const passedAcceptance = requiredAcceptance.filter(check => check.status === 'implemented').length;
-  const behaviorSummary = !requiredAcceptance.length
-    ? 'Behavior untested · no required behavior check is linked'
-    : passedAcceptance === requiredAcceptance.length
-      ? `Behavior checked · ${passedAcceptance} of ${requiredAcceptance.length} required checks passed`
-      : `Behavior incomplete · ${passedAcceptance} of ${requiredAcceptance.length} required checks passed`;
+  const behaviorSummary = requiredAcceptance.length
+    ? `Required behavior checks · ${passedAcceptance} of ${requiredAcceptance.length} passed`
+    : 'Behavior untested · no required behavior check is linked';
   const verdictTitle = verificationTitle(report);
+  const leadingFailure = leadingAcceptanceFailure(report);
   const requirementOptions = (report.results ?? []).map(item => '<option value="' + esc(item.id) + '" data-requirement-fingerprint="' +
     esc(item.requirementFingerprint ?? '') + '">' +
     esc(requirementLabel(item, design, catalog)) + '</option>').join('');
-  const executionOptions = (report.executions ?? []).flatMap(run => [
-    '<option value="' + esc(encodeURIComponent(run.id)) + '">' + esc(run.command) +
-      ' · entire execution · ' + esc(words(run.status)) + '</option>',
+  const evidenceOptions = runs => runs.flatMap(run => [
+    '<option value="' + esc(encodeURIComponent(run.id)) + '">' +
+      esc(executionEvidenceLabel(run)) + ' · entire execution</option>',
     ...(run.testCases ?? []).map(testCase => '<option value="' + esc(encodeURIComponent(run.id) + '/' +
-      encodeURIComponent(testCase.id)) + '">' + esc(testCase.title) + ' · ' + esc(words(testCase.status)) + '</option>'),
+      encodeURIComponent(testCase.id)) + '">' + esc(executionEvidenceLabel(run, testCase)) + '</option>'),
   ]).join('');
+  const orderedExecutions = orderedExecutionEvidence(report);
+  const currentExecutions = orderedExecutions.filter(run => !run.stale);
+  const historicExecutions = orderedExecutions.filter(run => run.stale);
+  const executionOptions = (currentExecutions.length
+    ? '<optgroup label="Current evidence">' + evidenceOptions(currentExecutions) + '</optgroup>' : '') +
+    (historicExecutions.length
+      ? '<optgroup label="History · older evidence">' + evidenceOptions(historicExecutions) + '</optgroup>' : '');
   const acceptanceHtml = '<details class="design-acceptance"' + (acceptance.length ? ' open' : '') +
     '><summary>Acceptance checks · ' + acceptance.length + '</summary>' +
     (acceptance.length ? '<ol>' + acceptance.map(check => '<li><span class="design-change-state ' +
       esc(check.status) + '">' + esc(words(check.status)) + '</span><strong>' + esc(check.title) +
       '</strong><small>' + esc(check.reason) + ' · ' + esc(words(check.level)) + '</small>' +
+      (newerConflictingEvidence(check, report.executions) ? '<small class="design-warning">' +
+        esc(newerConflictingEvidence(check, report.executions)) + '</small>' : '') +
       '<button type="button" class="subtle-button" data-design-replace-check="' + esc(check.id) + '">Replace evidence</button>' +
       '<button type="button" class="subtle-button" data-design-remove-check="' + esc(check.id) +
       '">Remove</button></li>').join('') + '</ol>' : '<p>No behavior check is linked to a requirement yet.</p>') +
@@ -478,18 +513,19 @@ export function designReportHtml(report, design, catalog) {
       ['Rule fingerprints', checkpointContext.ruleFingerprints ? Object.keys(checkpointContext.ruleFingerprints).length + ' recorded' : '']]
       .filter(([, value]) => value !== undefined && value !== '').map(([label, value]) =>
         '<dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd>').join('') + '</dl></details>' : '';
-  return '<section class="design-report" tabindex="-1"><h3>' + esc(verdictTitle) + '</h3><p class="design-verification-summary"><strong>Structure · ' +
+  return '<section class="design-report" tabindex="-1"><h3>' + esc(verdictTitle) + '</h3>' +
+    (leadingFailure ? '<aside class="design-warning" role="alert"><strong>' + esc(leadingFailure.title) +
+      '</strong><p>' + esc(leadingFailure.summary || leadingFailure.reason) + '</p>' +
+      (leadingFailure.command ? '<p>Rerun <code>' + esc(leadingFailure.command) + '</code></p>' : '') +
+      (leadingFailure.source ? sourceButton(catalog, leadingFailure.source) : '') + '</aside>' : '') +
+    '<p class="design-verification-summary"><strong>Structure · ' +
     (Number(summary.implemented) || 0) + ' of ' + (Number(summary.total) || 0) + ' requirements matched</strong><br>' +
     '<strong>' + esc(behaviorSummary) + '</strong></p><p><strong>Evidence verdict · ' +
     esc(words(verdict.status)) + (verdict.status === 'verified' && !requiredAcceptance.length ? ' for structure only' : '') +
-    '</strong><br>' + esc(words(design.status)) +
-    ' is the author’s workflow stage.</p><div class="design-progress"><span style="--progress:' +
+    '</strong><br>Author stage · ' + esc(words(design.status)) +
+    '</p><div class="design-progress"><span style="--progress:' +
     (Number(summary.percent) || 0) + '%"></span></div><strong>Structural progress · ' + (Number(summary.percent) || 0) +
-    '%</strong><p>' + (Number(summary.implemented) || 0) + ' of ' +
-    (Number(summary.total) || 0) + ' structural requirements matched</p>' +
-    (requiredAcceptance.length ? '<p><strong>Required behavior checks · ' + passedAcceptance + ' of ' +
-      requiredAcceptance.length + ' passed</strong><br>A passing linked test establishes the named behavior. Broader responsibility or intent still needs its own current evidence.</p>' :
-      '<p>No required behavior check is linked yet. Structural matching does not establish runtime behavior.</p>') +
+    '%</strong><p>Structural matching does not establish runtime behavior.</p>' +
     (summary.regressed || summary.needsReassessment ? '<p>' + summary.regressed +
       ' regressed · ' + summary.needsReassessment + ' need fresh evidence</p>' : '') +
     changedRuleHtml + (report.warnings ?? []).map(item => '<p class="design-warning">' + esc(item) + '</p>').join('') +
@@ -498,8 +534,7 @@ export function designReportHtml(report, design, catalog) {
     (verdict.status !== 'verified' && report.reconciliation?.compatible !== false
       ? '<button type="button" class="button" data-design-action="follow-up">Generate follow-up prompt</button>' : '') +
     dependencyVerification + results + acceptanceHtml + reproducibilityHtml + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
-      report.executions.length + ')</summary>' + report.executions.map(run => '<p><code>' + esc(run.command) +
-      '</code> · ' + esc(words(run.status)) + ' · ' + esc(run.scope) + ' scope' +
+      report.executions.length + ')</summary>' + orderedExecutions.map(run => '<p>' + esc(executionEvidenceLabel(run)) +
       (run.staleRuleIds?.length ? ' · Rule evidence needs review: ' + esc(run.staleRuleIds.join(', ')) : '') +
       (run.snapshotRevision && run.snapshotRevision !== report.snapshotRevision ? ' · Older source snapshot' : '') +
       '</p>').join('') + '</details>' : '') +
@@ -576,12 +611,13 @@ function toolbar(session) {
     '</small></span><button type="button" class="subtle-button" data-design-remove-recovery="' +
     esc(copy.key) + '">Delete</button></li>').join('');
   return '<div class="design-file-actions">' +
-    '<button type="button" class="button" data-design-action="new">' + icon('file-plus-2', 14) + 'New</button>' +
-    '<button type="button" class="button" data-design-action="open">' + icon('folder-open', 14) + 'Open</button>' +
     '<button type="button" class="button" data-design-action="save">' + icon('save', 14) + 'Save</button>' +
     '<details><summary class="button">' + icon('ellipsis', 14) + 'More</summary><div>' +
+    '<button type="button" data-design-action="new">' + icon('file-plus-2', 14) + 'New design</button>' +
+    '<button type="button" data-design-action="open">' + icon('folder-open', 14) + 'Open design</button>' +
     '<button type="button" data-design-action="save-as">Save As</button>' +
     '<button type="button" data-design-action="duplicate">Duplicate</button>' +
+    '<button type="button" data-design-action="compare-file">Compare with file</button>' +
     '<button type="button" data-design-action="import">Import copy</button>' +
     '<button type="button" data-design-action="export">Download copy</button>' +
     '<button type="button" data-design-action="close">Close design</button></div></details>' +
@@ -597,6 +633,26 @@ function emptyHtml() {
     '<div><button type="button" class="button primary" data-design-action="new">New design</button>' +
     '<button type="button" class="button" data-design-action="open">Open design</button>' +
     '<button type="button" class="button" data-design-action="import">Import copy</button></div></section>';
+}
+
+function alternativeComparisonHtml(comparison) {
+  if (!comparison) return '';
+  const sections = comparison.sections.map(section => {
+    const items = [
+      ...section.added.map(item => 'Added · ' + (item.name || item.operation || item.description || item.id)),
+      ...section.removed.map(item => 'Removed · ' + (item.name || item.operation || item.description || item.id)),
+      ...section.changed.map(item => 'Changed · ' + (item.name || item.operation || item.description || item.id)),
+    ];
+    return '<li><strong>' + esc(words(section.label)) + '</strong><ul>' +
+      items.map(item => '<li>' + esc(item) + '</li>').join('') + '</ul></li>';
+  }).join('');
+  return '<section class="design-alternative-comparison" role="status"><div><strong>' +
+    esc(comparison.left) + ' compared with ' + esc(comparison.right) +
+    '</strong><button type="button" class="icon-button" data-design-action="close-comparison" aria-label="Close alternative comparison">' +
+    icon('x', 14) + '</button></div>' +
+    (comparison.identical ? '<p>No architectural differences. Layout differences are ignored.</p>' :
+      (comparison.intentChanged ? '<p>The design intent also changed.</p>' : '') + '<ul>' + sections + '</ul>') +
+    '</section>';
 }
 
 function mergeCatalog(current, incoming) {
@@ -696,11 +752,13 @@ export async function mountDesignEditor(host, options) {
   let report = null;
   let prompt = '';
   let agentRequest = '';
+  let alternativeComparison = null;
   let purpose = 'implementation';
   let connector = null;
   let drag = null;
   let pan = null;
-  let zoom = session.doc?.layout?.zoom ?? 1;
+  const minimumZoom = () => window.innerWidth <= 640 ? .8 : .55;
+  let zoom = Math.max(minimumZoom(), session.doc?.layout?.zoom ?? 1);
   let graphSize = { width: 940, height: 590 };
   let canvasExpanded = false;
   let toolsExpanded = false;
@@ -735,25 +793,30 @@ export async function mountDesignEditor(host, options) {
     lastModel = null;
   }
 
-  const baseModel = () => {
-    try {
-      return options.project?.(focus?.id ?? 'repository', hierarchy, showAllAreas, projectionLimit,
-        selectedNodeId || selectedEdgeId || selectionPinId) ?? { nodes: [] };
-    }
-    catch { return { nodes: [] }; }
-  };
+  const baseModel = () => options.project?.(focus?.id ?? 'repository', hierarchy, showAllAreas, projectionLimit,
+    selectedNodeId || selectedEdgeId || selectionPinId) ?? { nodes: [] };
+  const projectionGuard = createProjectionGuard({
+    nodes: [], edges: [], allEdges: [], hiddenNodes: 0, hiddenEdges: 0, otherAreaCount: 0,
+  });
+  let projectionError = null;
+  let currentBase = { nodes: [], hiddenNodes: 0, otherAreaCount: 0 };
   let lastModel;
   const model = () => {
-    const base = baseModel();
-    const doc = session.doc;
-    const key = JSON.stringify([
-      mode, filter, selectedEdgeId, searchPage?.loaded, doc.modules, doc.changes, doc.baseline,
-      doc.bindings, doc.referenceApprovals,
-    ]);
-    if (lastModel?.catalog !== catalog || lastModel.base !== base || lastModel.key !== key)
-      lastModel = { catalog, base, key, value: designEditorModel(catalog, doc, mode, base, filter, selectedEdgeId,
-        searchPage?.query === filter.trim() ? Math.max(30, searchPage.loaded) : 30) };
-    return lastModel.value;
+    const result = projectionGuard.run(() => {
+      const base = baseModel();
+      const doc = session.doc;
+      const key = JSON.stringify([
+        mode, filter, selectedEdgeId, searchPage?.loaded, doc.modules, doc.changes, doc.baseline,
+        doc.bindings, doc.referenceApprovals,
+      ]);
+      if (lastModel?.catalog !== catalog || lastModel.base !== base || lastModel.key !== key)
+        lastModel = { catalog, base, key, value: designEditorModel(catalog, doc, mode, base, filter, selectedEdgeId,
+          searchPage?.query === filter.trim() ? Math.max(30, searchPage.loaded) : 30) };
+      currentBase = base;
+      return lastModel.value;
+    });
+    projectionError = result.error;
+    return result.value;
   };
   const edgeReferenceValues = item => (item?.refIds ?? []).map(selectionId => {
     const ref = item.state === 'unchanged'
@@ -781,7 +844,8 @@ export async function mountDesignEditor(host, options) {
     }
     const explicitMembers = [selection.record?.members, selection.members, selection.record?.refIds, selection.refIds]
       .some(value => Array.isArray(value));
-    const directReference = catalogIndex(catalog).refById.has(selectionId) ? [selectionId] : [];
+    const directReference = selection.bindingId ? [selection.bindingId]
+      : catalogIndex(catalog).refById.has(selectionId) ? [selectionId] : [];
     const members = unique([
       ...directReference,
       ...(selection.record?.members ?? []), ...(selection.members ?? []),
@@ -819,7 +883,9 @@ export async function mountDesignEditor(host, options) {
     }
     render();
   };
-  const clearDerived = () => { report = null; prompt = ''; agentRequest = ''; };
+  const clearDerived = () => {
+    report = null; prompt = ''; agentRequest = ''; alternativeComparison = null;
+  };
   const present = (change, redraw = true) => {
     const changed = session.editPresentation(change);
     if (redraw) render();
@@ -933,7 +999,7 @@ export async function mountDesignEditor(host, options) {
     if (!session.doc) return;
     clearDerived();
     mode = session.doc.layout?.mode ?? 'proposed';
-    zoom = session.doc.layout?.zoom ?? 1;
+    zoom = Math.max(minimumZoom(), session.doc.layout?.zoom ?? 1);
     focus = options.idx?.getAny?.(session.doc.layout?.focusId) ?? options.focus;
     if (clearSelection) selectedNodeId = selectedEdgeId = '';
   };
@@ -948,6 +1014,49 @@ export async function mountDesignEditor(host, options) {
     if (redo) redo.disabled = !session.canRedo;
   }
 
+  function chooseAlternativeFile() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.cthru.json,.json';
+    input.hidden = true;
+    document.body.append(input);
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('focus', returned);
+      input.remove();
+    };
+    const returned = () => setTimeout(() => { if (!input.files?.length) finish(); }, 0);
+    input.oncancel = finish;
+    input.onchange = async () => {
+      try {
+        const file = input.files?.[0];
+        if (!file) return;
+        const alternative = validateSerializedDesign((await file.text()).replace(/^\uFEFF/, ''));
+        const compatibility = repositoryCompatibility(
+          session.doc.baseline.repository, alternative.baseline.repository,
+          session.doc.baseline.snapshotRevision === alternative.baseline.snapshotRevision, false,
+        );
+        let confirmed = false;
+        if (compatibility.confirmable) {
+          confirmed = window.confirm('These designs have the same package layout, but no portable repository identity.\n\n' +
+            'Compare them as alternatives for the same repository?');
+          if (!confirmed) throw new DOMException('Design comparison cancelled.', 'AbortError');
+        }
+        alternativeComparison = compareDesignAlternatives(session.doc, alternative, { confirmRepository: confirmed });
+        render();
+        host.querySelector('.design-alternative-comparison')?.scrollIntoView({ block: 'nearest' });
+      } catch (error) {
+        options.onNotice?.(error.message);
+      } finally {
+        finish();
+      }
+    };
+    window.addEventListener('focus', returned);
+    input.click();
+  }
+
   function render() {
     if (dead) return;
     if (!session.doc) {
@@ -958,11 +1067,17 @@ export async function mountDesignEditor(host, options) {
     }
     const design = session.doc;
     const current = model();
+    const projectionDisabled = projectionError
+      ? ' disabled title="Retry the diagram before choosing repository endpoints."' : '';
     const lanes = new Map();
     const flagged = new Map((report?.results ?? []).filter(result => ['conflicting','requires-review'].includes(result.status))
       .map(result => [result.id, words(result.status)]));
-    const positions = { ...defaultDesignPositions(current.nodes), ...(design.layout?.positions ?? {}) };
+    const positions = defaultDesignPositions(current.nodes, design.layout?.positions);
     const selectedNode = current.nodes.find(node => node.id === selectedNodeId);
+    const selectedBoundaries = new Set(selectedNodeId ? [selectedNodeId] : []);
+    if (selectedNode?.implementedId) selectedBoundaries.add(selectedNode.implementedId);
+    for (const node of current.nodes)
+      if (node.implementedId === selectedNodeId) selectedBoundaries.add(node.id);
     const selectedEdge = current.allEdges.find(item => item.id === selectedEdgeId);
     let governedSelection = selectedNode;
     if (selectedEdge && catalog.rules.length) {
@@ -975,7 +1090,9 @@ export async function mountDesignEditor(host, options) {
       })) };
     }
     const width = Math.max(940, ...current.nodes.map(node => (positions[node.id]?.x ?? 0) + 225));
-    const height = Math.max(590, ...current.nodes.map(node => (positions[node.id]?.y ?? 0) + 125));
+    const wires = current.edges.map(item => renderDesignEdge(item, positions, item.id === selectedEdgeId, lanes,
+      (item.changes ?? []).map(change => flagged.get(change.id)).find(Boolean))).join('');
+    const height = Math.max(590, lanes.get('bottom') ?? 0, ...current.nodes.map(node => (positions[node.id]?.y ?? 0) + 125));
     graphSize = { width, height };
     const trail = focus && options.idx ? ancestry(focus, options.idx) : [];
     const edgeQuery = edgeFilter.trim().toLowerCase();
@@ -1011,6 +1128,11 @@ export async function mountDesignEditor(host, options) {
       ? '<aside class="design-warning" role="status"><strong>This design is marked ' + esc(words(design.status)) +
         ', but still needs decisions:</strong><ul>' + readiness.map(item => '<li>' + esc(item) + '</li>').join('') + '</ul></aside>'
       : '';
+    const projectionWarning = projectionError
+      ? '<aside class="design-projection-error" role="alert"><strong>Couldn’t update the diagram.</strong> ' +
+        'Your design edits are still available. <button type="button" class="subtle-button" data-design-action="retry-projection">Retry</button>' +
+        '<details><summary>Technical details</summary><code>' + esc(projectionError.message) + '</code></details></aside>'
+      : '';
     const inspectorHtml = selectedNode ? nodeInspector(selectedNode, design, model().nodes) : selectedEdge
       ? designReferenceInspector(selectedEdge, catalog, design, referenceSelectionFor(selectedEdge), report)
       : '<section class="design-inspector-block"><h3>Proposed changes</h3>' + changesList(design, catalog) + '</section>';
@@ -1030,7 +1152,8 @@ export async function mountDesignEditor(host, options) {
       '<small data-design-revision>Revision ' + design.revision + ' · Author stage ' + esc(authorStageLabel(design.status)) +
       (report?.evidenceVerdict ? ' · ' + esc(verificationTitle(report)) : '') + '</small></div>' +
       toolbar(session) + '</header>' +
-      (session.recoveryWarning ? '<p class="design-warning" role="status">' + esc(session.recoveryWarning) + '</p>' : '') + readinessHtml +
+      (session.recoveryWarning ? '<p class="design-warning" role="status">' + esc(session.recoveryWarning) + '</p>' : '') +
+      readinessHtml + projectionWarning +
       '<div class="design-scope-bar"><nav aria-label="Design area">' +
       trail.map(item => '<button type="button" data-design-focus="' + esc(item.id) + '"' +
         (item.id === focus?.id ? ' aria-current="page"' : '') + '>' + esc(item.title ?? item.record?.name ?? item.id) + '</button>').join('<span>›</span>') +
@@ -1038,11 +1161,11 @@ export async function mountDesignEditor(host, options) {
       (hierarchy === 'structural') + '">Structure</button><button type="button" data-design-hierarchy="semantic" aria-pressed="' +
       (hierarchy === 'semantic') + '"' + (hasSemanticGroups() ? '' : ' disabled title="No agent-defined feature groups have been submitted yet."') +
       '>Features</button></div>' +
-      (baseModel().otherAreaCount ? '<button type="button" class="subtle-button" data-design-action="overview-areas">' +
-        (showAllAreas ? 'Show main areas' : 'Show all areas (+' + baseModel().otherAreaCount + ')') + '</button>' : '') +
-      (baseModel().hiddenNodes && projectionLimit < 200
+      (currentBase.otherAreaCount ? '<button type="button" class="subtle-button" data-design-action="overview-areas">' +
+        (showAllAreas ? 'Show main areas' : 'Show all areas (+' + currentBase.otherAreaCount + ')') + '</button>' : '') +
+      (currentBase.hiddenNodes && projectionLimit < 200
         ? '<button type="button" class="subtle-button" data-design-action="more-nodes">Show ' +
-          Math.min(Number(options.nodeLimit) || 30, 200 - projectionLimit, baseModel().hiddenNodes) + ' more nodes</button>'
+          Math.min(Number(options.nodeLimit) || 30, 200 - projectionLimit, currentBase.hiddenNodes) + ' more nodes</button>'
         : '') +
       '</div><div class="design-command-bar" data-tools-open="' + toolsExpanded + '"><div class="switcher">' +
       MODES.map(value => '<button type="button" data-design-mode="' + value + '" aria-pressed="' +
@@ -1054,8 +1177,9 @@ export async function mountDesignEditor(host, options) {
       icon('undo-2', 14) + 'Undo</button><button type="button" class="button" data-design-action="redo"' +
       (session.canRedo ? '' : ' disabled') + '>' + icon('redo-2', 14) + 'Redo</button>' +
       '<button type="button" class="button" data-design-action="add-module">' + icon('box', 14) + 'Add module</button>' +
-      '<button type="button" class="button" data-design-action="combine-modules">Combine modules</button>' +
-      '<button type="button" class="button" data-design-action="add-dependency">' + icon('arrow-right', 14) + 'Add dependency</button>' +
+      '<details class="design-edit-menu"><summary class="button">More edits</summary><div>' +
+      '<button type="button" data-design-action="combine-modules"' + projectionDisabled + '>Combine modules</button>' +
+      '<button type="button" data-design-action="add-dependency"' + projectionDisabled + '>' + icon('arrow-right', 14) + 'Add dependency</button></div></details>' +
       '<label class="design-search">' + icon('search', 14) + '<input data-design-filter aria-label="Find a module" value="' + esc(filter) +
       '" placeholder="Find a module" aria-describedby="design-search-help"></label><button type="button" class="button" data-design-action="rescan">' +
       icon('refresh-cw', 14) + 'Rescan & verify</button><button type="button" class="button" data-design-action="review-changes">' +
@@ -1079,9 +1203,8 @@ export async function mountDesignEditor(host, options) {
       '<div class="design-canvas-stage" style="width:' + Math.ceil(width * zoom) + 'px;height:' + Math.ceil(height * zoom) + 'px">' +
       '<div class="design-canvas" style="width:' + width + 'px;height:' + height + 'px;transform:scale(' + zoom + ')"><svg width="' + width +
       '" height="' + height + '" aria-label="' + esc(words(mode)) + ' architecture"><defs><marker id="design-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z"></path></marker></defs>' +
-      current.edges.map(item => renderDesignEdge(item, positions, item.id === selectedEdgeId, lanes,
-        (item.changes ?? []).map(change => flagged.get(change.id)).find(Boolean))).join('') + '</svg>' +
-      current.nodes.map(node => renderDesignNode(node, positions[node.id], node.id === selectedNodeId, flagged.get(node.id))).join('') +
+      wires + '</svg>' +
+      current.nodes.map(node => renderDesignNode(node, positions[node.id], selectedBoundaries.has(node.id), flagged.get(node.id))).join('') +
       renderEndpointHandles(selectedEdge?.sourceId === selectedEdge?.targetId ? null : selectedEdge, positions, width, height, zoom) +
       '</div></div></div><div class="design-canvas-foot"><span>' + current.nodes.length + ' modules · ' +
       current.edges.length + ' of ' + current.allEdges.length + ' connections drawn' +
@@ -1092,7 +1215,12 @@ export async function mountDesignEditor(host, options) {
         '<button type="button" class="button" data-design-action="clear-filter">Clear filter</button></div>' : '') + connectionBrowser +
       '</section><aside class="design-sidebar" tabindex="-1">' + sidebarLead +
       designGovernance(design, catalog, governedSelection, report) + designReportHtml(report, design, catalog) + designReconciliationHtml(report, catalog, current) +
+      alternativeComparisonHtml(alternativeComparison) +
       promptHtml(prompt, agentRequest, purpose, session.dirty ? '' : session.filename) + '</aside></div></section>';
+    if (projectionError) {
+      for (const panel of host.querySelectorAll('.design-canvas, .design-selection-inspector, .design-connection-browser'))
+        panel.inert = true;
+    }
     const viewport = host.querySelector('.design-canvas-scroll');
     if (viewport && design.layout.pan) {
       viewport.scrollLeft = design.layout.pan.x;
@@ -1192,7 +1320,20 @@ export async function mountDesignEditor(host, options) {
     const moduleAction = ['retire-module','discard-module','combine-modules'].includes(kind);
     const titleFor = id => nodeTitle(catalog,id,session.doc);
     if (moduleAction) content = moduleActionFields(kind,initial,titleFor,session.doc);
-    else if (kind === 'module') {
+    else if (kind === 'insert-module') {
+      content = '<p class="design-help"><strong>Affected operations</strong><br>' +
+        esc((initial.affected ?? []).join(', ') || 'Selected references') + '</p>' +
+        '<p class="design-help"><strong>Stays direct</strong><br>' +
+        esc((initial.preserved ?? []).join(', ') || 'No other operation on this connection') + '</p>' +
+        referenceChoices +
+        '<input type="hidden" name="sourceId" value="' + esc(initial.sourceId) + '">' +
+        '<input type="hidden" name="targetId" value="' + esc(initial.targetId) + '">' +
+        '<label>Name<input name="name" required autofocus placeholder="Order Service"></label>' +
+        '<label>Expected repository path<input name="path" placeholder="services/order-service"></label>' +
+        '<label>Responsibility<textarea name="responsibility" rows="3" required></textarea></label>' +
+        '<label>Reason for this route<textarea name="description" rows="2"></textarea></label>' +
+        '<p class="design-help">Cthru will record both legs as draft intentions. The new leg stays “unknown” until source evidence establishes its mechanism and contract.</p>';
+    } else if (kind === 'module') {
       const parents = model().nodes.filter(node => PARENT_KINDS.has(node.kind));
       content = '<label>Name<input name="name" required autofocus></label>' +
         '<label>Expected repository path<input name="path" placeholder="packages/order-service"></label>' +
@@ -1235,7 +1376,8 @@ export async function mountDesignEditor(host, options) {
         '<label>Constraints<textarea name="constraints" rows="2">' + esc(initial.constraints ?? '') + '</textarea></label>' +
         '<label>Behaviour to preserve<textarea name="preserve" rows="2">' + esc(initial.preserve ?? '') + '</textarea></label>';
     }
-    const moduleTitles = {'retire-module':'Plan module removal','discard-module':'Delete draft module','combine-modules':'Combine modules'};
+    const moduleTitles = {'retire-module':'Plan module removal','discard-module':'Delete draft module',
+      'combine-modules':'Combine modules','insert-module':'Insert module on selected route'};
     const title = moduleTitles[kind] || (kind === 'module' ? 'Proposed module' : kind === 'redirect' ? 'Redirect references' :
       kind === 'remove' || kind === 'edit-remove' ? 'Remove selected references' :
       kind === 'preserve' || kind === 'edit-preserve' ? 'Keep selected dependencies direct' :
@@ -1246,8 +1388,8 @@ export async function mountDesignEditor(host, options) {
       '<form class="design-popover" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" data-design-form="' +
       (kind === 'module' ? 'new-module' : kind) + '"><h3 id="' + esc(titleId) + '">' + esc(title) + '</h3>' +
       '<p class="design-help">Choose Add or Update to include these fields in the design. Cancel leaves the saved design unchanged.</p>' +
-      content + '<div><button class="button primary">' + (moduleAction ? moduleTitles[kind] : kind.startsWith('edit-') ? 'Update change' :
-        kind === 'redirect' ? 'Redirect' : kind === 'remove' ? 'Remove references' : 'Add change') +
+      content + '<div><button class="button primary">' + (moduleTitles[kind] || (kind.startsWith('edit-') ? 'Update change' :
+        kind === 'redirect' ? 'Redirect' : kind === 'remove' ? 'Remove references' : 'Add change')) +
       '</button><button type="button" class="button" data-design-action="cancel-form">Cancel</button></div></form>');
     const dialog = host.querySelector('.design-popover');
     if (kind === 'combine-modules') {
@@ -1457,11 +1599,12 @@ export async function mountDesignEditor(host, options) {
   async function openDocument(native, file) {
     requireClosedChangeForm();
     const opened = await withCompatibilityCheck(() => native ? session.open() : session.importFile(file));
-    if (!opened) return;
+    if (!opened) return false;
     restoreEditorState();
     render();
     await extendCatalog();
     await verifyActiveDesign();
+    return true;
   }
 
   async function action(name) {
@@ -1474,6 +1617,11 @@ export async function mountDesignEditor(host, options) {
     else if (name === 'save') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(false)) { prompt = ''; agentRequest = ''; render(); } }
     else if (name === 'save-as') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(true)) { clearDerived(); render(); } }
     else if (name === 'duplicate') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.duplicate()) { restoreEditorState(); render(); } }
+    else if (name === 'compare-file') { requireClosedChangeForm(); commitPendingEditorFields(); chooseAlternativeFile(); }
+    else if (name === 'close-comparison') { alternativeComparison = null; render(); }
+    else if (name === 'retry-projection') {
+      projectionError = null; lastModel = null; render();
+    }
     else if (name === 'export') { requireClosedChangeForm(); commitPendingEditorFields(); await session.exportFile(); options.onNotice?.('Download requested. Check your downloads for this revision.'); }
     else if (name === 'close') { requireClosedChangeForm(); commitPendingEditorFields(); if (session.close()) { clearDerived(); render(); } }
     else if (name === 'undo') {
@@ -1520,12 +1668,12 @@ export async function mountDesignEditor(host, options) {
       present(design => { design.layout.zoom = zoom; });
     }
     else if (name === 'zoom-out') {
-      zoom = Math.max(.55, Math.round((zoom - .1) * 10) / 10);
+      zoom = Math.max(minimumZoom(), Math.round((zoom - .1) * 10) / 10);
       present(design => { design.layout.zoom = zoom; });
     }
     else if (name === 'fit') {
       const viewport = host.querySelector('.design-canvas-scroll');
-      if (viewport) zoom = Math.max(.55, Math.min(1, (viewport.clientWidth - 24) / graphSize.width,
+      if (viewport) zoom = Math.max(minimumZoom(), Math.min(1, (viewport.clientWidth - 24) / graphSize.width,
         (viewport.clientHeight - 24) / graphSize.height));
       session.editPresentation(design => { design.layout.zoom = zoom; design.layout.pan = { x: 0, y: 0 }; });
       render();
@@ -1544,6 +1692,24 @@ export async function mountDesignEditor(host, options) {
       revealSelectionInspector();
     }
     else if (name === 'add-module') showForm('module');
+    else if (name === 'insert-module') {
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      const refIds = checkedRefs();
+      if (!item || !refIds.length) return options.onNotice?.('Select at least one operation to route through the new module.');
+      if (!confirmHiddenReferenceSelection()) return;
+      const selected = refIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
+      const sourceIds = unique(selected.map(ref => ref.sourceId));
+      const targetIds = unique(selected.map(ref => ref.targetId));
+      if (sourceIds.length !== 1 || targetIds.length !== 1 || !targetIds[0])
+        return options.onNotice?.('Insert a module on references that share one established source and target.');
+      const affected = selected.map(ref => ref.operation || dependencyReferenceLabel(ref));
+      const preserved = edgeReferenceValues(item).filter(id => !refIds.includes(id))
+        .map(id => originalRef(catalog, session.doc, id))
+        .filter(Boolean).map(ref => ref.operation || dependencyReferenceLabel(ref));
+      showForm('insert-module', {
+        refIds, sourceId: sourceIds[0], targetId: targetIds[0], affected, preserved,
+      });
+    }
     else if (name === 'combine-modules') showForm('combine-modules',{
       moduleIds:model().nodes.some(n=>n.id===selectedNodeId && isModuleBoundary(n)) ? [selectedNodeId] : [],
     });
@@ -1638,6 +1804,16 @@ export async function mountDesignEditor(host, options) {
     .catch(error => options.onNotice?.(error.message));
   const activate = async event => {
     selectionGeneration++;
+    const planCommand = event.target.closest('[data-plan-command]');
+    if (planCommand) {
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      if (!item) return;
+      const selected = new Set([planCommand.dataset.refId]);
+      referenceSelections.set(item.id, selected);
+      for (const box of host.querySelectorAll('input[name="design-ref"]'))
+        box.checked = selected.has(box.value);
+      return action(planCommand.dataset.planCommand === 'preserve' ? 'preserve-references' : 'redirect');
+    }
     const operation = event.target.closest('[data-plan-id]');
     if (operation) {
       const boxes = [...host.querySelectorAll('input[name="design-ref"]')];
@@ -1649,6 +1825,8 @@ export async function mountDesignEditor(host, options) {
         filter.dispatchEvent(new Event('input', { bubbles: true }));
       }
       for (const box of boxes) box.checked = box === selected;
+      for (const box of host.querySelectorAll('input[name="design-plan-ref"]'))
+        box.checked = box.value === operation.dataset.planId;
       selected.dispatchEvent(new Event('change', { bubbles: true }));
       selected.focus();
       return;
@@ -1959,6 +2137,29 @@ export async function mountDesignEditor(host, options) {
       selectedNodeId = change.targetId || '';
       mode = 'proposed';
       render();
+    } else if (kind === 'insert-module') {
+      const refIds = formRefIds();
+      const refs = refIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
+      const sourceId = value(form, 'sourceId'), targetId = value(form, 'targetId');
+      const id = uid('proposed');
+      const module = {
+        id, name: value(form, 'name'), responsibility: value(form, 'responsibility'), notes: '',
+        ...(value(form, 'path') ? { path: value(form, 'path') } : {}),
+      };
+      const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
+      const position = nextDesignPosition(model().nodes, session.doc.layout.positions);
+      ensureAvailable(session.doc, refIds);
+      mutate(design => {
+        captureBaseline(design, catalog, [...refIds, sourceId, targetId], { parallel: true });
+        insertModuleOnRoute(design, {
+          module, position, refIds, sourceId, targetId,
+          operation: operations.length === 1 ? operations[0] : '',
+          description: value(form, 'description'),
+        });
+      });
+      selectedNodeId = id;
+      mode = 'proposed';
+      render();
     } else if (kind === 'new-module') {
       const id = uid('proposed');
       const position = nextDesignPosition(model().nodes, session.doc.layout.positions);
@@ -2088,7 +2289,16 @@ export async function mountDesignEditor(host, options) {
   };
 
   const onChange = async event => {
-    if (event.target.matches('input[name="design-ref"]')) {
+    if (event.target.matches('input[name="design-plan-ref"]')) {
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      if (item) {
+        const selected = referenceSelectionFor(item);
+        if (event.target.checked) selected.add(event.target.value);
+        else selected.delete(event.target.value);
+        render();
+        revealSelectionInspector();
+      }
+    } else if (event.target.matches('input[name="design-ref"]')) {
       const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
       if (item) referenceSelections.set(item.id, new Set(checkedRefs()));
       updateReferenceSelectionControls(event.target.closest('fieldset'));
@@ -2265,7 +2475,7 @@ export async function mountDesignEditor(host, options) {
       }
       return;
     }
-    const position = session.doc.layout.positions[node.dataset.designNode] ?? defaultDesignPositions(model().nodes)[node.dataset.designNode];
+    const position = defaultDesignPositions(model().nodes, session.doc.layout.positions)[node.dataset.designNode];
     drag = {
       id: node.dataset.designNode, x: event.clientX, y: event.clientY, left: position.x, top: position.y, moved: false,
     };
@@ -2346,6 +2556,18 @@ export async function mountDesignEditor(host, options) {
   host.addEventListener('pointerup', onPointerUp);
   host.addEventListener('scroll', onScroll, true);
   window.addEventListener('beforeunload', onBeforeUnload);
+  let resizeFrame = 0;
+  const onResize = () => {
+    if (resizeFrame) cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      if (!dead && zoom < minimumZoom()) {
+        zoom = minimumZoom();
+        render();
+      }
+    });
+  };
+  window.addEventListener('resize', onResize);
   const cancelPointer = () => { drag = pan = connector = null; };
   host.addEventListener('pointercancel', cancelPointer);
   selectExternalItem(options.selected);
@@ -2368,6 +2590,8 @@ export async function mountDesignEditor(host, options) {
       host.removeEventListener('pointerup', onPointerUp);
       host.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('resize', onResize);
+      if (resizeFrame) cancelAnimationFrame(resizeFrame);
       host.removeEventListener('pointercancel', cancelPointer);
       clearTimeout(scrollTimer);
       if (!options.filesFor) session.dispose();
@@ -2391,8 +2615,12 @@ export async function mountDesignEditor(host, options) {
     },
     hasUnsavedChanges: () => session.dirty || popoverModified(),
     dismissForm: () => closePopover(false),
+    commitFields: () => commitPendingEditorFields(),
     getDesign: () => clone(session.doc),
-    importFile: file => openDocument(false, file),
+    importFile(file, confirmed) {
+      if (confirmed) confirmedComparisons.add(comparisonKey(confirmed));
+      return openDocument(false, file);
+    },
     getComparisonPlan: () => session.doc ? { design: session.doc, comparisonReport: report } : null,
     startModule(initial = {}) {
       if (!session.doc)

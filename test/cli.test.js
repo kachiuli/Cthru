@@ -133,6 +133,7 @@ test('submit refuses contract records that an older viewer would silently discar
 });
 
 test('a shell agent can find nodes, inspect later source lines and save an authorized rule through the browser service', async (t) => {
+  // Arrange enough files and source lines to force real pagination through the public CLI.
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-shell-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const repo = path.join(tmp, 'subject');
@@ -163,6 +164,7 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   };
   const cmd = async (...args) =>
     JSON.parse((await exec(process.execPath, [cli, ...args], { cwd: repo, env })).stdout);
+  // Phase 1: locate the running viewer and preserve a selected symbol in its shareable URL.
   const located = await cmd('viewer', '.');
   assert.equal(located.root, workspace.state().snapshot.root);
   const page = await cmd('snapshot', '--query', 'persistRoom', '--kind', 'symbol');
@@ -177,6 +179,7 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal(queueFragment.get('view'), 'investigations');
   assert.equal(queueFragment.get('selection'), page.items[0].id);
   await assert.rejects(cmd('viewer', '.', '--selection', 'group:missing'), /missing from the current workspace/);
+  // Phase 2: retrieve later repository, selection and investigation pages without a full-state transfer.
   const laterPage = await cmd('snapshot', '--kind', 'file', '--offset', '40', '--limit', '10');
   assert.equal(laterPage.total, 56);
   assert.equal(laterPage.returned, 10);
@@ -221,6 +224,7 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   const tail = await cmd('search', 'persistRoom', '--file', 'entry.js', '--start', '201');
   assert.equal(tail.matches[0].line, 214);
   assert.equal(tail.nextLine, null);
+  // Phase 3: preview and save the same rule file the browser will read, guarded by state revision.
   const ruleFile = path.join(tmp, 'rooms.yaml');
   await writeFile(
     ruleFile,
@@ -243,6 +247,7 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
     return true;
   });
 
+  // Phase 4: submit one source-backed role and observe the lightweight browser update contract.
   const nodeId = page.items[0].id;
   const fileId = context.selection.fileIds[0];
   const updateFile = path.join(tmp, 'agent-update.json');
@@ -279,6 +284,7 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   assert.equal(workspace.state().snapshot.scannedAt, scannedAt);
   const full = await updates('sha256:obsolete');
   assert.equal(full.snapshot.revision, located.snapshotRevision);
+  // Phase 5: source drift marks the role stale; an explicit retraction removes it from CLI and browser state.
   await writeFile(
     path.join(repo, 'entry.js'),
     '\n'.repeat(213) + 'export function persistRoom(room) { return room.key; }\n'

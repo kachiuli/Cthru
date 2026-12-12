@@ -1,4 +1,4 @@
-import { action, badge, button, cats, esc, icon, moduleLoadLabel, words } from "./items.js";
+import { action, badge, button, cats, esc, icon, moduleLoadLabel, words, selectionTitle } from "./items.js";
 import { maintenancePresentation } from "./poteto-maintenance.ts";
 import { dependencyBindingLabel, dependencyTypeLabel } from "../dependency-description.js";
 
@@ -13,7 +13,7 @@ export function ruleSelection(item, idx) {
   const files = sources.map(id => idx.getAny(id)?.file ? [idx.getAny(id).file.id] : idx.filesForNode(id));
   const complete = files.length && files.every(ids => ids.length);
   return {
-    title: item.title, connection,
+    title: selectionTitle(item, idx), connection,
     ids: complete ? [...new Set(files.flat())] : [],
     targets: connection ? [...new Set(records.flatMap(r => idx.filesForNode(r?.targetId)))] : [],
   };
@@ -644,7 +644,7 @@ export async function openRuleEditor({
   const projectEdit = entry ? entry.source === 'project' : Boolean(view.potetoProject?.profile);
   dialog.innerHTML = `<form class="rule-editor" method="dialog">
     <header class="panel-head"><div><span class="eyebrow">Poteto requirement</span><h2>${esc(title)}</h2></div>${button("Close", "close", "x")}</header>
-    <div class="editor-grid"><div class="editor-source">${!raw && !entry ? `<details class="rule-starter" open>
+    <div class="editor-grid"><div class="editor-source"><div class="rule-decision" role="status"></div>${!raw && !entry ? `<details class="rule-starter" open>
     <summary>Write a requirement</summary>
     <p class="quiet">${selection ? esc(selection.title) : 'Repository-wide · JavaScript and TypeScript files'}
       ${selection && !ready ? '<strong>Choose include paths. The selection is empty, unavailable or too large to list.</strong>' : ''}
@@ -666,12 +666,31 @@ export async function openRuleEditor({
   const previewRegion = form.querySelector(".editor-preview");
   const previewButton = form.querySelector('[data-editor-action="preview"]');
   const saveButton = form.querySelector('button[type="submit"]');
+  const decision = form.querySelector('.rule-decision');
+  function describeScope(result) {
+    const starter = form.querySelector('.rule-starter:not([hidden])');
+    const targetsText = targets.length ? ' · ' + targets[0].path + (targets.length > 1 ? ' and ' + (targets.length - 1) + ' more' : '') + ' shown for context' : '';
+    if (result) {
+      const change = result.comparedWithSaved ? ' · +' + result.added.length + ' / −' + result.removed.length : '';
+      const first = result.findings?.[0];
+      const kind = result.checkKind === 'forbid-import' ? 'Runtime import check' : result.checkKind ? 'Requires investigation' : 'Guidance only';
+      decision.textContent = kind + ' · Applies to ' + fileCount(result.included.length) + change +
+        (first ? ' · ' + first.message : '') + targetsText;
+    } else if (starter) {
+      const sources = splitPaths(form.elements.draftPaths.value);
+      const check = splitPaths(form.elements.draftTargets.value).length ? 'Runtime import check' : 'Guidance only';
+      decision.textContent = check + ' · ' + (sources.length ? 'Include ' + sources[0] +
+        (sources.length > 1 ? ' and ' + (sources.length - 1) + ' more' : '') : 'Choose include paths') + targetsText;
+    } else decision.textContent = 'Preview the YAML to check which files this rule governs.';
+  }
+  describeScope();
   const requestData = (value) => ({ raw: value, name: entry?.name });
   let previewGeneration = 0;
   let previewResult = null;
   let previewDependencyPage = 0;
 
   function showPreview(result) {
+    describeScope(result);
     previewResult = result;
     saveButton.disabled = false;
     saveButton.title = '';
@@ -735,6 +754,7 @@ export async function openRuleEditor({
   saveButton.disabled = true;
   saveButton.title = 'Preview the current scope before saving.';
   function markPreviewStale() {
+    describeScope();
     form.dataset.dirty = String(textarea.value !== original);
     previewGeneration += 1;
     previewResult = null;

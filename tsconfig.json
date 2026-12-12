@@ -21,8 +21,10 @@
     "src/scan-progress.js",
     "src/scanner-version.js",
     "src/web/map-history.js",
+    "src/web/dependency-comparison.js",
     "src/web/**/*.ts",
     "src/verification-record.js",
+    "src/verification.types.ts",
     "src/viewer-link.js",
     "src/server/browser-state.js",
     "src/server/browser-state.types.ts"

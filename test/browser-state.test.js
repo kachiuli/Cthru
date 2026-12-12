@@ -4,7 +4,19 @@ import test from 'node:test';
 import { browserDetail, compactBrowserState } from '../src/server/browser-state.js';
 import { createApp } from '../src/server/http.js';
 import { ancestry, applyBrowserDetail, buildIndex } from '../src/web/items.js';
+import { splitDependencyReferenceBindings } from '../src/dependency-description.js';
 import { projectGraph } from '../src/web/graph.js';
+
+test('Explore and Design select the same imported name even when a statement contains aliases and types', () => {
+  const shared = { ...edge, bindings: [
+    { imported: 'save', local: 'save' },
+    { imported: 'get', local: 'readReceipt' },
+    { imported: 'Receipt', local: 'Receipt', typeOnly: true },
+  ] };
+  const summary = compactBrowserState({ ...state, snapshot: { ...state.snapshot, edges: [shared] } });
+  const ids = record => splitDependencyReferenceBindings(record).map(ref => ref.id);
+  assert.deepEqual(ids(summary.snapshot.edges[0]), ids(shared));
+});
 
 const symbol = {
   id: 'symbol:load', name: 'load', qualifiedName: 'Reader.load', kind: 'method',
@@ -52,7 +64,10 @@ test('compact browser state preserves navigation identities and completeness wit
   assert.equal(compact.snapshot.edges.length, state.snapshot.edges.length);
   assert.equal(file.symbols.length, 0);
   assert.deepEqual(compact.snapshot.coverage, state.snapshot.coverage);
-  assert.equal(compact.verificationRuns, state.verificationRuns);
+  assert.deepEqual(compact.verificationRuns, state.verificationRuns);
+  assert.deepEqual(compact.verificationHistory, {
+    total: 1, returned: 1, nextOffset: null, hasMore: false, limit: 20,
+  });
   assert.equal(file.symbolCount, 1);
   assert.equal(file.exportCount, 1);
   assert.equal(compactEdge.id, edge.id);
@@ -62,6 +77,30 @@ test('compact browser state preserves navigation identities and completeness wit
   assert.equal(compactEdge.conditionContext, undefined);
   assert.equal(compact.browser.staged, true);
   assert.ok(JSON.stringify(compact).length < JSON.stringify(state).length);
+});
+
+test('compact browser state pages bulky execution history without pruning persisted evidence', () => {
+  const fixture = structuredClone(state);
+  fixture.verificationRuns = Array.from({ length: 1000 }, (_, index) => ({
+    id: `verification:${index}`,
+    command: `node test-${index}.mjs`,
+    status: index % 7 ? 'passed' : 'failed',
+    summary: 'x'.repeat(800),
+    scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+    testCases: Array.from({ length: 10 }, (__, caseIndex) => ({
+      id: `case:${index}:${caseIndex}`, title: `Case ${caseIndex}`, status: 'passed',
+      fileId: 'file:reader', detail: 'y'.repeat(200),
+    })),
+  }));
+  const compact = compactBrowserState(fixture);
+  assert.deepEqual(compact.verificationRuns.map(run => run.id),
+    fixture.verificationRuns.slice(-20).map(run => run.id));
+  assert.deepEqual(compact.verificationHistory, {
+    total: 1000, returned: 20, nextOffset: 20, hasMore: true, limit: 20,
+  });
+  const fullBytes = Buffer.byteLength(JSON.stringify(fixture));
+  const compactBytes = Buffer.byteLength(JSON.stringify(compact));
+  assert.ok(compactBytes < fullBytes / 20, `${compactBytes} should be below 5% of ${fullBytes}`);
 });
 
 test('compact browser state accepts summarized rule relationships and compacts detailed ones', () => {
@@ -211,4 +250,35 @@ test('browser endpoints share one compact snapshot and bounded detail service', 
   });
   assert.equal(staleResponse.status, 409);
   assert.equal((await staleResponse.json()).code, 'SNAPSHOT_STALE');
+});
+
+test('workspace updates keep execution history bounded when the structural snapshot is reused', async (t) => {
+  const fixture = structuredClone(state);
+  fixture.verificationRuns = Array.from({ length: 45 }, (_, index) => ({
+    id: `verification:${index}`, status: 'passed', summary: 'x'.repeat(200),
+  }));
+  const workspace = {
+    state: () => fixture,
+    guard: () => {},
+    reloadRules: async () => {},
+  };
+  const server = createApp(workspace);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/updates`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      repositoryId: fixture.repositoryId,
+      revision: fixture.snapshot.revision,
+      browser: true,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const updates = await response.json();
+  assert.equal(updates.snapshot, undefined);
+  assert.equal(updates.verificationRuns.length, 20);
+  assert.deepEqual(updates.verificationHistory, {
+    total: 45, returned: 20, nextOffset: 20, hasMore: true, limit: 20,
+  });
 });

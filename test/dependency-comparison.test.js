@@ -19,7 +19,7 @@ const names = id => ({
   'proposed:order-service': 'Order Service',
 })[id] ?? id;
 
-test('one comparison model preserves an operation while redirecting its neighbor', () => {
+test('Checkout sends orders through Order Service and still reads receipts directly from Storage', () => {
   const design = {
     bindings: {},
     changes: [
@@ -49,7 +49,7 @@ test('one comparison model preserves an operation while redirecting its neighbor
     actionAttributes: row => ({ 'data-ref': row.id }) }), /Keep receipt retrieval direct/);
 });
 
-test('missing plans and evidence stay explicit', () => {
+test('An operation without a plan or evidence shows that it has not been evaluated', () => {
   const [row] = dependencyComparisonRows([receipt], { titleOf: names,
     noDecisionLabel: 'Open Design to plan a change' });
   assert.equal(row.proposed, 'Open Design to plan a change');
@@ -57,7 +57,7 @@ test('missing plans and evidence stay explicit', () => {
   assert.equal(row.verification.status, 'not-evaluated');
 });
 
-test('conflicting instructions are visible instead of choosing one', () => {
+test('Two instructions for the same receipt route show a conflict', () => {
   const [row] = dependencyComparisonRows([receipt], {
     titleOf: names,
     design: { bindings: {}, changes: [
@@ -70,7 +70,7 @@ test('conflicting instructions are visible instead of choosing one', () => {
   assert.equal(row.verification.status, 'requires-review');
 });
 
-test('verification follows the design requirement when redirect evidence has no reference list', () => {
+test('The order redirect shows its verification result even when the report lists no imports', () => {
   const design = { bindings: {}, changes: [{
     id: 'redirect:order', kind: 'redirect', refIds: [order.id],
     targetId: 'proposed:order-service',
@@ -89,7 +89,7 @@ test('verification follows the design requirement when redirect evidence has no 
   assert.equal(row.proposed, 'Checkout → Order Service');
 });
 
-test('baseline and missing-reference evidence keep removals and preserved routes inspectable', () => {
+test('A removed order route and a missing receipt route remain available for review', () => {
   const design = { bindings: {}, changes: [
     { id: 'remove:order', kind: 'remove', refIds: [order.id] },
     { id: 'preserve:receipt', kind: 'preserve', refIds: [receipt.id] },
@@ -108,7 +108,7 @@ test('baseline and missing-reference evidence keep removals and preserved routes
   assert.equal(rows[1].verification.status, 'conflicting');
 });
 
-test('a reconciled current reference inherits its baseline decision without hiding missing endpoints', () => {
+test('A renamed import keeps its planned redirect and flags a missing destination', () => {
   const current = { ...order, id: 'edge:order-current' };
   const design = { bindings: {}, changes: [{
     id: 'redirect:order', kind: 'redirect', refIds: [order.id], targetId: 'proposed:missing-service',
@@ -122,7 +122,7 @@ test('a reconciled current reference inherits its baseline decision without hidi
   assert.equal(row.proposed, 'Checkout → Unresolved target');
 });
 
-test('reassigned IDs follow the matched operation, including when two IDs swap', () => {
+test('When import IDs swap, orders still move and receipts stay direct', async t => {
   const newReceipt = { ...receipt, id: order.id };
   const newOrder = { ...order, id: receipt.id };
   const design = { changes: [
@@ -133,20 +133,47 @@ test('reassigned IDs follow the matched operation, including when two IDs swap',
     [order.id]: { status: 'matched', id: newOrder.id },
     [receipt.id]: { status: 'matched', id: newReceipt.id },
   };
-  for (const binding of [{ reconciliation: { refs } }, { design: {
-    ...design, bindings: { [order.id]: newOrder.id, [receipt.id]: newReceipt.id },
-  } }]) {
+  const decisions = {
+    'The rescan matches each import to its original operation': { reconciliation: { refs } },
+    'The user manually pairs the old and new imports': {
+      design: { ...design, bindings: { [order.id]: newOrder.id, [receipt.id]: newReceipt.id } },
+    },
+  };
+  for (const [scenario, binding] of Object.entries(decisions)) await t.test(scenario, () => {
     const rows = dependencyComparisonRows([newReceipt, newOrder, { reference: order, baselineSelection: true }], {
       design, ...binding, titleOf: names,
       verificationResults: [{ id: 'redirect', status: 'outstanding' }, { id: 'keep', status: 'implemented' }],
     });
-    assert.deepEqual(rows.map(row => [row.status, row.verification.status]), [
-      ['preserved', 'implemented'], ['redirected', 'outstanding'], ['redirected', 'outstanding'],
-    ]);
+    const [receiptRoute, orderRoute, baselineOrder] = rows;
+    assert.equal(receiptRoute.operation, 'GET /receipts/:id');
+    assert.equal(receiptRoute.current, 'Checkout → Storage');
+    assert.equal(receiptRoute.proposed, receiptRoute.current);
+    assert.equal(receiptRoute.status, 'preserved');
+    assert.equal(receiptRoute.preserve, 'Keep this route unchanged');
+    assert.equal(receiptRoute.verification.status, 'implemented');
+    for (const row of [orderRoute, baselineOrder]) {
+      assert.equal(row.operation, 'POST /orders');
+      assert.equal(row.current, 'Checkout → Storage');
+      assert.equal(row.proposed, 'Checkout → Order Service');
+      assert.equal(row.status, 'redirected');
+      assert.equal(row.verification.status, 'outstanding');
+    }
+  });
+});
+
+test('The table offers a separate plan action for each operation', () => {
+  const rows = dependencyComparisonRows([order, receipt], { titleOf: names });
+  const html = renderDependencyComparison(rows, {
+    planAction: row => '<button data-ref="' + row.id + '">Plan this operation</button>',
+  });
+  assert.match(html, /<th>Operation<\/th><th>Current route<\/th><th>Proposed route<\/th>/);
+  for (const ref of [order, receipt]) {
+    const row = html.split('</tr>').find(tr => tr.includes(ref.operation));
+    assert.ok(row.includes('data-ref="' + ref.id + '"'), ref.operation + ' should open its own plan');
   }
 });
 
-test('several unrelated verification results never collapse into one clean status', () => {
+test('A passing check and an outstanding check appear as mixed results', () => {
   const [row] = dependencyComparisonRows([receipt], {
     titleOf: names,
     verificationResults: [
@@ -160,7 +187,7 @@ test('several unrelated verification results never collapse into one clean statu
   assert.equal(row.verification.resultId, undefined);
 });
 
-test('a conflicting reused identity does not attach a baseline plan to an unrelated current edge', () => {
+test('A new operation that reuses an old ID does not inherit the old redirect', () => {
   const design = { bindings: {}, changes: [{
     id: 'redirect:order', kind: 'redirect', refIds: [order.id], targetId: 'proposed:order-service',
   }] };

@@ -470,7 +470,8 @@ test('an extracted aggregate leads with named members before contract or technic
   assert.ok(html.indexOf('submitOrder') < html.indexOf('No contract attached to this dependency'));
   assert.ok(html.indexOf('submitOrder') < html.indexOf('Technical dependency details'));
   assert.match(html, /Dependency plan/);
-  assert.match(html, /Checkout to Storage/);
+  assert.match(html, /<h2 tabindex="-1">checkout\.js uses storage\.js<\/h2>/);
+  assert.doesNotMatch(html, /Keep Keep/);
   assert.match(html, /Order Service/);
   assert.doesNotMatch(html, /proposed:order-service/);
   assert.match(html, /Keep receipt retrieval direct/);

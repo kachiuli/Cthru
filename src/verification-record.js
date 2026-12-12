@@ -1,56 +1,10 @@
-/** @typedef {'passed' | 'failed' | 'errored' | 'cancelled'} VerificationStatus */
-/** @typedef {'passed' | 'failed' | 'skipped' | 'todo'} VerificationCaseStatus */
-
-/** @typedef {{total:number, passed:number, failed:number, skipped:number, todo:number}} VerificationCounts */
-/** @typedef {{kind:'repository'|'files', fileIds:readonly string[], ruleIds:readonly string[], ruleFingerprints?:Readonly<Record<string,string>>, nodeId:string|undefined, label:string|undefined}} VerificationScope */
-/**
- * @typedef {object} VerificationRecord
- * @property {1} schemaVersion
- * @property {string} id
- * @property {string} repositoryId
- * @property {string} snapshotRevision
- * @property {string} command
- * @property {VerificationStatus} status
- * @property {VerificationScope} scope
- * @property {string | undefined} summary
- * @property {string | undefined} sourceUrl
- * @property {string | undefined} sourceCommit
- * @property {VerificationCounts | undefined} counts
- * @property {readonly VerificationCase[]} testCases
- * @property {string | undefined} startedAt
- * @property {string | undefined} completedAt
- * @property {number | undefined} durationMs
- * @property {number | undefined} exitCode
- * @property {string} importedAt
- * @property {string} importedStateRevision
- * @property {readonly string[]} [staleRuleIds] Transient current-state annotation.
- * @property {readonly string[]} [untrackedRuleIds] Transient annotation for older records.
- * @property {boolean} [staleSnapshot] Transient current-state annotation.
- * @property {boolean} [stale] Transient current-state annotation.
- */
-/**
- * @typedef {object} VerificationContext
- * @property {string} repositoryId
- * @property {string} snapshotRevision
- * @property {string} stateRevision
- * @property {ReadonlySet<string>} fileIds
- * @property {ReadonlySet<string>} ruleIds
- * @property {ReadonlyMap<string, string>} [ruleFingerprints]
- * @property {(nodeId:string) => readonly string[] | null} resolveNodeFileIds
- * @property {ReadonlyMap<string, number>} [fileLineCounts]
- * @property {(id:string) => object | null} [resolveEvidenceLink]
- */
-/**
- * @typedef {object} VerificationCase
- * @property {string} id
- * @property {string} title
- * @property {string} fileId
- * @property {VerificationCaseStatus} status
- * @property {number | undefined} startLine
- * @property {number | undefined} endLine
- * @property {number | undefined} durationMs
- * @property {string | undefined} evidenceLinkId
- */
+/** @typedef {import('./verification.types.js').VerificationStatus} VerificationStatus */
+/** @typedef {import('./verification.types.js').VerificationCaseStatus} VerificationCaseStatus */
+/** @typedef {import('./verification.types.js').VerificationCounts} VerificationCounts */
+/** @typedef {import('./verification.types.js').VerificationScope} VerificationScope */
+/** @typedef {import('./verification.types.js').VerificationRecord} VerificationRecord */
+/** @typedef {import('./verification.types.js').VerificationContext} VerificationContext */
+/** @typedef {import('./verification.types.js').VerificationCase} VerificationCase */
 
 const STATUSES = new Set(['passed', 'failed', 'errored', 'cancelled']);
 const CASE_STATUSES = new Set(['passed', 'failed', 'skipped', 'todo']);

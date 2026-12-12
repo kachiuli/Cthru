@@ -1,19 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createApp } from '../src/server/http.js';
 import { checkoutDirectory, createWorkspace } from '../src/server/workspace.js';
 import { authorityPassageFingerprint } from '../src/server/poteto-project.js';
+import { temporaryDirectory, temporarySubject } from '../scripts/temporary-subject.mjs';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 
 test('explicit repair archives a missing structural snapshot and keeps interpretations stale', async t => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-workspace-repair-'));
-  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const temporary = await temporaryDirectory(t, 'cthru-workspace-repair-');
   const repository = path.join(temporary, 'subject');
   const storage = path.join(temporary, 'workspace');
   await mkdir(repository);
@@ -55,8 +54,7 @@ test('explicit repair archives a missing structural snapshot and keeps interpret
 });
 
 test('a content-identical rescan invalidates Git-dependent design context', async t => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-git-refresh-'));
-  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const temporary = await temporaryDirectory(t, 'cthru-design-git-refresh-');
   const repository = path.join(temporary, 'subject');
   await mkdir(path.join(repository, '.git'), { recursive: true });
   await writeFile(path.join(repository, '.git', 'config'), '[remote "origin"]\nurl = https://github.com/example/first.git\n');
@@ -97,8 +95,7 @@ test('a content-identical rescan invalidates Git-dependent design context', asyn
 });
 
 test('local rule authority tracks the cited passage across save, refresh and reopen', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-workspace-authority-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await temporaryDirectory(t, 'cthru-workspace-authority-');
   const repo = path.join(dir, 'subject'), store = path.join(dir, 'workspace');
   await mkdir(path.join(repo, '.poteto'), { recursive: true });
   await writeFile(path.join(repo, '.poteto/project.yaml'), 'schemaVersion: 1\nprojectId: checkout\nauthority: [README.md]\n');
@@ -122,8 +119,7 @@ test('local rule authority tracks the cited passage across save, refresh and reo
 });
 
 test('scan settings retain inventory, distinguish parse limits, and survive refresh and reopen', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'cthru-scan-settings-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await temporaryDirectory(t, 'cthru-scan-settings-');
   const repo = path.join(dir, 'subject');
   await mkdir(repo);
   await writeFile(path.join(repo, 'entry.ts'), 'export const id = 1;');
@@ -145,6 +141,67 @@ test('scan settings retain inventory, distinguish parse limits, and survive refr
   const reopened = createWorkspace(store);
   await reopened.initialize(repo);
   assert.equal(reopened.state().snapshot.revision, second.snapshot.revision);
+});
+
+test('an invalid Poteto profile retains the last map and reviewed scan settings', async t => {
+  const { root: temporary, repository } = await temporarySubject(t, 'cthru-invalid-profile-');
+  await mkdir(path.join(repository, '.poteto'), { recursive: true });
+  await mkdir(path.join(repository, 'apps'));
+  await mkdir(path.join(repository, 'lib'));
+  await writeFile(path.join(repository, 'apps', 'app.ts'), 'export const app = true;\n');
+  await writeFile(path.join(repository, 'lib', 'hidden.ts'), 'export const hidden = true;\n');
+  const profile = path.join(repository, '.poteto', 'project.yaml');
+  await writeFile(profile, 'schemaVersion: 1\nprojectId: retained-scope\nscan:\n  budgetMiB: 96\n  scope: [apps/**]\n');
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  const first = await workspace.scan(repository);
+  assert.deepEqual(first.snapshot.scanSettings, { budgetMiB: 96, scope: ['apps/**'] });
+  assert.deepEqual([first.snapshot.coverage.parsedFiles, first.snapshot.coverage.excludedFiles], [1, 1]);
+
+  await writeFile(profile, 'schemaVersion: [\n');
+  await writeFile(path.join(repository, 'apps', 'added.ts'), 'export const newFile = true;\n');
+  await assert.rejects(workspace.scan(repository, { scope: ['**'] }), { code: 'POTETO_PROFILE_INVALID' });
+  const retained = await workspace.refresh();
+  assert.ok(retained.ruleErrors.some(message => message.includes('last valid map')));
+  assert.equal(retained.snapshot.revision, first.snapshot.revision);
+  assert.deepEqual(retained.snapshot.scanSettings, { budgetMiB: 96, scope: ['apps/**'] });
+  assert.deepEqual([retained.snapshot.coverage.parsedFiles, retained.snapshot.coverage.excludedFiles], [1, 1]);
+
+  await writeFile(profile, 'schemaVersion: 1\nprojectId: retained-scope\nscan:\n  scope: [lib/**]\n');
+  const repaired = await workspace.refresh();
+  assert.equal(repaired.potetoProject.errors.length, 0);
+  assert.deepEqual(repaired.snapshot.scanSettings.scope, ['lib/**']);
+  assert.equal(repaired.snapshot.coverage.excludedFiles, 2);
+
+  await rm(profile);
+  const removed = await workspace.refresh();
+  assert.equal(removed.potetoProject.present, false);
+  assert.equal(removed.potetoProject.profile, null);
+  assert.equal(removed.ruleErrors.length, 0);
+});
+
+test('a damaged recent-checkout pointer cannot block an explicit open or the server lock', async t => {
+  const temporary = await temporaryDirectory(t, 'cthru-last-pointer-');
+  const repository = path.join(temporary, 'subject');
+  const storage = path.join(temporary, 'workspace');
+  await mkdir(repository);
+  await mkdir(storage);
+  await writeFile(path.join(repository, 'app.js'), 'export const ready = true;\n');
+  await writeFile(path.join(storage, 'last.json'), '{broken');
+  const workspace = createWorkspace(storage);
+  const release = await workspace.acquireServerLock();
+  await release();
+  await assert.rejects(workspace.initialize(), { code: 'RECENT_PROJECT_INVALID' });
+  assert.equal(await readFile(path.join(storage, 'last.json'), 'utf8'), '{broken');
+  await workspace.initialize(repository);
+  assert.equal(workspace.state().snapshot.root, await realpath(repository));
+  assert.equal(await readFile(path.join(storage, 'last.json'), 'utf8'), JSON.stringify({ root: workspace.state().snapshot.root }));
+
+  await writeFile(path.join(storage, 'last.json'), '{}');
+  const invalidShape = createWorkspace(storage);
+  await assert.rejects(invalidShape.initialize(), { code: 'RECENT_PROJECT_INVALID' });
+  assert.equal(await readFile(path.join(storage, 'last.json'), 'utf8'), '{}');
+  await invalidShape.initialize(repository);
+  assert.equal(invalidShape.state().snapshot.root, await realpath(repository));
 });
 
 async function listen(server) {
@@ -177,6 +234,127 @@ function guarded(state, fields = {}) {
   return { root: state.snapshot.root, revision: state.snapshot.revision, ...fields };
 }
 
+test('read-only POST requests remain usable while a refresh is pending', async t => {
+  let startRefresh;
+  let finishRefresh;
+  const refreshStarted = new Promise(resolve => { startRefresh = resolve; });
+  const refreshHeld = new Promise(resolve => { finishRefresh = resolve; });
+  const workspace = {
+    workspaceBase: 'temporary',
+    guard() {},
+    async refresh() { startRefresh(); await refreshHeld; return { refreshed: true }; },
+    query() { return { queried: true }; },
+    listVerifications(request) {
+      return {
+        repositoryId: 'repository:subject', snapshotRevision: 'revision', stateRevision: 'state:1',
+        offset: request.offset, limit: request.limit, total: 41, returned: 20,
+        nextOffset: 40, hasMore: true, items: [{ id: 'verification:page' }],
+      };
+    },
+  };
+  const server = createApp(workspace);
+  t.after(async () => { finishRefresh(); if (server.listening) await close(server); });
+  const baseUrl = await listen(server);
+  const refresh = post(baseUrl, '/api/refresh', { root: 'subject', revision: 'revision' });
+  await refreshStarted;
+  const query = post(baseUrl, '/api/query', {
+    root: 'subject', revision: 'revision', stateRevision: 'state:1', collection: 'nodes',
+  });
+  const verifications = post(baseUrl, '/api/verifications', {
+    root: 'subject', revision: 'revision', stateRevision: 'state:1', offset: 20, limit: 20,
+  });
+  const result = await Promise.race([
+    Promise.all([query, verifications]),
+    new Promise(resolve => setTimeout(() => resolve(null), 200)),
+  ]);
+  assert.equal(result?.[0].response.status, 200);
+  assert.equal(result?.[0].value.queried, true);
+  assert.equal(result?.[1].response.status, 200);
+  assert.equal(result?.[1].value.nextOffset, 40);
+  assert.deepEqual(result?.[1].value.items.map(item => item.id), ['verification:page']);
+  const unpinned = post(baseUrl, '/api/query', {
+    root: 'subject', revision: 'revision', collection: 'nodes',
+  });
+  const blocked = await Promise.race([
+    unpinned,
+    new Promise(resolve => setTimeout(() => resolve(null), 30)),
+  ]);
+  assert.equal(blocked, null);
+  finishRefresh();
+  assert.equal((await refresh).response.status, 200);
+  assert.equal((await unpinned).response.status, 200);
+});
+
+test('a live source read is rejected when the active checkout changes before it returns', async t => {
+  let releaseSource;
+  let sourceStarted;
+  const started = new Promise(resolve => { sourceStarted = resolve; });
+  const held = new Promise(resolve => { releaseSource = resolve; });
+  let active = { root: 'old-root', revision: 'old-revision' };
+  const workspace = {
+    workspaceBase: 'temporary',
+    guard(request) {
+      if (request.root !== active.root || request.revision !== active.revision)
+        throw Object.assign(new Error('The active snapshot changed.'), {
+          code: 'SNAPSHOT_STALE', status: 409,
+        });
+    },
+    async source() {
+      sourceStarted();
+      await held;
+      return { text: 'old source' };
+    },
+    async refresh() {
+      active = { root: 'new-root', revision: 'new-revision' };
+      return { refreshed: true };
+    },
+  };
+  const server = createApp(workspace);
+  t.after(async () => { releaseSource(); if (server.listening) await close(server); });
+  const baseUrl = await listen(server);
+  const source = post(baseUrl, '/api/source', {
+    root: 'old-root', revision: 'old-revision', fileId: 'file:old',
+  });
+  await started;
+  assert.equal((await post(baseUrl, '/api/refresh', {
+    root: 'old-root', revision: 'old-revision',
+  })).response.status, 200);
+  releaseSource();
+  const result = await source;
+  assert.equal(result.response.status, 409);
+  assert.equal(result.value.code, 'SNAPSHOT_STALE');
+});
+
+test('opening a design validates its checkout before replacing the active workspace', async t => {
+  const temporary = await temporaryDirectory(t, 'cthru-atomic-design-open-');
+  const original = path.join(temporary, 'original');
+  await mkdir(original);
+  await writeFile(path.join(original, 'app.js'), 'export const original = true;\n');
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  const state = await workspace.scan(original);
+  const server = createApp(workspace);
+  t.after(async () => { if (server.listening) await close(server); });
+  const baseUrl = await listen(server);
+  const checkout = path.join(projectRoot, 'examples', 'checkout', 'subject');
+  const design = JSON.parse(await readFile(path.join(projectRoot, 'examples', 'checkout', 'unfinished.cthru.json'), 'utf8'));
+
+  const malformed = await post(baseUrl, '/api/open', { path: checkout, design: {} });
+  assert.equal(malformed.response.status, 400);
+  assert.equal(workspace.state().snapshot.root, state.snapshot.root);
+
+  const unconfirmed = await post(baseUrl, '/api/open', { path: checkout, design });
+  assert.equal(unconfirmed.response.status, 409);
+  assert.equal(unconfirmed.value.code, 'DESIGN_REPOSITORY_CONFIRMATION_REQUIRED');
+  assert.equal(workspace.state().snapshot.root, state.snapshot.root);
+  await assert.rejects(readFile(path.join(checkoutDirectory(checkout, path.join(temporary, 'workspace')), 'analysis.json')), {
+    code: 'ENOENT',
+  });
+
+  const confirmed = await post(baseUrl, '/api/open', { path: checkout, design, confirmRepository: true });
+  assert.equal(confirmed.response.status, 200);
+  assert.equal(confirmed.value.snapshot.root, await realpath(checkout));
+});
+
 const boundaryRule = `id: server-boundary
 title: Server boundary
 requirement: Server code must not import analysis implementation files.
@@ -195,9 +373,8 @@ check:
 `;
 
 test('workspace HTTP workflow persists safe rule and refresh updates', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-workspace-test-'));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-workspace-test-');
   assert.ok(path.basename(temporaryRoot).startsWith('cthru-workspace-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
 
   const repository = path.join(temporaryRoot, 'subject');
   const storage = path.join(temporaryRoot, 'workspace');
@@ -310,7 +487,8 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
     raw: revisedRule,
     name: 'server-boundary.yaml',
   });
-  assert.equal(staleRequest.response.status, 400);
+  assert.equal(staleRequest.response.status, 409);
+  assert.equal(staleRequest.value.code, 'SNAPSHOT_STALE');
   assert.match(staleRequest.value.error, /active snapshot changed/);
 
   await close(server);
@@ -322,9 +500,8 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
 });
 
 test('invalid external rule edits retain the last usable rule as stale', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-refresh-test-'));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-rule-refresh-test-');
   assert.ok(path.basename(temporaryRoot).startsWith('cthru-rule-refresh-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
   const repository = path.join(temporaryRoot, 'subject');
   await mkdir(path.join(repository, 'src', 'server'), { recursive: true });
   await writeFile(path.join(repository, 'src', 'server', 'app.js'), 'export const value = 1;\n');
@@ -345,8 +522,7 @@ test('invalid external rule edits retain the last usable rule as stale', async (
 });
 
 test('a stale last-valid rule can repair the exact malformed YAML observed on refresh', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-repair-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-rule-repair-test-');
   const repository = path.join(temporaryRoot, 'subject');
   await mkdir(repository);
   await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
@@ -385,8 +561,7 @@ test('a stale last-valid rule can repair the exact malformed YAML observed on re
 });
 
 test('saving one rule rejects an unseen external edit to another rule', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-competition-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-rule-competition-test-');
   const repository = path.join(temporaryRoot, 'subject');
   await mkdir(repository);
   await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
@@ -412,8 +587,7 @@ test('saving one rule rejects an unseen external edit to another rule', async (t
 });
 
 test('saving one rule rolls back when another rule changes during the write', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-write-race-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-rule-write-race-test-');
   const repository = path.join(temporaryRoot, 'subject');
   await mkdir(repository);
   await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
@@ -452,8 +626,7 @@ test('saving one rule rolls back when another rule changes during the write', as
 });
 
 test('a failed shared-state persist rolls the rule file back to its prior content', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-rollback-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-rule-rollback-test-');
   const repository = path.join(temporaryRoot, 'subject');
   await mkdir(repository);
   await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
@@ -475,8 +648,7 @@ test('a failed shared-state persist rolls the rule file back to its prior conten
 });
 
 test('unknown explicit rule selectors are rejected and retain the last usable rule', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-rule-selector-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-rule-selector-test-');
   const repository = path.join(temporaryRoot, 'subject');
   const serverFile = path.join(repository, 'src', 'server', 'app.js');
   const analysisFile = path.join(repository, 'src', 'analysis', 'scanner.js');
@@ -514,8 +686,7 @@ test('unknown explicit rule selectors are rejected and retain the last usable ru
 });
 
 test('relative-path initialization restores the canonical last snapshot after a failed scan', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-relative-reopen-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-relative-reopen-test-');
   const repository = path.join(temporaryRoot, 'subject');
   await mkdir(repository);
   await writeFile(path.join(repository, 'index.js'), 'export const ready = true;\n');
@@ -531,9 +702,8 @@ test('relative-path initialization restores the canonical last snapshot after a 
 });
 
 test('Cthru scans itself with a known server-to-analysis relationship', async (t) => {
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-self-scan-test-'));
+  const temporaryRoot = await temporaryDirectory(t, 'cthru-self-scan-test-');
   assert.ok(path.basename(temporaryRoot).startsWith('cthru-self-scan-test-'));
-  t.after(async () => rm(temporaryRoot, { recursive: true, force: true }));
   const workspace = createWorkspace(path.join(temporaryRoot, 'workspace'));
   const state = await workspace.scan(projectRoot);
 

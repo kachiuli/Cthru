@@ -11,7 +11,7 @@ import {
   dependencyTypeLabel,
 } from '../src/dependency-description.js';
 
-test('describes import and re-export aliases using both source and visible names', () => {
+test('Renamed imports and re-exports show both the original and local names', () => {
   assert.equal(dependencyBindingLabel({
     name: 'readReceipt', imported: 'savedReceipt', local: 'readReceipt', typeOnly: false,
   }), 'savedReceipt as readReceipt');
@@ -20,7 +20,7 @@ test('describes import and re-export aliases using both source and visible names
   }), 'Receipt as PublicReceipt (type only)');
 });
 
-test('individual labels distinguish parallel imports by their local aliases', () => {
+test('Two imports from the same file are distinguishable by their local names', () => {
   const base = {
     type: 'runtime-import', kind: 'import', specifier: '../storage/storage.js', line: 4,
   };
@@ -32,7 +32,7 @@ test('individual labels distinguish parallel imports by their local aliases', ()
   }), 'readReceipt as readFallback · Runtime import · line 4 · ../storage/storage.js');
 });
 
-test('describes imports with their route, bindings, line and runtime certainty', () => {
+test('An import shows which file uses what, on which line, and whether it can run', () => {
   const runtime = {
     sourcePath: 'checkout/checkout.js', targetPath: 'storage/storage.js',
     specifier: '../storage/storage.js', kind: 'import', moduleLoad: 'runtime',
@@ -50,7 +50,7 @@ test('describes imports with their route, bindings, line and runtime certainty',
     'Type-only import');
 });
 
-test('bundle labels keep reference and member counts distinct', () => {
+test('One import of three names is counted differently from three imports', () => {
   const imports = [
     { type: 'runtime-import', bindings: ['one', 'two', 'three'] },
     { type: 'runtime-import', bindingNames: ['four', 'five'] },

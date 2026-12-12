@@ -1,7 +1,8 @@
+import { pointerClick, requireChrome, waitFor as until } from './browser-harness.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -9,6 +10,7 @@ import { createWorkspace } from '../src/server/workspace.js';
 import { createApp } from '../src/server/http.js';
 import { runDesignCli } from '../src/design-cli.js';
 
+const chrome = await requireChrome();
 const temp = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-browser-'));
 const subject = path.join(temp, 'subject');
 const downloads = path.join(temp, 'downloads');
@@ -25,22 +27,6 @@ await mkdir(downloads);
 await mkdir(path.join(subject, 'unused'));
 await writeFile(path.join(subject, 'unused/never-opened.js'),
   'export function neverOpenedTarget(value) { return value; }\n');
-const candidates = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'];
-let chrome;
-for (const candidate of candidates.filter(Boolean)) {
-  try { await access(candidate); chrome = candidate; break; } catch {}
-}
-if (!chrome) throw Error('Set CHROME_PATH to exercise the architecture design browser test.');
-
-async function until(read, description) {
-  let last;
-  for (let attempt = 0; attempt < 120; attempt++) {
-    try { const result = await read(); if (result) return result; } catch (error) { last = error; }
-    await pause(90);
-  }
-  throw Error('Timed out waiting for ' + description + (last ? '. ' + last.message : ''));
-}
 async function session(perform, {prepare, explore} = {}) {
   const workspace = createWorkspace(path.join(temp, 'workspace'));
   await workspace.initialize(subject);
@@ -92,6 +78,7 @@ async function session(perform, {prepare, explore} = {}) {
       if(r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
       return r.result.value;
     }
+    const realClick = pointerClick(send, ev);
     const d=selector=>'document.querySelector(' + JSON.stringify(selector) + ')';
     const click=selector=>ev(d(selector)+'.dispatchEvent(new MouseEvent("click",{bubbles:true}))');
     async function point(selector) {
@@ -141,13 +128,14 @@ async function session(perform, {prepare, explore} = {}) {
       const selector='form[data-design-form="'+kind+'"]';
       await ev('(()=>{const f='+d(selector)+'; for(const [k,v] of Object.entries('+JSON.stringify(fields)+')) {const x=f.elements.namedItem(k); if (!x) throw Error("Missing field "+k); if (x.tagName==="SELECT" && !Array.from(x.options).some(o=>o.value===v)) {const search=f.querySelector("[data-design-endpoint-search="+k+"]"); if(search){search.value=v; search.dispatchEvent(new Event("input",{bubbles:true}));}} x.value=v; if(x.value!==v) throw Error("Unavailable "+k+" "+v);} f.requestSubmit();})()');
     }
-    async function importFile(filename) {
+    async function chooseFile(actionName, filename) {
       chooser=null;
-      await action('import');
+      await action(actionName);
       await until(()=>chooser,'file chooser');
       await send('DOM.setFileInputFiles',{files:[filename],backendNodeId:chooser.backendNodeId});
       if (confirmations.length) await until(() => confirmations.length === 0, 'repository identity confirmation');
     }
+    const importFile = filename => chooseFile('import', filename);
     await send('Page.enable'); await send('Runtime.enable');
     await send('Page.setInterceptFileChooserDialog',{enabled:true});
     await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
@@ -162,11 +150,11 @@ async function session(perform, {prepare, explore} = {}) {
         return selected?JSON.parse(localStorage.getItem(selected)).doc:null};`});
     await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});
     await until(()=>ev('!!document.querySelector(".arch-node")'),'observed map');
-    if (explore) await explore({ev, click});
+    if (explore) await explore({ev, click, realClick});
     await click('[data-action=page][data-id="Architecture design"]');
     await until(()=>ev('!!document.querySelector(".design-workspace")'),'design editor');
     const expectConfirmation = (message, accept) => { confirmations.push({message, accept}); };
-    await perform({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,importFile,screenshot,send,expectConfirmation,workspace});
+    await perform({ev,d,click,realClick,drag,dragBy,key,wheel,panBy,action,form,chooseFile,importFile,screenshot,send,expectConfirmation,workspace});
     assert.equal(confirmations.length, 0, 'An expected confirmation must actually appear');
   } finally {
     socket?.close();
@@ -460,6 +448,18 @@ try {
       const content=[...document.querySelectorAll('.design-node,.design-edge')].map(item=>item.getBoundingClientRect());
       return {clientWidth:viewport.clientWidth,scrollWidth:viewport.scrollWidth,clientHeight:viewport.clientHeight,scrollHeight:viewport.scrollHeight,
         reachable:content.every(rect=>rect.left>=bounds.left-3&&rect.right<=bounds.right+3&&rect.top>=bounds.top-3&&rect.bottom<=bounds.bottom+3)}})()`);
+    const collisions = await ev(`(() => {
+      const labels = [...document.querySelectorAll('.design-edge text')];
+      const nodes = [...document.querySelectorAll('.design-node')];
+      function overlaps(a, b) {
+        const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+        return x.top < y.bottom && x.bottom > y.top && x.left < y.right && x.right > y.left;
+      }
+      return labels.flatMap((label, i) => [...nodes, ...labels.slice(i+1)]
+        .filter(other => overlaps(label, other))
+        .map(other => [label.textContent, other.textContent]));
+    })()`);
+    assert.deepEqual(collisions, [], 'After Fit each route label clears other labels and modules');
     assert.ok(fitted.reachable, 'Fit keeps every small-graph module and connection reachable at 1280 × 800');
     assert.ok(fitted.scrollWidth <= fitted.clientWidth + 3 && fitted.scrollHeight <= fitted.clientHeight + 3,
       'Fit does not leave inaccessible overflow on a standard laptop');
@@ -495,6 +495,9 @@ try {
     await panBy('.design-canvas-scroll',-64,-40);
     await until(()=>ev('(()=>{const p=window.__cthruDesign().layout.pan;return p&&(p.x>0||p.y>0)?p:null})()'),'pointer-dragged canvas pan');
     await action('fit');
+    const mobileLabelHeight = await ev('Math.min(...Array.from(document.querySelectorAll(".design-edge text"), text => text.getBoundingClientRect().height).filter(Boolean))');
+    assert.ok(mobileLabelHeight >= 7.5,
+      'Fit keeps dependency labels readable on a narrow screen instead of shrinking the whole map below 80%');
     await screenshot('design-mobile.png');
   }, {prepare:submitCheckoutTrace, explore:exploreCheckout});
   const reconciliationDesign = JSON.parse(await readFile(draftFile, 'utf8'));
@@ -836,6 +839,74 @@ try {
   }});
   await writeFile(storagePath, goodStorage);
   await writeFile(checkoutPath, originalCheckout);
+  await session(async ({ev, click, realClick, action, form, chooseFile}) => {
+    const edgeIds = await ev('[...new Set(Array.from(document.querySelectorAll("[data-design-select-edge]"), edge => edge.dataset.designSelectEdge))]');
+    let orderRef;
+    let receiptRef;
+    let selectedRoute;
+    for (const id of edgeIds) {
+      await click('[data-design-select-edge="' + CSSescape(id) + '"]');
+      const operations = await ev(`Array.from(document.querySelectorAll('[data-plan-id]'), button => ({
+        id: button.dataset.planId, label: button.textContent
+      }))`);
+      orderRef = operations.find(item => item.label.includes('submitOrder'))?.id;
+      receiptRef = operations.find(item => item.label.includes('readReceipt'))?.id;
+      if (orderRef && receiptRef) { selectedRoute = id; break; }
+    }
+    assert.ok(orderRef && receiptRef, 'The one-step insertion starts from the two-operation Checkout route');
+    await realClick('text[data-design-select-edge="' + CSSescape(selectedRoute) + '"]');
+    assert.match(await ev('document.querySelector(".design-selection-inspector h3").textContent'), /checkout.*storage/i,
+      'The visible route label selects the wire it names');
+    await realClick('[data-plan-id="' + CSSescape(orderRef) + '"]');
+    assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-plan-ref]:checked"), input => input.value)'),
+      [orderRef], 'Clicking an operation label selects only that underlying dependency');
+    await realClick('[data-design-action="insert-module"]');
+    const preview = await ev('document.querySelector("form[data-design-form=insert-module]").innerText');
+    assert.match(preview, /Affected operations[\s\S]*submitOrder/);
+    assert.match(preview, /Stays direct[\s\S]*readReceipt/);
+    await form('insert-module', {
+      name: 'Order Service', path: 'services/order-service.js',
+      responsibility: 'Receive order submissions before they reach Storage.',
+      description: 'Route only order submission through the service.',
+    });
+    const inserted = await ev('window.__cthruDesign()');
+    const service = inserted.modules.find(module => module.name === 'Order Service');
+    const originalTarget = inserted.baseline.refs[orderRef].targetId;
+    assert.ok(service, 'Insert module creates the planned boundary');
+    assert.deepEqual(inserted.changes.map(change => [change.kind, change.refIds, change.sourceId, change.targetId]), [
+      ['redirect', [orderRef], undefined, service.id],
+      ['add', [], service.id, originalTarget],
+    ]);
+    assert.equal(inserted.changes[1].type, 'unknown', 'The second leg remains explicit but does not invent a mechanism');
+    assert.equal(inserted.changes.some(change => change.refIds.includes(receiptRef)), false,
+      'Receipt retrieval stays direct');
+    const comparisonFile = path.join(temp, 'insert-module-alternative.cthru.json');
+    await writeFile(comparisonFile, JSON.stringify(inserted, null, 2));
+    await action('undo');
+    assert.deepEqual(await ev('({modules:window.__cthruDesign().modules.length,changes:window.__cthruDesign().changes.length})'),
+      {modules:0, changes:0}, 'One Undo removes both route legs and the new module');
+    await chooseFile('compare-file', comparisonFile);
+    const comparison = await until(() => ev('document.querySelector(".design-alternative-comparison")?.innerText'),
+      'browser alternative comparison');
+    assert.match(comparison, /Added · Order Service/);
+    assert.match(comparison, /Architecture changes/);
+    assert.deepEqual(await ev('({modules:window.__cthruDesign().modules.length,changes:window.__cthruDesign().changes.length})'),
+      {modules:0, changes:0}, 'Comparing an alternative does not replace the active draft');
+    await action('close-comparison');
+    console.log('Inserted a module on one operation, preserved receipt retrieval, undid it atomically and compared the saved alternative.');
+  }, { explore: async ({ ev, realClick }) => {
+    const row = await ev(`[...document.querySelectorAll('.connections .edge-row-main')]
+      .find(button => button.textContent.includes('submitOrder') && button.textContent.includes('readReceipt'))?.dataset.id`);
+    assert.ok(row, 'Checkout has one import statement with two named operations');
+    await realClick('.connections .edge-row-main[data-id="' + CSSescape(row) + '"]');
+    const target = await until(() => ev(`[...document.querySelectorAll('.inspector tr[data-dependency-id]')]
+      .find(tr => tr.querySelector('.dependency-operation')?.textContent === 'readReceipt')
+      ?.querySelector('[data-action=design-connection]')?.dataset.id`), 'Plan this operation for readReceipt');
+    await realClick('.inspector [data-action=design-connection][data-id="' + CSSescape(target) + '"]');
+    await until(() => ev('!!document.querySelector("input[name=design-plan-ref]:checked")'), 'receipt plan');
+    assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-plan-ref]:checked"), el => el.value)'),
+      [target], 'Plan this operation excludes submitOrder even in a shared import statement');
+  }});
   await session(async({ev, importFile, expectConfirmation, action}) => {
     const initialStages = await ev('Array.from(document.querySelectorAll("select[name=status] option"), option => option.textContent)');
     assert.deepEqual(initialStages, ['Draft', 'Ready', 'Implementing'],

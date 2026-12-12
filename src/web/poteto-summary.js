@@ -3,7 +3,7 @@ import {
   verificationRecordApplies,
   verificationRecordIsStaleForRules,
 } from '../verification-record.js';
-import { matchingCaseResults } from './poteto-evidence.js';
+import { createAssertionOutcomeIndex, matchingCaseResults } from '../assertion-outcomes.js';
 import { action, cats, esc, proseFile, testFile } from './items.js';
 
 const counted = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
@@ -52,11 +52,12 @@ function staticCell(included, evaluations, findings, ruleStale = false) {
   return cell('No violation in evaluated scope', detail, evaluated === included.size ? 'current' : 'warning');
 }
 
-function verificationCell(links, runs, candidates, revision, ruleId, allLinks, ruleStale = false) {
+function verificationCell(links, runs, candidates, revision, ruleId, allLinks, outcomeIndex,
+  ruleStale = false, historyIncomplete = false) {
   const statuses = new Map();
   const recorded = new Map();
   for (const link of links) {
-    for (const { run, testCase } of matchingCaseResults(link, runs, allLinks)) {
+    for (const { run, testCase } of matchingCaseResults(link, runs, allLinks, outcomeIndex)) {
       const key = JSON.stringify([run.id, testCase.fileId, testCase.id || testCase.title]);
       const stale = ruleStale || link.stale ||
         verificationRecordIsStaleForRules(run, revision, [ruleId]);
@@ -79,18 +80,25 @@ function verificationCell(links, runs, candidates, revision, ruleId, allLinks, r
   ].filter(Boolean).join(' · ');
   const detail = [evidenceDetail, olderScoped && counted(olderScoped, 'older rule-linked run')]
     .filter(Boolean).join(' · ');
+  const loadedOnly = historyIncomplete ? 'Earlier execution history is not loaded' : '';
   if (statuses.size) return cell(
     [...statuses].map(([status, n]) => `${n} ${status}`).join(' · ') + ' (named cases)',
-    detail, statuses.has('failed') || statuses.has('errored') ? 'danger' : older || olderScoped ? 'warning' : '');
+    [detail, loadedOnly].filter(Boolean).join(' · '),
+    statuses.has('failed') || statuses.has('errored') ? 'danger' : older || olderScoped || historyIncomplete ? 'warning' : '');
   const scopedDetail = [currentScoped.length ? detail : evidenceDetail,
-    'No current named case result'].filter(Boolean).join(' · ');
+    'No current named case result', loadedOnly].filter(Boolean).join(' · ');
   if (currentScoped.length) return cell(counted(currentScoped.length, 'current rule-linked run'), scopedDetail,
     olderScoped ? 'warning' : '');
   if (olderScoped) return cell(counted(olderScoped, 'older rule-linked run'), scopedDetail, 'warning');
-  if (links.length) return cell(links.every(link => link.stale) ? 'Assertions need refresh' : 'Assertion linked', [detail, 'No current named case result'].filter(Boolean).join(' · '), 'warning');
-  if (candidates.length) return cell('Test files discovered', detail);
-  if (runs.some(r => r.scope.kind === 'repository')) return cell('Repository run only', 'Individual behavior coverage unknown');
-  return cell('No linked test result');
+  if (links.length) return cell(links.every(link => link.stale) ? 'Assertions need refresh' : 'Assertion linked',
+    [detail, 'No current named case result', loadedOnly].filter(Boolean).join(' · '), 'warning');
+  if (candidates.length) return cell('Test files discovered', [detail, loadedOnly].filter(Boolean).join(' · '),
+    historyIncomplete ? 'warning' : '');
+  if (runs.some(r => r.scope.kind === 'repository')) return cell('Repository run only',
+    ['Individual behavior coverage unknown', loadedOnly].filter(Boolean).join(' · '), 'warning');
+  return historyIncomplete
+    ? cell('No linked result in loaded history', 'Load earlier runs to search the remaining evidence.', 'warning')
+    : cell('No linked test result');
 }
 
 function proseCell(links, citations, declaredEvidence, ruleStale = false) {
@@ -123,6 +131,9 @@ export function selectionEvidence(view, target, idx, subjectFileIds) {
 export function potetoRows(view, target, idx, subjectFileIds, relevant = selectionEvidence(view, target, idx, subjectFileIds)) {
   const subjects = new Set(subjectFileIds);
   const analysis = view.agentAnalysis ?? {};
+  const allRuns = view.verificationRuns ?? [];
+  const allLinks = analysis.evidenceLinks ?? [];
+  const outcomeIndex = createAssertionOutcomeIndex(allRuns, allLinks);
   return (view.rules ?? []).flatMap(entry => {
     const { rule, evaluation } = entry;
     const scope = evaluation.scope.filter(item => subjects.has(item.fileId));
@@ -131,14 +142,21 @@ export function potetoRows(view, target, idx, subjectFileIds, relevant = selecti
     const excluded = scope.filter(item => item.status === 'excluded').length;
     const applies = included.size > 0;
     const links = relevant.filter(link => link.ruleIds?.includes(rule.id) && idx.filesForNode(link.nodeId).some(id => included.has(id)));
-    const assertions = links.filter(link => link.kind === 'test-assertion');
-    const guidance = links.filter(link => link.kind === 'guidance');
-    const evaluations = (evaluation.evaluations ?? []).filter(e => included.has(e.fileId));
-    const findings = (evaluation.findings ?? []).filter(f => included.has(f.fileId));
-    const runs = (view.verificationRuns ?? []).filter(run => verificationRecordApplies(run, included) ||
-      assertions.some(link => matchingCaseResults(link, [run], analysis.evidenceLinks).length));
-    const candidates = rule.categories.includes('Verification') && applies ? discoverTests(view, idx, included) : [];
-    const assessments = (analysis.assessments ?? []).filter(a => a.ruleId === rule.id && a.fileIds?.some(id => included.has(id)));
+    const requested = new Set(rule.categories);
+    const assertions = requested.has('Verification') ? links.filter(link => link.kind === 'test-assertion') : [];
+    const guidance = requested.has('Prose') ? links.filter(link => link.kind === 'guidance') : [];
+    const evaluations = requested.has('Static analysis')
+      ? (evaluation.evaluations ?? []).filter(e => included.has(e.fileId)) : [];
+    const findings = requested.has('Static analysis')
+      ? (evaluation.findings ?? []).filter(f => included.has(f.fileId)) : [];
+    const assertionRunIds = requested.has('Verification')
+      ? new Set(assertions.flatMap(link => matchingCaseResults(link, allRuns, allLinks, outcomeIndex)
+        .map(item => item.run.id))) : new Set();
+    const runs = requested.has('Verification') ? allRuns.filter(run =>
+      verificationRecordApplies(run, included) || assertionRunIds.has(run.id)) : [];
+    const candidates = requested.has('Verification') && applies ? discoverTests(view, idx, included) : [];
+    const assessments = requested.has('Prose')
+      ? (analysis.assessments ?? []).filter(a => a.ruleId === rule.id && a.fileIds?.some(id => included.has(id))) : [];
     const citations = assessments.flatMap(a => (a.evidence ?? [])
       .filter(ref => proseFile(idx.files.get(ref.fileId)?.path ?? '')).map(ref => ({ ...ref, stale: a.stale })));
     const coverage = applies ? `${included.size} of ${counted(subjects.size, 'file')} governed` : 'Excluded from this rule';
@@ -146,9 +164,14 @@ export function potetoRows(view, target, idx, subjectFileIds, relevant = selecti
       Codebase: entry.stale
         ? cell(applies ? 'Last valid scope · rule needs repair' : 'Last valid exclusion · rule needs repair', excluded ? `${excluded} explicitly excluded` : '', 'warning')
         : cell(applies ? (included.size === subjects.size ? 'Applies' : 'Partial coverage') : 'Excluded', excluded ? `${excluded} explicitly excluded` : ''),
-      'Static analysis': staticCell(included, evaluations, findings, entry.stale),
-      Verification: verificationCell(assertions, runs, candidates, view.snapshot.revision, rule.id, analysis.evidenceLinks, entry.stale),
-      Prose: proseCell(guidance, citations, rule.evidence, entry.stale),
+      'Static analysis': requested.has('Static analysis')
+        ? staticCell(included, evaluations, findings, entry.stale) : cell('Not requested'),
+      Verification: requested.has('Verification')
+        ? verificationCell(assertions, runs, candidates, view.snapshot.revision, rule.id, allLinks,
+          outcomeIndex, entry.stale, view.verificationHistory?.hasMore === true)
+        : cell('Not requested'),
+      Prose: requested.has('Prose')
+        ? proseCell(guidance, citations, rule.evidence, entry.stale) : cell('Not requested'),
     };
     for (const lens of cats) {
       if (!rule.categories.includes(lens)) cells[lens] = cell('Not requested');

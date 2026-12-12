@@ -47,6 +47,8 @@ function guarded(state, value = {}) {
 }
 
 test('host agent context and analysis share state with the browser and reject stale work', async (t) => {
+  // Arrange one tiny repository, publish it through the same workspace used by the browser,
+  // and confirm a no-op refresh does not create a new state revision.
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-agent-analysis-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const repository = path.join(temporary, 'subject');
@@ -86,6 +88,7 @@ categories: [Codebase, Verification]
 include: [frontend.js]
 rationale: Returning users need the requested room.
 `;
+  // Phase 1: the host agent receives source and rule context for the selected function.
   state = await workspace.saveRule(ruleRaw, null, null, state.stateRevision);
   const contextResult = await post(
     baseUrl,
@@ -155,6 +158,7 @@ rationale: Returning users need the requested room.
       },
     ],
   };
+  // Phase 2: one guarded transaction publishes a group, role, relationship and assessment.
   const accepted = await post(baseUrl, '/api/analysis', guarded(state, { update }));
   assert.equal(accepted.response.status, 200);
   state = accepted.value;
@@ -187,6 +191,7 @@ rationale: Returning users need the requested room.
   });
   assert.equal(emptyUpdate.stateRevision, state.stateRevision);
 
+  // Phase 3: stale or invalid submissions fail atomically and preserve the last valid analysis.
   const staleState = await post(baseUrl, '/api/analysis', guarded(state, { update }));
   assert.equal(staleState.response.status, 409);
   assert.equal(staleState.value.code, 'STATE_STALE');
@@ -218,6 +223,7 @@ rationale: Returning users need the requested room.
   assert.equal(reopened.state().agentAnalysis.roles[0].title, 'Load room');
   assert.match(reopened.state().validationErrors.at(-1).error, /beyond/);
 
+  // Phase 4: changes to policy or cited source invalidate only the evidence that depended on them.
   await writeFile(
     path.join(state.workspace, 'rules', 'room-api.yaml'),
     ruleRaw.replace('title: Room API', 'title: Updated room API')
@@ -257,6 +263,7 @@ rationale: Returning users need the requested room.
     kind: 'file',
     id: backend.id,
   });
+  // Phase 5: new analysis for an unrelated file remains current while the earlier client analysis stays stale.
   const unrelated = await workspace.submitAnalysis({
     schemaVersion: 1,
     repositoryId: latestContext.repositoryId,

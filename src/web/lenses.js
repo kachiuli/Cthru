@@ -1,6 +1,7 @@
 import { contractEvidenceLabel } from "../contract.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { discoverTests, potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
+import { createAssertionOutcomeIndex } from "../assertion-outcomes.js";
 import { matchingCaseResults, renderTestAssertionCard, renderGuidanceCard, renderNamedCaseResults } from "./poteto-evidence.js";
 import {
   verificationRecordApplies,
@@ -22,6 +23,7 @@ import {
   icon,
   moduleLoadLabel,
   proseFile,
+  selectionTitle,
   words,
 } from "./items.js";
 
@@ -167,7 +169,7 @@ function codebaseContent(view, idx, files, target, relevant, options) {
     "No submitted feature overlaps this selection.")
     + listing("roles", "Responsibilities", roles, options, roleText,
       r => recordButton(idx.getAny(r.nodeId), r.title, r.responsibility, words(r.basis), r.stale),
-      "No coding-agent responsibility has been submitted for this selection.")
+      "No responsibility has been submitted. Ask your coding agent to explain this selection with source evidence.")
     + listing("files", target.kind === "symbol" ? "Containing file context" : "Structural files", files,
       options, fileText, f => recordButton(idx.getAny(f.id), f.path,
         f.supported ? `${f.symbolCount ?? f.symbols.length} declarations` : "Inventory only",
@@ -213,14 +215,14 @@ function staticContent(view, idx, files, target, relevant, options) {
   return selected + listing("relations", selected ? "Related investigated connections" : "Investigated connections", relationships, options, relationshipText,
     r => recordButton(idx.getAny(r.id), dependencyRoute(r, { source: nodeName(idx, r.sourceId), target: nodeName(idx, r.targetId) }),
       `${dependencyTypeLabel(r)} · ${dependencyOperation(r)} · ${r.description}`, [words(r.basis), contractEvidenceLabel(r)].filter(Boolean).join(" · "), r.stale),
-    "No coding-agent connection has been submitted for this selection.")
+    "No investigated connection has been submitted. Ask your coding agent to trace one source-backed route.")
     + (target.kind === "symbol" ? '<p class="lens-caveat">Import evidence describes the containing file.</p>' : "")
     + (files.length && files.every(file => file.analysisStatus === "unsupported") ? '<p class="lens-caveat">These files are inventory only. Structural extraction is unavailable for their formats.</p>' : "")
     + (incomplete ? '<p class="lens-caveat">Dependency evidence is incomplete for this selection. Review skipped files and unresolved references.</p>' : "")
     + listing("edges", target.kind === "symbol" ? "Containing-file dependencies" : selected ? "Related extracted dependencies" : "Extracted dependencies", edges, options,
       e => dependencySearchText(e, idx),
       e => dependencyRecord(e, idx),
-      "No extracted dependency touches this selection.");
+      "No extracted dependency touches this selection. Inspect the source or ask your coding agent to investigate communication that imports cannot show.");
 }
 
 function verificationRunText(run) {
@@ -238,7 +240,15 @@ function verificationRunText(run) {
   ].join(" ");
 }
 
-function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = [], relevantRuleIds = []) {
+function readableDate(value) {
+  if (!value) return "Date not recorded";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+const casePageKey = run => "cases-" + encodeURIComponent(run.id);
+
+function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = [], relevantRuleIds = [], options = {}, outcomeIndex) {
   const sourceUrl = verificationSourceUrl(run.sourceUrl);
   const sourceStale = run.snapshotRevision !== view.snapshot.revision;
   const scopedRuleIds = run.scope.ruleIds ?? [];
@@ -277,16 +287,39 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
   const counts = run.counts
     ? `<div class="lens-summary"><span>${run.counts.passed} passed</span><span>${run.counts.failed} failed</span><span>${run.counts.skipped} skipped</span><span>${run.counts.todo} todo</span></div>`
     : "";
-  const linkedCases = new Set(links.flatMap(link => matchingCaseResults(link, [run], view.agentAnalysis?.evidenceLinks).map(({testCase}) => testCase)));
-  const cases = (run.testCases ?? []).filter(item => repositoryWide || selectedFileIds.includes(item.fileId) || linkedCases.has(item));
-  const named = cases.length ? renderNamedCaseResults(cases, view) : '';
+  const linkedCases = new Set(links.flatMap(link => matchingCaseResults(link, [run],
+    view.agentAnalysis?.evidenceLinks, outcomeIndex).map(({testCase}) => testCase)));
+  const relevantCases = (run.testCases ?? []).filter(item =>
+    repositoryWide || selectedFileIds.includes(item.fileId) || linkedCases.has(item));
+  const cases = options.query
+    ? relevantCases.filter(item => [item.id, item.title, item.status, item.fileId]
+      .join(" ").toLowerCase().includes(options.query))
+    : relevantCases;
+  const requiredCaseIds = new Set((options.design?.acceptanceChecks ?? [])
+    .filter(check => check.executionId === run.id && check.testCaseId).map(check => check.testCaseId));
+  const orderedCases = [...cases].sort((left, right) =>
+    Number(left.status !== "failed") - Number(right.status !== "failed") || left.title.localeCompare(right.title));
+  const caseKey = casePageKey(run);
+  const caseSize = 40;
+  const lastCasePage = Math.max(0, Math.ceil(orderedCases.length / caseSize) - 1);
+  const casePage = Math.min(options.pages?.[caseKey] ?? 0, lastCasePage);
+  const visibleCases = orderedCases.slice(casePage * caseSize, (casePage + 1) * caseSize);
+  const casePages = lastCasePage ? `<div class="lens-pages">
+    <button type="button" class="subtle-button" ${action("lens-page", String(casePage - 1), caseKey)} ${casePage === 0 ? "disabled" : ""}>Previous cases</button>
+    <button type="button" class="subtle-button" ${action("lens-page", String(casePage + 1), caseKey)} ${casePage === lastCasePage ? "disabled" : ""}>Next cases</button></div>` : "";
+  const named = cases.length ? `<div data-lens-list="${esc(caseKey)}">${renderNamedCaseResults(visibleCases, view, {
+    total: cases.length, historical: sourceStale, sourceCommit: run.sourceCommit, requiredCaseIds,
+    files: options.files,
+  })}${casePages}</div>` : "";
+  const failed = cases.find(item => item.status === "failed");
   return `<article class="lens-card ${stale ? "stale" : ""}">
     <header>${badge("Recorded execution", "blue")}${badge(words(run.status), statusTone)}${freshness}</header>
-    <h3>${esc(scope)}</h3><p>${esc(currentContext)}</p>
+    <h3>${esc(failed ? failed.title + " failed" : scope)}</h3>${failed
+      ? "<p><strong>The recorded behavior check failed.</strong> Structural conformance is reported separately.</p>" : ""}<p>${esc(currentContext)}</p>
     <p><code>${esc(run.command)}</code></p>${run.summary ? `<p>${esc(run.summary)}</p>` : ""}${counts}${named}
       ${run.sourceCommit ? `<p class="quiet">Recorded commit <code>${esc(run.sourceCommit)}</code></p>` : ""}
       ${sourceUrl ? `<a href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">Open execution record</a>` : ""}
-    <p class="quiet">Imported ${esc(run.importedAt)}${run.scope.ruleIds.length ? ` · Rules: ${run.scope.ruleIds.map(esc).join(", ")}` : ""}</p>
+    <p class="quiet">Recorded ${esc(readableDate(run.completedAt || run.importedAt))}<span title="${esc(run.completedAt || run.importedAt || "")}"> · exact time</span>${run.scope.ruleIds.length ? ` · Rules: ${run.scope.ruleIds.map(esc).join(", ")}` : ""}</p>
   </article>`;
 }
 
@@ -294,8 +327,14 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
   const ids = new Set(files.map(f => f.id));
   const candidates = focused?.candidates ?? discoverTests(view, idx, ids);
   const selected = new Set(subjectFileIds);
-  const runs = [...(focused?.runs ?? view.verificationRuns ?? [])].filter(run => {
-    const named = assertions.some(link => matchingCaseResults(link, [run], view.agentAnalysis?.evidenceLinks).length);
+  const allRuns = view.verificationRuns ?? [];
+  const allLinks = view.agentAnalysis?.evidenceLinks ?? [];
+  const outcomeIndex = createAssertionOutcomeIndex(allRuns, allLinks);
+  const evidenceOptions = { ...options, files: idx.files };
+  const historyIncomplete = view.verificationHistory?.hasMore === true;
+  const remainingHistory = historyIncomplete ? " Load earlier runs above to search the remaining history." : "";
+  const runs = [...(focused?.runs ?? allRuns)].filter(run => {
+    const named = assertions.some(link => matchingCaseResults(link, [run], allLinks, outcomeIndex).length);
     if (focused) return named || run.scope.ruleIds?.includes(focused.entry.rule.id) || run.scope.kind === 'repository';
     return named || verificationRecordApplies(run, selected, repositoryWide);
   }).reverse();
@@ -305,23 +344,29 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
       button('Investigate gaps','page','search','button','Needs investigation') +
       button('Design verification','page','network','button','Architecture design') + '</div>'
     + listing("assertions", "Assertions linked to behavior", assertions, options, evidenceText,
-      link => renderTestAssertionCard(link, runs, view),
+      link => renderTestAssertionCard(link, runs, view, allLinks, outcomeIndex),
       "No assertion has been linked to this behavior.")
     + listing("verification-runs", "Recorded execution results", runs, options, verificationRunText,
       run => verificationRunCard(run, view, subjectFileIds, repositoryWide, assertions,
-        focused ? [focused.entry.rule.id] : []),
-      "No recorded result applies to the current context.")
+        focused ? [focused.entry.rule.id] : [], evidenceOptions, outcomeIndex),
+      "No recorded result in loaded history applies to the current context." + remainingHistory)
+    + listing("known-test-files", "Known from recorded evidence",
+      [...new Map(runs.flatMap(run => (run.testCases ?? []).map(item => [item.fileId, idx.files.get(item.fileId)]))
+        .filter(([, file]) => file)).values()],
+      options, fileText,
+      file => recordButton(idx.getAny(file.id), file.path, "Named by an imported test result", "Recorded evidence"),
+      "No loaded result names an exact test file in this context." + remainingHistory)
     + '<p class="lens-caveat">These paths are discovered test candidates, not execution results.</p>'
     + listing("tests", "Test-file candidates", candidates, options, fileText,
       f => recordButton(idx.getAny(f.id), f.path, ids.has(f.id) ? "Contained in this context" : "Imports a file in this context", "Execution unknown"),
-      "No test candidate was found in the selected context.");
+      "No candidate was found. Import a result from the test you run, or ask your coding agent to identify the behavior check.");
 }
 
 const evidenceText = link => [link.id, link.title, link.description, link.testCase, link.classification, link.disagreement, ...(link.ruleIds ?? [])].join(" ");
 
 function guidanceList(view, links, options) {
   return listing("guidance", "Guidance and implementation", links, options, evidenceText,
-    link => renderGuidanceCard(link, view), "No classified passage has been linked to this selection.");
+    link => renderGuidanceCard(link, view), "No guidance passage is linked. Ask which current document governs this selection, then record the exact passage.");
 }
 
 function proseContent(view, idx, files, relevant, options, links) {
@@ -372,7 +417,11 @@ export function renderLens(view, lens, selection, idx, options = {}) {
   const subjects = new Set(subjectFileIds);
   const files = contextFileIds.map(id => idx.files.get(id)).filter(Boolean);
   const relevant = record => recordRelevantToSelection(record, target, subjects, idx.filesForNode);
-  const search = { query: (options.filter ?? "").trim().toLowerCase(), pages: options.pages };
+  const search = {
+    query: (options.filter ?? "").trim().toLowerCase(),
+    pages: options.pages,
+    design: options.design,
+  };
   const links = selectionEvidence(view, target, idx, subjectFileIds);
   const rows = potetoRows(view, target, idx, subjectFileIds, links);
   const focused = rows.find(row => row.entry.rule.id === options.ruleId);
@@ -384,7 +433,7 @@ export function renderLens(view, lens, selection, idx, options = {}) {
     : proseContent(view, idx, files, relevant, search, links.filter(link => link.kind === 'guidance'));
   const inherited = target.kind === "symbol" ? '<p class="lens-caveat">Rule scopes apply through the containing file.</p>' : "";
   const evidenceOnly = contextFileIds.length - subjects.size;
-  return `<div class="lens-context panel"><div><span class="eyebrow">Current context</span><h2>${esc(target.title)}</h2>
+  return `<div class="lens-context panel"><div><span class="eyebrow">Current context</span><h2>${esc(selectionTitle(target, idx))}</h2>
     <p>${files.length} inventoried context ${files.length === 1 ? "file" : "files"}${evidenceOnly ? ` · ${evidenceOnly} cited outside the selection` : ""}${contextFileIds.length > files.length ? ` · ${contextFileIds.length - files.length} unavailable` : ""}</p></div>
     <div class="lens-context-actions">${repositoryWide ? button("Use map selection", "lens-context", "focus", "button", "selection") : button("Repository-wide results", "lens-context", "maximize-2", "button", "repository")}</div></div>
     ${renderPotetoSummary(focused ? [focused] : rows, target)}

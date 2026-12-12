@@ -16,10 +16,102 @@ import {
   findInternalReferenceEdge,
   redirectChangesRoute,
 } from '../src/web/design-editor.js';
-import { renderDesignEdge, renderDesignNode } from '../src/web/design-canvas.js';
+import { defaultDesignPositions, renderDesignEdge, renderDesignNode } from '../src/web/design-canvas.js';
 import { discardDraftModule, saveModulePlan } from '../src/web/design-module-actions.js';
+import {
+  compareDesignAlternatives,
+  createProjectionGuard,
+  insertModuleOnRoute,
+} from '../src/web/design-workflow-actions.js';
 
 const checkout = { id: 'module:checkout', name: 'Checkout', kind: 'component', fileIds: ['file:checkout'] };
+
+test('inserting a module records two explicit legs while leaving unselected operations untouched', () => {
+  const design = newDesign(catalog);
+  insertModuleOnRoute(design, {
+    module: { id: 'proposed:order-service', name: 'Order Service', responsibility: 'Submit orders.', notes: '' },
+    position: { x: 10, y: 20 }, refIds: ['edge:submit'], sourceId: checkout.id, targetId: storage.id,
+    operation: 'submitOrder',
+  });
+  assert.deepEqual(design.changes.map(change => [change.kind, change.refIds, change.sourceId, change.targetId]), [
+    ['redirect', ['edge:submit'], undefined, 'proposed:order-service'],
+    ['add', [], 'proposed:order-service', storage.id],
+  ]);
+  assert.equal(design.changes[1].type, 'unknown', 'the new leg does not invent an API or call mechanism');
+  assert.equal(design.changes.some(change => change.refIds.includes('edge:receipt')), false);
+  assert.doesNotThrow(() => validateDesign(JSON.parse(JSON.stringify(design))));
+});
+
+test('alternative comparison ignores layout and reports architectural records by name', () => {
+  const left = newDesign(catalog, 'Direct storage');
+  const right = structuredClone(left);
+  right.name = 'Order service';
+  right.layout.zoom = .7;
+  assert.equal(compareDesignAlternatives(left, right).identical, true);
+  right.modules.push({ id: 'proposed:order-service', name: 'Order Service', responsibility: '', notes: '' });
+  right.changes.push({ id: 'change:orders', kind: 'add', refIds: [], sourceId: checkout.id,
+    targetId: 'proposed:order-service', type: 'unknown' });
+  const compared = compareDesignAlternatives(left, right);
+  assert.deepEqual(compared.sections.map(section => [section.label, section.added.length]),
+    [['modules', 1], ['architecture changes', 1]]);
+});
+
+test('alternative comparison rejects designs for a different repository', () => {
+  const left = newDesign(catalog, 'Direct storage');
+  const right = structuredClone(left);
+  right.baseline.repository.remote = 'https://example.test/another/repository.git';
+  left.baseline.repository.remote = 'https://example.test/checkout/repository.git';
+  assert.throws(() => compareDesignAlternatives(left, right), /different repositories/);
+});
+
+test('alternative comparison includes manual bindings and governance intent', () => {
+  const left = newDesign(catalog, 'Direct storage');
+  const right = structuredClone(left);
+  right.bindings['edge:submit'] = 'edge:renamed-submit';
+  right.governance.ruleIds.push('architecture:checkout-boundary');
+  right.governance.exceptions.push({
+    ruleId: 'architecture:checkout-boundary', reason: 'Keep receipt retrieval direct during migration.',
+  });
+  assert.deepEqual(compareDesignAlternatives(left, right).sections.map(section => section.label), [
+    'manual matches', 'governance rules', 'governance exceptions',
+  ]);
+});
+
+test('a matched proposed boundary names its implementing path without merging uncertain modules', () => {
+  const matchedCatalog = { ...catalog, nodes: [checkout, { ...storage, path: 'storage/storage.js' }] };
+  const design = newDesign(matchedCatalog);
+  design.modules.push({ id: 'proposed:storage', name: 'Storage service', path: 'storage/storage.js',
+    responsibility: '', notes: '' });
+  const projected = designProjection(design, matchedCatalog, 'proposed');
+  const proposed = projected.nodes.find(node => node.id === 'proposed:storage');
+  assert.equal(proposed.implementedId, storage.id);
+  assert.equal(proposed.implementedPath, 'storage/storage.js');
+  assert.match(renderDesignNode(proposed, { x: 0, y: 0 }, false), /Implemented in storage\/storage.js/);
+  design.modules.push({ id: 'proposed:unknown', name: 'Unknown service', responsibility: '', notes: '' });
+  assert.equal(designProjection(design, matchedCatalog, 'proposed').nodes
+    .find(node => node.id === 'proposed:unknown').implementedPath, undefined);
+});
+
+test('operation labels select the exact route and selected routes visually isolate their wire', () => {
+  const lanes = new Map();
+  const html = renderDesignEdge({ id: 'route:receipt', sourceId: checkout.id, targetId: storage.id,
+    operation: 'readReceipt', state: 'unchanged' }, {
+    [checkout.id]: { x: 0, y: 0 }, [storage.id]: { x: 250, y: 0 },
+  }, true, lanes);
+  assert.match(html, /<text[^>]*data-design-select-edge="route:receipt"/);
+  assert.match(html, /class="design-edge[^"]*selected/);
+});
+
+test('projection guard retains the last readable map and reports an update failure', () => {
+  const guard = createProjectionGuard({ nodes: [] });
+  const current = { nodes: [{ id: 'checkout' }] };
+  assert.equal(guard.run(() => current).value, current);
+  const failed = guard.run(() => { throw new Error('layout failed'); });
+  assert.equal(failed.value, current);
+  assert.match(failed.error.message, /layout failed/);
+  assert.equal(guard.run(() => { throw new Error('retry failed'); }).value, current,
+    'a failed Retry must not erase the last readable map');
+});
 test('deleting a draft module retains child modules and leaves its proposed connection open for repair', () => {
   const design = newDesign(catalog);
   design.modules.push({id:'proposed:parent',name:'Parent'}, {id:'proposed:old',name:'Old',parentId:'proposed:parent'},
@@ -208,6 +300,13 @@ test('endpoint choices distinguish duplicate names with the shortest useful path
   assert.match(html, /run · Function/);
 });
 
+test('New modules cannot occupy the space saved for an existing service', () => {
+  const moved = { x: 24, y: 58 };
+  const layout = defaultDesignPositions([{id:'worker'}, {id:'orders'}], { orders: moved });
+  assert.deepEqual(layout.orders, moved);
+  assert.ok(layout.worker.x >= moved.x + 178 || layout.worker.y >= moved.y + 74);
+});
+
 test('opposing design relationships use separate visual lanes', () => {
   const positions = { [checkout.id]: { x: 35, y: 58 }, [storage.id]: { x: 293, y: 58 } };
   const lanes = new Map();
@@ -272,7 +371,11 @@ test('contract and verification citations expose readable source links', () => {
     agentResults: [{ id: 'assessment:submit', kind: 'assessment', summary: 'Contract checked',
       text: 'The response remains compatible.', evidence: [{ fileId: source.id, startLine: 20, endLine: 22 }] }],
     warnings: [], executions: [{ id: 'verification:checkout', command: 'node check.mjs', status: 'passed',
-      testCases: [{ id: 'case:receipt', title: 'receipt retrieval', status: 'passed' }] }],
+      scope: { kind: 'files', label: 'Checkout receipt checks' }, completedAt: '2026-12-11T20:00:00Z',
+      testCases: [{ id: 'case:receipt', title: 'receipt retrieval', status: 'passed' }] },
+    { id: 'verification:checkout-old', command: 'node check-old.mjs', status: 'passed', stale: true,
+      scope: { kind: 'repository', label: 'Earlier repository run' }, completedAt: '2026-12-10T20:00:00Z',
+      testCases: [] }],
     acceptanceChecks: [{ id: 'acceptance:receipt', requirementId: 'change:submit',
       title: 'Receipt behavior remains unchanged', level: 'required', status: 'implemented',
       executionId: 'verification:checkout', testCaseId: 'case:receipt',
@@ -289,6 +392,10 @@ test('contract and verification citations expose readable source links', () => {
   assert.match(report, /Evidence verdict · Verified/);
   assert.match(report, /Receipt behavior remains unchanged/);
   assert.match(report, /receipt retrieval · Passed/);
+  assert.match(report, /<optgroup label="Current evidence">/);
+  assert.match(report, /Checkout receipt checks/);
+  assert.match(report, /<optgroup label="History · older evidence">/);
+  assert.match(report, /Earlier repository run/);
 
   design.baseline.refs[submit.id] = citedCatalog.refs[0];
   const missingCurrent = designReportHtml({
@@ -443,6 +550,10 @@ test('the dependency plan shows conflicts without changing the other operation',
     refIds: [submit.id, receipt.id] };
   const html = designReferenceInspector(bundle, catalog, design);
   assert.match(html, /data-plan-id="edge:get-receipt"/);
+  assert.match(html, /name="design-plan-ref" value="edge:get-receipt"/);
+  assert.match(html, /data-plan-command="redirect"/);
+  assert.match(html, /data-plan-command="preserve"/);
+  assert.match(html, /Source and contract details · 2 operations/);
   assert.match(html, /design-change-state redirected/);
   design.changes.push({ id: 'change:keep-order', kind: 'preserve', refIds: [submit.id] });
   const conflict = designReferenceInspector(bundle, catalog, design);
@@ -1032,13 +1143,13 @@ test('connection reference selection is deliberate for large bundles and survive
   };
   const none = designReferenceInspector(item, subject, newDesign(subject));
   assert.match(none, /0 of 7 selected/);
-  assert.equal((none.match(/ checked/g) ?? []).length, 0);
+  assert.equal((none.match(/name="design-ref"[^>]* checked/g) ?? []).length, 0);
   assert.match(none, /data-design-action="redirect" disabled/);
   assert.match(none, /Select all/);
 
   const chosen = designReferenceInspector(item, subject, newDesign(subject), new Set([refs[3].id]));
   assert.match(chosen, /1 of 7 selected/);
-  assert.equal((chosen.match(/ checked/g) ?? []).length, 1);
+  assert.equal((chosen.match(/name="design-ref"[^>]* checked/g) ?? []).length, 1);
   assert.match(chosen, /Use visible matches only/);
   assert.match(chosen, /Dependency plan/);
   assert.match(chosen, /Current route/);

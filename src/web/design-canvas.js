@@ -2,12 +2,25 @@ import { esc, icon, words } from './items.js';
 import { dependencyTypeLabel } from '../dependency-description.js';
 
 const gridPosition = index => ({ x: 24 + (index % 4) * 216, y: 58 + Math.floor(index / 4) * 148 });
-export function defaultDesignPositions(nodes) {
-  return Object.fromEntries(nodes.map((node, index) => [node.id, gridPosition(index)]));
+// Reserve moved modules first so a new file after a rescan cannot occupy
+// the same slot as an existing service.
+export function defaultDesignPositions(nodes, saved = {}) {
+  const positions = Object.fromEntries(nodes.filter(node => saved[node.id]).map(node => [node.id, saved[node.id]]));
+  const occupied = Object.values(positions);
+  let index = 0;
+  for (const node of nodes) {
+    if (positions[node.id]) continue;
+    let next;
+    do { next = gridPosition(index++); }
+    while (occupied.some(p => Math.abs(p.x - next.x) < 194 && Math.abs(p.y - next.y) < 90));
+    positions[node.id] = next;
+    occupied.push(next);
+  }
+  return positions;
 }
 
 export function nextDesignPosition(nodes, saved) {
-  const occupied = nodes.map((node, index) => saved[node.id] ?? gridPosition(index));
+  const occupied = Object.values(defaultDesignPositions(nodes, saved));
   for (let index = 0; ; index++) {
     const candidate = gridPosition(index);
     if (occupied.every(position => Math.abs(position.x - candidate.x) >= 196 ||
@@ -22,7 +35,8 @@ export function renderDesignNode(node, position, selected, warning = '') {
     : node.state === 'absorbed' ? `Absorbed into ${node.combinedInto ?? 'combined module'}`
       : node.state === 'combine-target' ? 'Combined destination'
         : node.state === 'retirement-impact' ? 'Connections need a new boundary'
-          : proposed ? 'Proposed module' : words(node.kind);
+          : node.implementedPath ? 'Implemented in ' + node.implementedPath
+            : proposed ? 'Proposed module' : words(node.kind);
   const internal = Number(node.internalReferenceCount) || 0;
   const stateClass = ['retired', 'absorbed', 'combine-target', 'retirement-impact'].includes(node.state)
     ? ' ' + node.state : '';
@@ -40,25 +54,40 @@ export function renderDesignNode(node, position, selected, warning = '') {
       esc(node.id) + '" aria-pressed="false" aria-label="Connect from ' + esc(node.name ?? node.id) + '"></button>' : '') + '</article>';
 }
 
-export function designEdgeCurve(source, target, lane = 0) {
-  const start = { x: source.x + 178, y: source.y + 37 };
-  const end = { x: target.x, y: target.y + 37 };
-  const bend = (start.x + end.x) / 2;
-  if (end.x <= start.x || (start.y === end.y && end.x - start.x > 205)) {
-    const rail = lane < 3
-      ? Math.max(8, Math.min(source.y, target.y) - 17 - lane * 14)
-      : Math.max(source.y, target.y) + 102 + (lane - 3) * 14;
-    return { start, end, labelX:bend, labelY:rail - 4,
-      d: `M ${start.x} ${start.y} C ${start.x+22} ${start.y}, ${start.x+22} ${rail}, ${start.x+10} ${rail} L ${end.x-10} ${rail} C ${end.x-22} ${rail}, ${end.x-22} ${end.y}, ${end.x} ${end.y}` };
+function ports(source, target) {
+  return { start: { x: source.x + 178, y: source.y + 37 }, end: { x: target.x, y: target.y + 37 } };
+}
+
+// Each label sits on its own horizontal segment. Reserve space for both
+// the line and its text, including when two routes join different nodes.
+function labeledRoute(source, target, positions, lanes, pieces) {
+  const { start, end } = ports(source, target);
+  const x = (start.x + end.x) / 2;
+  const half = 14 + Math.max(...pieces.map(piece => piece.length)) * 3.6;
+  const height = pieces.length * 14 + 5;
+  const left = Math.min(x - half, start.x, end.x);
+  const right = Math.max(x + half, start.x, end.x);
+  const obstacles = lanes.get('occupied') ?? Object.values(positions)
+    .map(p => ({ left: p.x - 5, right: p.x + 183, top: p.y - 5, bottom: p.y + 79 }));
+  const gap = end.x - start.x;
+  const adjacent = gap > 0 && gap <= 205 && Math.abs(start.y - end.y) < 85;
+  let y = adjacent ? Math.max(source.y, target.y) + 96
+    : Math.abs(start.y - end.y) > 90 ? (start.y + end.y) / 2
+    : Math.max(18, Math.min(source.y, target.y) - 19);
+  const occupied = obstacles.filter(rect => rect.right >= left && rect.left <= right)
+    .sort((a, b) => a.top - b.top);
+  for (const rect of occupied) {
+    if (y + height - 10 < rect.top) break;
+    if (y - 10 <= rect.bottom) y = rect.bottom + 12;
   }
-  const lift = (lane % 4) * 17;
-  // The space between adjacent ports cannot contain an operation label.
-  const tight = Math.abs(start.y - end.y) < 85 && end.x - start.x < 200;
+  obstacles.push({ left, right, top: y - 10, bottom: y + height - 10 });
+  lanes.set('occupied', obstacles);
+  lanes.set('bottom', Math.max(lanes.get('bottom') ?? 0, y + height));
+  const turn = gap > 0 ? Math.min(25, gap / 3) : 18;
+  const a = start.x + turn, b = end.x - turn;
   return {
-    d: 'M' + start.x + ',' + start.y + ' C' + bend + ',' + (start.y-lift) + ' ' + bend + ',' + (end.y-lift) + ' ' + end.x + ',' + end.y,
-    labelX: bend,
-    labelY: tight ? Math.max(source.y, target.y) + 96 + lane * 15 : (start.y + end.y) / 2 - lift * .75 - 6,
-    start, end,
+    labelX: x, labelY: y + 4,
+    d: `M ${start.x} ${start.y} C ${a} ${start.y}, ${a} ${y}, ${a} ${y} L ${b} ${y} C ${b} ${y}, ${b} ${end.y}, ${end.x} ${end.y}`,
   };
 }
 
@@ -66,20 +95,6 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
   const source = positions[item.sourceId];
   const target = positions[item.targetId];
   if (!source || !target) return '';
-  // Allocate lanes by overlapping route spans rather than endpoint pair. Three
-  // different pairs can cross the same horizontal rail in an overview.
-  const routes = lanes.get('__routes__') ?? [];
-  if (!lanes.has('__routes__')) lanes.set('__routes__', routes);
-  const span = {
-    left: Math.min(source.x + 178, target.x), right: Math.max(source.x + 178, target.x),
-    top: Math.min(source.y, target.y), bottom: Math.max(source.y, target.y),
-  };
-  const overlaps = prior => span.left <= prior.right + 18 && span.right + 18 >= prior.left &&
-    span.top <= prior.bottom + 90 && span.bottom + 90 >= prior.top;
-  let lane = 0;
-  while (routes.some(route => route.lane === lane && overlaps(route))) lane++;
-  routes.push({ ...span, lane });
-  const path = designEdgeCurve(source, target, lane);
   const label = item.operation || dependencyTypeLabel(item);
   const impact = item.state === 'affected' || item.boundaryState === 'affected';
   const visibleLabel = impact ? `Needs route · ${label}` : label;
@@ -94,6 +109,7 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
         return split > 12 ? [clipped.slice(0, split), clipped.slice(split + separator)] : [clipped];
       })()
     : [clipped];
+  const path = labeledRoute(source, target, positions, lanes, pieces);
   const labelText = pieces.length === 1
     ? esc(pieces[0])
     : pieces.map((piece, index) => '<tspan x="' + path.labelX + '" dy="' + (index ? 13 : 0) + '">' +
@@ -102,7 +118,7 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
     '" data-design-edge="' + esc(item.id) + '"><path d="' + path.d + '"></path>' +
     '<path class="design-edge-hit" d="' + path.d + '" data-design-select-edge="' + esc(item.id) + '"></path>' +
     '<title>' + esc([visibleLabel, warning].filter(Boolean).join(' · ')) + '</title><text x="' + path.labelX + '" y="' + path.labelY +
-    '">' + (warning || impact ? '⚠ ' : '') + labelText + '</text></g>';
+    '" data-design-select-edge="' + esc(item.id) + '">' + (warning || impact ? '⚠ ' : '') + labelText + '</text></g>';
 }
 
 export function renderEndpointHandles(item, positions, width, height, zoom = 1) {
@@ -110,7 +126,7 @@ export function renderEndpointHandles(item, positions, width, height, zoom = 1) 
   const source = positions[item.sourceId];
   const target = positions[item.targetId];
   if (!source || !target) return '';
-  const path = designEdgeCurve(source, target);
+  const path = ports(source, target);
   const hitRadius = 14 / Math.max(.1, zoom);
   const handleRadius = 8 / Math.max(.1, zoom);
   return '<svg class="design-handle-layer" width="' + width + '" height="' + height +

@@ -39,11 +39,15 @@ import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
 import { keepKeyboardFocus } from './keyboard.js';
-import { firstTask, isCheckoutSample, welcome } from './getting-started.js';
+import { browseWarnings, copiedRequest, requestProgress } from './workspace-feedback.js';
+import { historyNotice, loadEarlierRuns } from './run-history.js';
+import { checkoutConnection, firstTask, isCheckoutSample, welcome } from './getting-started.js';
 import { renderUserGuide } from './user-guide.js';
 import { openWorkflowTrace } from './workflow-trace.js';
 import { openChangeReview } from './change-review.js';
-import { showDesignEditor, dismissDesignForm, activeDesignContext, designStatus } from './design-host.js';
+import { dependencySourceReferenceId } from '../dependency-description.js';
+import { openRepository } from './open-repository.js';
+import { releaseDesign, permitCheckoutChange, showDesignEditor, dismissDesignForm, activeDesignContext, designStatus } from './design-host.js';
 import {
   investigationChoices,
   investigationNeedsWorkspaceRefresh,
@@ -270,6 +274,7 @@ async function request(endpoint, data) {
             root: view?.snapshot?.root,
             revision: view?.snapshot?.revision,
             inventoryRevision: view?.snapshot?.inventoryRevision,
+            stateRevision: ['source', 'search', 'refresh'].includes(endpoint) ? undefined : view?.stateRevision,
             browser: true,
             ...data,
           }),
@@ -299,6 +304,13 @@ async function accept(next, reset = false, fragment = '', revealVerification = f
   const previousRepositoryId = view?.repositoryId;
   const previousInventory = view?.snapshot?.inventoryRevision;
   const previousStateRevision = view?.stateRevision;
+  if (previousRepositoryId && previousRepositoryId !== next.repositoryId) {
+    if (!reset) {
+      showCheckoutChange(next);
+      return;
+    }
+    releaseDesign(previousRepositoryId);
+  }
   view = next;
   const snapshotChanged =
     previousSnapshotRevision !== view.snapshot?.revision ||
@@ -495,7 +507,7 @@ function restoreMapLink(fragment) {
     lensRepositoryWide = fields.get('scope') === 'repository';
     lensRuleId = view.rules.find(entry => entry.rule.id === fields.get('lensRule'))?.rule.id ?? '';
     for (const pair of (fields.get('pages') ?? '').split(',').slice(0, 20)) {
-      const match = /^([a-z-]{1,40}):(\d{1,6})$/.exec(pair);
+      const match = /^([^,]{1,160}):(\d{1,6})$/.exec(pair);
       if (match) lensPages[match[1]] = Number(match[2]);
     }
     if (projectedSelectionId) {
@@ -666,6 +678,7 @@ async function currentAgentViewer() {
   return service;
 }
 
+let pendingQuestion;
 async function showAgentRequest(item = selected, goal = 'explanation') {
   const service = await currentAgentViewer();
   if (!service) return;
@@ -674,6 +687,7 @@ async function showAgentRequest(item = selected, goal = 'explanation') {
     'Prepare coding-agent request',
     `<div class="dialog-pad"><p>Copy this request into the coding-agent chat that has access to the repository. After the agent submits its findings, choose Reload analysis to see them here.</p><textarea id="agent-request-text" class="agent-request-text" readonly>${esc(prompt)}</textarea><div class="dialog-actions">${button('Copy request', 'copy-agent', 'copy', 'button primary')}</div></div>`
   );
+  dialog.querySelector('#agent-request-text').question = copiedRequest(view, item, idx, goal);
 }
 
 async function openCurrentReview({
@@ -915,48 +929,24 @@ function showOmittedNodes() {
   update();
   input.focus();
 }
-function openPath(withDesign = false) {
-  const settings = { budgetMiB: 30, scope: ['**'] };
-  showDialog(
-    withDesign ? 'Open design' : 'Open repository',
-    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p>${withDesign ? '<label class="field">Design file<input type="file" name="design" required accept=".cthru.json,.json"></label><p>Choose the checkout this design belongs to. You’ll edit a copy and keep the original file.</p>' : button('Try Checkout · Sample', 'open-sample', 'route', 'subtle-button')}<label class="field">Local repository path<input name="path" required autofocus value="${esc(view?.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}${withDesign ? 'Open design' : 'Open repository'}</button></div></form>`
-  );
-  const form = document.querySelector('#open-form');
-  if (withDesign && view.snapshot) form.elements.design.focus();
-  else form.elements.path.select();
-  form.elements.override.onchange = () => { form.querySelector('fieldset').disabled = !form.elements.override.checked; };
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    if (!allowWorkspaceChange()) return;
-    const submit = form.querySelector('[type=submit]');
-    submit.disabled = true;
-    submit.textContent = 'Scanning…';
-    try {
-      const scope = form.elements.scope.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
-      const file = form.elements.design?.files[0];
-      const reuse = file && !form.elements.override.checked && form.elements.path.value === view.snapshot?.root;
-      const next = reuse ? null : await request('open', {
-        path: form.elements.path.value,
-        ...(form.elements.override.checked && { scanSettings: { budgetMiB: Number(form.elements.budget.value), scope } }),
-      });
-      dialog.close();
+function resumeTask(task) {
+  if (task) return act({ dataset: task === 'Verification' ? { action: 'page', id: task } : { action: task } });
+}
+
+function openPath(withDesign = false, task = '') {
+  openRepository({
+    withDesign, task, view, showDialog, request, allowWorkspaceChange,
+    async opened({ next, confirmed }, file) {
       if (next) await accept(next, true, pendingMapFragment);
-      if (file) {
-        page = designPage;
-        const editor = await render();
-        if (!editor || page !== designPage) return;
-        try {
-          await editor.importFile(file);
-          document.querySelector('.design-name')?.focus();
-        } catch (error) { notice(error.message); }
-      }
-    } catch (e) {
-      form.querySelector('.form-error').textContent = e.message;
-    } finally {
-      submit.disabled = false;
-      submit.textContent = withDesign ? 'Open design' : 'Open repository';
-    }
-  };
+      if (!file) return resumeTask(task);
+      page = designPage;
+      const editor = await render();
+      if (!editor || page !== designPage) return;
+      try {
+        if (await editor.importFile(file, confirmed)) document.querySelector('.design-name')?.focus();
+      } catch (error) { notice(error.message); }
+    },
+  });
 }
 
 function showScanSettings() {
@@ -1172,21 +1162,26 @@ async function act(el) {
     return;
   }
   if (el.closest('[data-start-tasks]')) dialog.close();
+  if (a === 'begin-task') return openPath(false, id);
   if (a === 'first-task') {
     showDialog('Choose a task', firstTask(view.snapshot, currentGraph));
     return;
   }
   if (a === 'open' || a === 'open-design') return openPath(a === 'open-design');
-  if (a === 'retry-link' && brokenLink) return accept(await request('browser-state'), true, brokenLink.fragment);
+  if (a === 'retry-link' && brokenLink) {
+    const next = await request('browser-state');
+    if (await permitCheckoutChange(view, next.snapshot?.root)) return accept(next, true, brokenLink.fragment);
+    return;
+  }
   if (a === 'retry-start') return location.reload();
   if (a === 'open-sample') {
     if (!allowWorkspaceChange()) return;
-    if (dialog.open) dialog.close();
     const { samplePath } = await request('health');
+    if (!await permitCheckoutChange(view, samplePath)) return;
+    if (dialog.open) dialog.close();
     if (!samplePath) throw new Error('Open the examples/checkout/subject directory in your Cthru installation.');
     await accept(await request('open', { path: samplePath }), true);
-    notice('Sample opened. Select Checkout → Storage to compare order submission and receipt retrieval.');
-    return;
+    return resumeTask(id);
   }
   if (a === 'scan-settings') return showScanSettings();
   if (a === 'start-understand') {
@@ -1218,7 +1213,10 @@ async function act(el) {
     return;
   }
   if (a === 'design-connection') {
-    if (item && !item.record?.members?.includes(selected?.id)) selected = item;
+    const statement = dependencySourceReferenceId(id);
+    if (statement !== id && idx.get('edge', statement))
+      selected = { ...idx.get('edge', statement), bindingId: id };
+    else if (item && !item.record?.members?.includes(selected?.id)) selected = item;
     designEntryFocusId = focus?.id ?? 'repository';
     page = designPage;
     render();
@@ -1304,9 +1302,25 @@ async function act(el) {
       document.querySelector('main h1')?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
       break;
+    case 'earlier-runs':
+      el.disabled = true;
+      try { await loadEarlierRuns(view, request); render(); }
+      finally { el.disabled = false; }
+      break;
+    case 'browse-warnings':
+      return browseWarnings(id, request, showDialog);
+    case 'dismiss-request':
+      pendingQuestion = null;
+      document.querySelector('#request-progress').replaceChildren();
+      break;
     case 'copy-agent': {
-      const text = document.querySelector('#agent-request-text')?.value;
-      if (text) await navigator.clipboard.writeText(text);
+      const field = document.querySelector('#agent-request-text');
+      if (!field?.value) return;
+      await navigator.clipboard.writeText(field.value);
+      if (field.question) {
+        pendingQuestion = field.question;
+        document.querySelector('#request-progress').innerHTML = requestProgress(view, pendingQuestion);
+      }
       notice('Coding-agent request copied.');
       break;
     }
@@ -1509,7 +1523,7 @@ async function act(el) {
       break;
     case 'lens-page':
       lensPages[kind] = Number(id);
-      render();
+      updateLensResults();
       document.querySelector(`[data-lens-list="${kind}"]`)?.scrollIntoView({ block: 'start' });
       break;
     case 'rule-dependency-page': {
@@ -1539,13 +1553,14 @@ async function act(el) {
           const switched = next.repositoryId !== view.repositoryId;
           if (switched) {
             showCheckoutChange(next);
-            if (!confirm(switchedCheckout + '\n\nSwitch this tab to the active checkout?')) break;
+            if (!await permitCheckoutChange(view, next.snapshot?.root)) break;
+            if (!designStatus(view) && !confirm(switchedCheckout + '\n\nSwitch this tab to the active checkout?')) break;
           }
           await accept(next, switched);
           notice(switched ? 'Now viewing ' + view.snapshot.root : 'Loaded saved analysis and workspace rules.');
         } else {
           await rescanActive();
-          notice('Repository source rescanned.');
+          notice(view.potetoProject?.retained ? 'Rescan paused. Repair .poteto/project.yaml.' : 'Repository source rescanned.');
         }
       } finally {
         busy = false;
@@ -1677,10 +1692,7 @@ app.addEventListener('input', (event) => {
     filter = event.target.value;
     lensPages = {};
     offset = 0;
-    render();
-    const input = document.querySelector('#lens-search');
-    input.focus();
-    input.setSelectionRange(filter.length, filter.length);
+    updateLensResults();
   }
 });
 document.addEventListener('cthru:rule-preview', (event) => {
@@ -1862,14 +1874,35 @@ function workspaceNotices(s) {
   const warningGroups = new Map();
   for (const warning of warnings) {
     const key = warning.code ?? warning.message ?? String(warning);
-    const group = warningGroups.get(key) ?? { key, message: warning.message ?? String(warning), paths: [] };
+    const group = warningGroups.get(key) ?? { key, message: warning.message ?? String(warning), paths: [], count: 0 };
+    group.count++;
     if (warning.path && group.paths.length < 5) group.paths.push(warning.path);
     warningGroups.set(key, group);
   }
   return `<details class="workspace-notices"><summary>${icon('info', 15)}<span>${esc(labels.join(' · '))}</span>${icon('chevron-down', 15)}</summary><div>
-    ${[...warningGroups.values()].map(group => `<p><strong>${esc(group.key)}</strong> · ${esc(group.message)}${group.paths.length ? `<br><small>${esc(group.paths.join(' · '))}${warnings.filter(warning => (warning.code ?? warning.message ?? String(warning)) === group.key).length > group.paths.length ? ' · more affected files' : ''}</small>` : ''}${scannerNoticeGuidance(group.key) ? `<br><small>${esc(scannerNoticeGuidance(group.key))}</small>` : ''}</p>`).join('')}
+    ${[...warningGroups.values()].map(group => `<p><strong>${esc(group.key)}</strong> · ${esc(group.message)}${group.paths.length ? `<br><small>${esc(group.paths.join(' · '))}</small>` : ''} ${button('Show all ' + group.count, 'browse-warnings', '', 'subtle-button', group.key)}${scannerNoticeGuidance(group.key) ? `<br><small>${esc(scannerNoticeGuidance(group.key))}</small>` : ''}</p>`).join('')}
     ${rejected.slice(-3).map(e => `<p><strong>Rejected update</strong> ${esc(e.code ?? '')} ${esc(e.error ?? e.message ?? e)}</p>`).join('')}
     ${stale}${warnings.length ? `<div class="dialog-actions">${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</div>` : ''}</div></details>`;
+}
+
+function lensMarkup() {
+  return renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId, design: activeDesignContext(view)?.design });
+}
+
+function updateLensResults() {
+  const results = document.querySelector('.lens-results');
+  const sidebar = document.querySelector('.lens-rule-body');
+  if (!results || !sidebar) return;
+  const template = document.createElement('template');
+  template.innerHTML = lensMarkup();
+  const next = template.content.querySelector('.lens-results');
+  // Keep the active input, its selection and IME composition in place.
+  next.querySelector('header').remove();
+  const header = results.querySelector('header');
+  while (header.nextSibling) header.nextSibling.remove();
+  results.append(...next.childNodes);
+  sidebar.replaceChildren(...template.content.querySelector('.lens-rule-body').childNodes);
+  syncMapLink();
 }
 
 function render(revealVerification = false) {
@@ -1900,13 +1933,15 @@ function render(revealVerification = false) {
     ${view.initialError ? `<div class="alert">Scan needs attention · ${esc(view.initialError)}</div>` : ''}
     ${view.scannerVersion !== SCANNER_VERSION ? '<div class="alert">This map was served by a different scanner version. Restart the local Cthru service to load the current scanner.</div>' : ''}
     ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
+    <div id="request-progress">${requestProgress(view, pendingQuestion)}</div>
     ${workspaceNotices(s)}
-    ${!s ? welcome() : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId })}
+    ${s ? historyNotice(view) : ''}
+    ${!s ? welcome() : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : lensMarkup()}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   if (page === designPage && s) {
     editorReady = showDesignEditor(document.querySelector('#design-host'), {
       view, idx, focus, mode: graphMode, includeExternal, allAreas,
-      selected: ['edge','relationship'].includes(selected.kind) ? { ...selected, refIds: [selected.id] } : selected,
+      selected: ['edge','relationship'].includes(selected.kind) ? { ...selected, refIds: [selected.bindingId ?? selected.id] } : selected,
       nodeLimit: graphNodeLimit, entryFocusId: designEntryFocusId,
       startModule: designStartModule,
       request,
@@ -2043,9 +2078,11 @@ function mapContent(s) {
   ]
     .filter(Boolean)
     .join(' · ');
+  const sampleRoute = checkoutConnection(s, currentGraph);
   const startHere = focus?.kind === 'repository' && selected?.kind === 'repository'
     ? s.coverage?.parsedFiles
       ? `<section class="start-here quick-start">${button(isCheckoutSample(s) ? 'Checkout walkthrough' : 'Start here', 'first-task', 'compass', 'subtle-button')}
+          ${sampleRoute ? button('Show the two imports', 'select-graph', 'route', 'button primary', sampleRoute.id, 'connection') : ''}
           ${button('Overview', 'start-understand', 'boxes', 'subtle-button')}
           ${button('Trace a function', 'start-trace', 'route', 'subtle-button')}
           ${button(view.hasReviewBaseline ? 'Review my changes' : 'Set a baseline', 'review-change', 'list-checks', 'subtle-button')}
@@ -2076,7 +2113,7 @@ function connections() {
           .map((edge) => {
             const chosen = selected.id === edge.id || edge.members?.includes(selected.id);
             const operations = edge.origin === 'extracted' && edge.count === 1
-              ? idx.get('edge', edge.members[0])?.record?.bindingNames?.length : 0;
+              ? idx.get('edge', edge.members[0])?.record?.bindings?.length : 0;
             const unit = operations > 1 ? ' · 1 statement, ' + operations + ' imported names' : '';
             return `<article class="edge-row ${chosen ? 'chosen' : ''}"><button class="edge-row-main" ${action('select-graph', edge.id, 'connection')}><span class="edge-sentence">${esc(edge.sourceLabel ?? edge.source)} <span class="edge-verb">${esc(edge.verb)}</span> ${esc(edge.targetLabel ?? edge.target)}</span><small>${esc(edgeDisplayLabel(edge))}${unit}</small></button><div class="edge-row-actions" aria-label="Actions for ${esc(edge.sourceLabel ?? edge.source)} to ${esc(edge.targetLabel ?? edge.target)}">${button('Inspect', 'select-graph', 'panel-right', 'subtle-button', edge.id, 'connection')}${button('Trace', 'trace-workflow', 'route', 'subtle-button', edge.id, 'connection')}${button('Review', 'review-change', 'list-checks', 'subtle-button', edge.id, 'connection')}${button('Design', 'design-connection', 'pencil-ruler', 'subtle-button', edge.id, 'connection')}</div></article>`;
           })
@@ -2094,6 +2131,7 @@ function drawGraph() {
   if (!host?.clientWidth || !currentGraph) return;
   graphController = mountArchitectureGraph(host, currentGraph, {
     selectedId: graphSelectionId(currentGraph, selected, idx),
+    startId: selected?.kind === 'repository' ? checkoutConnection(view.snapshot, currentGraph)?.source : null,
     transform: graphTransform,
     onTransform(next) {
       graphTransform = next;

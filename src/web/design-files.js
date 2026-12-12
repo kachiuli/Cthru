@@ -62,6 +62,28 @@ function upload(env) {
   });
 }
 
+// Inspect recovery slots only when the user asks to see other projects.
+export function pendingDrafts(storage) {
+  const drafts = new Map();
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key?.startsWith('cthru.design.recovery.')) continue;
+    try {
+      const { doc, dirty } = JSON.parse(storage.getItem(key));
+      if (!dirty || !doc?.baseline?.repository?.name) continue;
+      const id = JSON.stringify([doc.baseline.repository.name, doc.id, doc.revision, doc.updatedAt]);
+      drafts.set(id, { project: doc.baseline.repository.name, name: doc.name, updated: doc.updatedAt });
+    } catch { /* A damaged recovery slot must not hide other projects. */ }
+  }
+  return [...drafts.values()].sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+}
+
+export async function readDesignFile(file) {
+  if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
+  const raw = await file.text();
+  return { raw, design: validateSerializedDesign(raw.replace(/^\uFEFF/, '')) };
+}
+
 export function createDesignFiles(repositoryKey, options = {}) {
   const env = options.platform || window;
   const downloadFile = options.download ?? ((text, name) => download(text, name));
@@ -154,9 +176,8 @@ export function createDesignFiles(repositoryKey, options = {}) {
       file = await nextHandle.getFile();
     } else if (!file) file = await upload(env);
     if (!file) return false;
-    if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
-    const raw = await file.text();
-    const value = check(raw.replace(/^\uFEFF/, ''), validateSerializedDesign);
+    const { raw, design: value } = await readDesignFile(file);
+    checker?.(value);
     if (!permitSwitch()) return false;
     return install(value, file.name, nextHandle || null, nextHandle ? raw : null, false,
       nextHandle ? 'native' : 'opened');
@@ -354,6 +375,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
     },
     exportFile() { if (!doc) return false; downloadFile(designFileText(doc), filename || suggestedName(doc.name)); return true; },
     close() { return permitSwitch() && install(null, '', null, null, false); },
+    ensureRecovery: () => !busy && recoverable(),
     dispose() { env.removeEventListener('beforeunload', warnOnExit); },
   };
 }

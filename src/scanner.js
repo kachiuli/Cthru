@@ -645,7 +645,7 @@ async function collectFiles(root, directory, files, warnings, maxFiles, state) {
   entries.sort((left, right) => left.name.localeCompare(right.name));
 
   for (const entry of entries) {
-    if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) continue;
+    if (entry.isDirectory() && await ignoredDirectory(directory, entry.name)) continue;
     const absolute = path.join(directory, entry.name);
     const relative = toRelative(root, absolute);
     // A root build folder is conventionally generated output. A workspace
@@ -703,6 +703,19 @@ async function collectFiles(root, directory, files, warnings, maxFiles, state) {
   }
 }
 
+async function ignoredDirectory(parent, name) {
+  if (IGNORED_DIRECTORIES.has(name)) return true;
+  const normalized = name.toLowerCase();
+  if (!IGNORED_DIRECTORIES.has(normalized)) return false;
+  try {
+    // Ignore mixed-case aliases only when this filesystem resolves them to the
+    // same directory. A case-sensitive project may legitimately own `Dist`.
+    return await realpath(path.join(parent, normalized)) === await realpath(path.join(parent, name));
+  } catch {
+    return false;
+  }
+}
+
 async function hasPackageManifest(directory) {
   try {
     return (await lstat(path.join(directory, "package.json"))).isFile();
@@ -718,7 +731,7 @@ function inventoryPriorityPath(relative, inScope) {
   return basename === "package.json" ||
     basename === "pnpm-workspace.yaml" ||
     basename === "pnpm-workspace.yml" ||
-    /^(?:jsconfig|tsconfig)(?:\.[^.]+)?\.json$/.test(basename) ||
+    compilerProjectConfigName(basename) ||
     (relative.startsWith(".cthru/rules/") && /\.ya?ml$/i.test(relative)) ? 1 : 0;
 }
 
