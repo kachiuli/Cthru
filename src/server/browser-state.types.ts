@@ -90,6 +90,14 @@ export interface WorkspaceStatePayload {
   snapshot: StructuralSnapshot | null;
   agentAnalysis?: AgentAnalysisRecords;
   relationships?: RuleRelationships;
+  verificationRuns?: Array<Record<string, unknown> & { id?: string }>;
+  verificationHistory?: {
+    total: number;
+    returned: number;
+    nextOffset: number | null;
+    hasMore: boolean;
+    limit: number;
+  };
   [key: string]: unknown;
 }
 

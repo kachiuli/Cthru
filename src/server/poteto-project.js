@@ -253,6 +253,7 @@ function recoverPrevious({ previous, profilePath, rulesPath, profileRaw, errors 
   return {
     present: true,
     profile: previous.profile,
+    retained: true,
     profilePath,
     rulesPath,
     profileRaw,

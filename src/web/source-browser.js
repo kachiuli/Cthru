@@ -43,12 +43,17 @@ export function openSearch({ dialog, showDialog, request, idx, analysis }, optio
     }).join('') + (total > pageSize ? `<div class="search-paging"><button class="button" type="button" data-shift="-1" ${start ? '' : 'disabled'}>Previous</button><button class="button" type="button" data-shift="1" ${end < total ? '' : 'disabled'}>Next</button></div>` : '');
   };
   let timer;
-  const update = async () => {
+  let pending;
+  const update = () => pending = search();
+  async function search() {
     clearTimeout(timer);
     if (!input.isConnected || !dialog.open) return;
     const generation = ++searchGeneration;
     const term = input.value.trim().toLowerCase();
+    results.removeAttribute('aria-busy');
     if (!term && !activeKind) return display(areas.slice(start, start + pageSize), '', areas.length);
+    results.replaceChildren();
+    results.setAttribute('aria-busy', 'true');
     count.textContent = 'Searching the repository…';
     try {
       const response = await request('query', {
@@ -61,8 +66,10 @@ export function openSearch({ dialog, showDialog, request, idx, analysis }, optio
       if (generation !== searchGeneration || !dialog.open || !input.isConnected) return;
       count.textContent = error.message;
       results.innerHTML = '';
+    } finally {
+      if (generation === searchGeneration) results.removeAttribute('aria-busy');
     }
-  };
+  }
   results.addEventListener('click', async event => {
     const shift = event.target.closest('[data-shift]')?.dataset.shift;
     if (!shift) return;
@@ -81,6 +88,8 @@ export function openSearch({ dialog, showDialog, request, idx, analysis }, optio
   });
   input.addEventListener('input', () => {
     ++searchGeneration;
+    pending = null;
+    results.removeAttribute('aria-busy');
     results.replaceChildren();
     count.textContent = 'Searching the repository…';
     start = 0;
@@ -90,7 +99,9 @@ export function openSearch({ dialog, showDialog, request, idx, analysis }, optio
   input.addEventListener('keydown', async event => {
     if (!['ArrowDown', 'Enter'].includes(event.key) || event.isComposing) return;
     event.preventDefault();
-    if (!results.childElementCount) await update();
+    const current = pending ?? update();
+    await current;
+    if (current !== pending) return;
     const first = results.querySelector('.record');
     if (document.activeElement !== input || !first) return;
     first.focus();

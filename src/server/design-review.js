@@ -242,6 +242,10 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     };
   });
   report.evidenceVerdict = evidenceVerdict(report, report.acceptanceChecks);
+  if (catalog.retainedMap) {
+    report.warnings.push('Comparison uses the last valid map. Repair .poteto/project.yaml and rescan before verifying this checkout.');
+    if (report.evidenceVerdict.status === 'verified') report.evidenceVerdict.status = 'requires-review';
+  }
   if (agentResults.some(result => result.kind === 'assessment' && !result.assessmentFingerprint))
     report.warnings.push('An older agent assessment uses workspace-wide freshness. Reattach it from current source evidence to use targeted freshness tracking.');
   for (const { id, linkStatus } of changedLinkedRules)
@@ -261,11 +265,12 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   const executions = reconciliation.compatible ? (catalog.executions ?? []).filter(run =>
     executionIds.has(run.id) || verificationRecordApplies(run, files) ||
     run.scope.ruleIds.some(rule => design.governance.ruleIds.includes(rule)))
-    .map(({id,command,status,scope,snapshotRevision,stale,staleRuleIds,untrackedRuleIds,testCases,sourceUrl,sourceCommit}) => ({
-      id, command, status, scope:scope.kind, snapshotRevision,
+    .map(({id,command,status,scope,snapshotRevision,stale,staleRuleIds,untrackedRuleIds,testCases,sourceUrl,sourceCommit,
+      summary,counts,startedAt,completedAt,importedAt}) => ({
+      id, command, status, scope: { kind: scope.kind, label: scope.label }, snapshotRevision,
       stale: Boolean(stale) || snapshotRevision !== catalog.snapshotRevision,
       staleRuleIds: staleRuleIds ?? [], untrackedRuleIds: untrackedRuleIds ?? [],
-      testCases: testCases ?? [], sourceUrl, sourceCommit,
+      testCases: testCases ?? [], sourceUrl, sourceCommit, summary, counts, startedAt, completedAt, importedAt,
     })) : [];
   const output = { ...report, reconciliation, executions, designId: design.id, designRevision: design.revision,
     designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision,

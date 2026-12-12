@@ -5,7 +5,53 @@ import { catalogIndex } from './design-projection.js';
 import { expandCatalogBindings } from '../design/catalog-bindings.js';
 
 let active;
-const filesByCheckout = new Map();
+let files;
+export function releaseDesign(repositoryId) {
+  if (active?.repositoryId === repositoryId) {
+    active.controller?.destroy();
+    active = null;
+  }
+  if (files?.repositoryId === repositoryId) {
+    files.session.dispose();
+    files = null;
+  }
+}
+
+export function permitCheckoutChange(view, nextPath) {
+  if (!view?.snapshot || nextPath === view.snapshot.root) return true;
+  active?.controller?.commitFields();
+  if (!designStatus(view)) return true;
+  const { session } = files;
+  const prompt = document.createElement('dialog');
+  prompt.className = 'checkout-switch';
+  prompt.innerHTML = `<form method="dialog" class="dialog-pad">
+    <h2>Leave this unsaved design?</h2><p></p><p role="alert"></p>
+    <div class="dialog-actions"><button class="button" value="stay" autofocus>Stay</button>
+    <button class="button" value="recover">Keep recovery and switch</button>
+    <button class="button primary" value="save">Save and switch</button></div></form>`;
+  prompt.querySelector('p').textContent = session.doc.name + ' · Recovery stays in this browser. Open Design in this checkout to resume.';
+  if (!session.ensureRecovery()) {
+    prompt.querySelector('[value=recover]').disabled = true;
+    prompt.querySelector('[role=alert]').textContent = session.recoveryWarning || 'Finish the current save first.';
+  }
+  document.body.append(prompt);
+  return new Promise((resolve, reject) => {
+    prompt.onclose = async () => {
+      prompt.remove();
+      try {
+        if (prompt.returnValue === 'save') {
+          const original = session.doc;
+          const saved = await session.save();
+          const current = session.doc;
+          if (!saved || !session.dirty) return resolve(saved);
+          if (current !== original || window.showSaveFilePicker) return resolve(false);
+          resolve(confirm('Recovery is unavailable. Did you verify that your download finished and want to switch?'));
+        } else resolve(prompt.returnValue === 'recover' && session.ensureRecovery());
+      } catch (error) { reject(error); }
+    };
+    prompt.showModal();
+  });
+}
 export const dismissDesignForm = () => active?.controller?.dismissForm() ?? true;
 
 function designRevision({ snapshot, stateRevision }) {
@@ -15,7 +61,7 @@ function designRevision({ snapshot, stateRevision }) {
 }
 
 export function designStatus(view) {
-  return view?.snapshot && filesByCheckout.get(view.repositoryId)?.dirty ? 'Unsaved' : null;
+  return view?.snapshot && files?.repositoryId === view.repositoryId && files?.session.dirty ? 'Unsaved' : null;
 }
 
 // Only expose current-session results for the same checkout, scan and analysis.
@@ -127,10 +173,11 @@ export function showDesignEditor(placeholder, options) {
     };
   }
   function filesFor(repository, checkDocument, recoveryOptions = {}) {
-    let session = filesByCheckout.get(view.repositoryId);
+    if (entry !== active) throw new Error('This checkout is no longer active.');
+    let session = files?.session;
     if (!session) {
       session = createDesignFiles(view.repositoryId, { checkDocument, ...recoveryOptions });
-      filesByCheckout.set(view.repositoryId, session);
+      files = { repositoryId: view.repositoryId, session };
     } else session.setChecker(checkDocument);
     return session;
   }

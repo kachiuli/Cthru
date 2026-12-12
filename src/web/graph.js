@@ -1547,7 +1547,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
   };
   const readableStart = () => {
     const next = initialGraphTransform(renderLayout, viewportBox(), model.nodes.length <= 3
-      ? { readableScale: 0.74, padding: 16 } : {});
+      ? { padding: 16 } : {});
     Object.assign(state, next);
     apply();
   };
@@ -1637,9 +1637,12 @@ export function mountArchitectureGraph(host, model, options = {}) {
     apply();
     return true;
   };
-  if (!transform) interactive ? readableStart() : fit();
-  else if (transform.fitted) fit();
-  else apply();
+  if (!transform || transform.fitted) {
+    if (interactive) {
+      readableStart();
+      revealSelection(options.startId || selectedId);
+    } else fit();
+  } else apply();
   if (navigable) {
     viewport.addEventListener(
       'wheel',

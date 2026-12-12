@@ -65,6 +65,20 @@ test('Poteto summary labels older rule-linked runs alongside a current named res
   assert.equal(cell.tone, 'warning');
 });
 
+test('paged execution history never turns unloaded evidence into a complete absence', () => {
+  const { view, idx } = fixture();
+  view.verificationRuns = [];
+  view.verificationHistory = { total: 80, returned: 20, nextOffset: 20, hasMore: true, limit: 20 };
+  view.agentAnalysis.evidenceLinks = [];
+  const target = idx.getAny('symbol:a');
+  const cell = potetoRows(view, target, idx, idx.filesForNode(target.id))[0].cells.Verification;
+  assert.equal(cell.label, 'No linked result in loaded history');
+  assert.match(cell.detail, /Load earlier runs/);
+  const html = renderLens(view, 'Verification', target, idx);
+  assert.match(html, /No recorded result in loaded history/);
+  assert.match(html, /Load earlier runs above/);
+});
+
 test('stale rules and rule-changed executions never render as current evidence', () => {
   const {view, idx, run} = fixture();
   const entry = view.rules[0];
@@ -110,4 +124,51 @@ test('click-through lenses filter findings and citations by the exact rule and s
   assert.match(show('Prose'),/data-action="compare-guidance"/);
   assert.match(show('Verification'),/reads once/);
   assert.match(show('Verification'),/Show all rules/);
+});
+
+test('case-title search renders matching outcomes without expanding every sibling case', () => {
+  const { view, idx } = fixture();
+  view.verificationRuns = Array.from({ length: 40 }, (_, runIndex) => ({
+    id: 'verification:run-' + runIndex,
+    snapshotRevision: view.snapshot.revision,
+    status: 'failed',
+    command: 'node check.mjs --run ' + runIndex,
+    scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+    importedAt: '2026-12-11T20:00:00Z',
+    testCases: Array.from({ length: 200 }, (_, caseIndex) => ({
+      id: 'case:' + runIndex + '-' + caseIndex,
+      title: caseIndex === 199 ? 'receipt lookup ' + runIndex : 'unrelated behavior ' + caseIndex,
+      fileId: 'file:test',
+      status: caseIndex === 199 ? 'failed' : 'passed',
+    })),
+  }));
+  const html = renderLens(view, 'Verification', idx.root, idx, { filter: 'receipt' });
+  assert.equal((html.match(/receipt lookup/g) ?? []).length, 80,
+    'each of 40 matching cases appears once as the failure lead and once in its case detail');
+  assert.equal((html.match(/class="poteto-named-cases"/g) ?? []).length, 40,
+    'render one bounded named-case group per matching run, not one group per sibling case');
+  assert.doesNotMatch(html, /unrelated behavior/);
+  assert.ok(Buffer.byteLength(html) < 100_000, 'search should not render all 8,000 sibling cases');
+});
+
+test('named outcomes beyond the first 40 remain reachable on run-specific pages', () => {
+  const { view, idx } = fixture();
+  view.verificationRuns = [{
+    id: 'verification:many-cases', snapshotRevision: view.snapshot.revision,
+    status: 'failed', command: 'node check.mjs', importedAt: '2026-12-11T20:00:00Z',
+    scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+    testCases: Array.from({ length: 90 }, (_, index) => ({
+      id: 'case:' + index, title: 'behavior ' + String(index).padStart(3, '0'),
+      fileId: 'file:test', status: index === 89 ? 'failed' : 'passed',
+    })),
+  }];
+  const first = renderLens(view, 'Verification', idx.root, idx);
+  assert.match(first, /behavior 089 failed/);
+  assert.match(first, /Next cases/);
+  assert.doesNotMatch(first, /behavior 079/);
+  const last = renderLens(view, 'Verification', idx.root, idx, {
+    pages: { 'cases-verification%3Amany-cases': 2 },
+  });
+  assert.match(last, /behavior 079/);
+  assert.match(last, /Previous cases/);
 });

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -10,6 +9,7 @@ import ts from "typescript";
 import { scanRepository } from "../src/analysis/scanner.js";
 import { potetoCheck } from "../src/server/poteto-check.js";
 import { parseRule } from "../src/server/rules.js";
+import { temporaryDirectory } from "../scripts/temporary-subject.mjs";
 
 const run = promisify(execFile);
 
@@ -37,8 +37,7 @@ function typescriptTarget(root, importer, specifier, options) {
 }
 
 test("case-only relative import mismatches retain the actual source spelling without establishing a dependency", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-case-sensitive-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-case-sensitive-");
   await write(root, "src/app.ts", "import './foo.js';\nimport './absent.js';\nimport './Foo.js';\n");
   await write(root, "src/Foo.ts", "export const value = 1;\n");
   const { edges } = await scanRepository(root);
@@ -52,8 +51,7 @@ test("case-only relative import mismatches retain the actual source spelling wit
 });
 
 test("package export wildcard precedence matches Node's longest pattern prefix", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-export-pattern-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-export-pattern-");
   await write(root, "package.json", JSON.stringify({
     name: "@fixture/patterns",
     type: "module",
@@ -87,8 +85,7 @@ test("package export wildcard precedence matches Node's longest pattern prefix",
 });
 
 test("runtime relative imports select implementations while erased imports may select declarations", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-runtime-relative-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-runtime-relative-");
   await write(root, "package.json", JSON.stringify({ name: "runtime-relative", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext", allowJs: true },
@@ -124,8 +121,7 @@ check: { kind: forbid-import, targets: [src/impl.js] }
 });
 
 test("a referenced TypeScript project owns its included files and supplies aliases", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-project-reference-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-project-reference-");
   await write(root, "package.json", JSON.stringify({ name: "project-reference", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     files: [],
@@ -172,8 +168,7 @@ test("a referenced TypeScript project owns its included files and supplies alias
 });
 
 test("a missing referenced TypeScript project leaves dependency coverage incomplete", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-missing-reference-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-missing-reference-");
   await write(root, "package.json", JSON.stringify({ name: "missing-reference", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     files: [],
@@ -189,8 +184,7 @@ test("a missing referenced TypeScript project leaves dependency coverage incompl
 });
 
 test("a compiler config does not claim excluded importers when no project references exist", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-config-membership-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-config-membership-");
   await write(root, "package.json", JSON.stringify({ name: "config-membership", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     compilerOptions: {
@@ -220,8 +214,7 @@ test("a compiler config does not claim excluded importers when no project refere
 });
 
 test("a named TypeScript project supplies the configuration for files excluded by the main project", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-named-project-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-named-project-");
   await write(root, "package.json", JSON.stringify({ name: "named-project", type: "module" }));
   await write(root, "tsconfig.base.json", JSON.stringify({
     compilerOptions: {
@@ -253,8 +246,7 @@ test("a named TypeScript project supplies the configuration for files excluded b
 });
 
 test("an options-only named project remains active when a later config references it", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-referenced-options-project-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-referenced-options-project-");
   await write(root, "package.json", JSON.stringify({ name: "referenced-options", type: "module" }));
   // Lexical discovery sees this file before tsconfig.json.
   await write(root, "tsconfig.app.json", JSON.stringify({
@@ -276,8 +268,7 @@ test("an options-only named project remains active when a later config reference
 });
 
 test("an unreferenced malformed named config cannot shadow the valid project", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-malformed-named-project-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-malformed-named-project-");
   await write(root, "package.json", JSON.stringify({ name: "malformed-project", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     compilerOptions: {
@@ -298,8 +289,7 @@ test("an unreferenced malformed named config cannot shadow the valid project", a
 });
 
 test("project ownership follows explicit and inherited membership without choosing a conflicting sibling", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multi-project-reference-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-multi-project-reference-");
   await write(root, "package.json", JSON.stringify({ name: "multi-project-reference", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     files: [],
@@ -375,8 +365,7 @@ test("project ownership follows explicit and inherited membership without choosi
 });
 
 test("multiple config inheritance merges file-selection fields and preserves path/baseUrl provenance", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-multiple-extends-provenance-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-multiple-extends-provenance-");
   await write(root, "package.json", JSON.stringify({ name: "multiple-extends", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     files: [],
@@ -429,8 +418,7 @@ test("multiple config inheritance merges file-selection fields and preserves pat
 });
 
 test("an explicit declaration-file specifier cannot certify a runtime dependency", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-explicit-declaration-runtime-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-explicit-declaration-runtime-");
   await write(root, "package.json", JSON.stringify({ name: "declaration-runtime", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     compilerOptions: { module: "ESNext", moduleResolution: "Bundler", allowImportingTsExtensions: true },
@@ -447,8 +435,7 @@ test("an explicit declaration-file specifier cannot certify a runtime dependency
 });
 
 test("package imports remain available after the selected paths replacement misses", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-path-package-fallback-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-path-package-fallback-");
   await write(root, "package.json", JSON.stringify({
     name: "path-package-fallback",
     type: "module",
@@ -498,9 +485,41 @@ test("package imports remain available after the selected paths replacement miss
   assert.equal(snapshot.dependencyResolutionComplete, false);
 });
 
+test("multi-dot TypeScript projects keep priority when the inventory is capped", async (t) => {
+  const root = await temporaryDirectory(t, "cthru-multi-dot-project-priority-");
+  await write(root, "aaa.md", "ordinary documentation\n");
+  await write(root, "main.ts", "import { value } from '@fixture/value'; export { value };\n");
+  await write(root, "value.ts", "export const value = 1;\n");
+  await write(root, "tsconfig.web.test.json", JSON.stringify({
+    compilerOptions: {
+      module: "ESNext", moduleResolution: "Bundler", baseUrl: ".",
+      paths: { "@fixture/*": ["./*"] },
+    },
+    include: ["*.ts"],
+  }));
+  const snapshot = await scanRepository(root, { maxFiles: 3 });
+  assert.equal(snapshot.coverage.inventoryTruncated, true);
+  assert.ok(snapshot.files.some(file => file.path === "tsconfig.web.test.json"));
+  const edge = snapshot.edges.find(candidate => candidate.specifier === "@fixture/value");
+  assert.equal(edge?.to, "value.ts");
+  assert.equal(edge?.resolution, "internal");
+});
+
+test("generated-directory casing follows the host filesystem semantics", async (t) => {
+  const root = await temporaryDirectory(t, "cthru-generated-directory-case-");
+  for (const directory of [".GIT", "NODE_MODULES", "Dist", "src"])
+    await write(root, `${directory}/entry.ts`, `export const value = ${JSON.stringify(directory)};\n`);
+  let caseInsensitive = false;
+  try { caseInsensitive = await realpath(path.join(root, "dist")) === await realpath(path.join(root, "Dist")); }
+  catch { /* A case-sensitive filesystem has no lower-case alias. */ }
+  const snapshot = await scanRepository(root);
+  const paths = snapshot.files.map(file => file.path).sort();
+  if (caseInsensitive) assert.deepEqual(paths, ["src/entry.ts"]);
+  else assert.deepEqual(paths, [".GIT/entry.ts", "Dist/entry.ts", "NODE_MODULES/entry.ts", "src/entry.ts"]);
+});
+
 test("workspace exports keep runtime and type targets separate when declarations are adjacent", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-workspace-export-runtime-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-workspace-export-runtime-");
   await write(root, "package.json", JSON.stringify({ name: "workspace-export-runtime", private: true }));
   await write(root, "pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n  - 'packages/*'\n");
   await write(root, "packages/model/package.json", JSON.stringify({
@@ -563,8 +582,7 @@ test("workspace exports keep runtime and type targets separate when declarations
 });
 
 test("output-to-source associations reject runtime declarations and retain type evidence", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-relative-output-runtime-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "cthru-relative-output-runtime-");
   await write(root, "package.json", JSON.stringify({ name: "relative-output-runtime", type: "module" }));
   await write(root, "tsconfig.json", JSON.stringify({
     compilerOptions: {

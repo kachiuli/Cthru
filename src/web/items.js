@@ -1,10 +1,7 @@
 import { createFilesForNode } from '../selection.js';
+import { esc, words } from './text.js';
 
-export const esc = (value) =>
-  String(value ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
-  );
+export { esc, words } from './text.js';
 export const icon = (name, size = 16) =>
   `<i aria-hidden="true" class="icon" style="--icon:url('/icons/${esc(name)}.svg');--size:${size}px"></i>`;
 export const action = (name, id = '', kind = '') =>
@@ -24,11 +21,17 @@ export const descriptions = {
   Verification: 'What ran and what failed? Compare recorded results with discovered tests.',
   Prose: 'What do the docs require? Read guidance and supporting passages.',
 };
-export const words = (value) =>
-  String(value || '')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/[-_]/g, ' ')
-    .replace(/^./, (c) => c.toUpperCase());
+export function selectionTitle(item, idx) {
+  if (!['edge', 'relationship', 'connection'].includes(item?.kind)) return item?.title ?? '';
+  const edge = item.record;
+  const first = edge.members?.length ? idx.getAny(edge.members[0])?.record : edge;
+  const from = idx.getAny(edge.source ?? edge.sourceId ?? first?.sourceId)?.title ?? first?.sourcePath;
+  const to = idx.getAny(edge.target ?? edge.targetId ?? first?.targetId)?.title ?? first?.targetPath ?? first?.specifier;
+  const verb = ({ call: 'calls', api: 'sends a request to', event: 'sends an event to',
+    'data-access': 'accesses' })[first?.type] ?? (first?.typeOnly ? 'uses types from' : 'uses');
+  return from && to ? `${from} ${verb} ${to}` : item.title;
+}
+
 export const basename = (value) => value.split('/').at(-1);
 export const revision = (value) => value?.replace(/^sha256:/, '').slice(0, 9);
 export const testFile = (path) => /(^|\/)(__tests__|tests?|spec)(\/|$)|\.(test|spec)\.[^/]+$/i.test(path);

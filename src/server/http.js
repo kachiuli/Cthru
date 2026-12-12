@@ -16,6 +16,7 @@ import { buildAdoptionPlan } from './poteto-adoption.js';
 import { buildDesignCatalog, sliceDesignCatalog } from './design-context.js';
 import { expandCatalogBindings } from '../design/catalog-bindings.js';
 import { designAction } from './design-review.js';
+import { validateDesign } from '../design/document.js';
 import packageInfo from '../../package.json' with { type: 'json' };
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
@@ -29,6 +30,39 @@ const types = {
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
 };
+const concurrentReads = new Set([
+  '/api/design-catalog', '/api/design-report', '/api/design-prompt', '/api/browser-detail',
+  '/api/source', '/api/search', '/api/preview', '/api/poteto-delivery',
+  '/api/poteto-adoption-preview', '/api/poteto-maintenance', '/api/poteto-rule-patch',
+  '/api/context', '/api/scan-preview', '/api/search-area', '/api/analysis-transfer',
+  '/api/query', '/api/verifications',
+]);
+const snapshotOnlyConcurrentReads = new Set(['/api/source', '/api/search', '/api/scan-preview']);
+
+function canReadConcurrently(pathname, data) {
+  if (!concurrentReads.has(pathname)) return false;
+  if (data.stateRevision !== undefined) return true;
+  if (snapshotOnlyConcurrentReads.has(pathname)) return true;
+  // Structural detail is immutable within a snapshot. Saved roles and
+  // relationships are workspace evidence and require a state revision.
+  return pathname === '/api/browser-detail' && ['file', 'symbol', 'edge'].includes(data.kind);
+}
+
+function designCheckoutError(reconciliation) {
+  const confirmable = reconciliation?.repository?.confirmable === true;
+  return Object.assign(
+    new Error(reconciliation?.repository?.detail ?? 'This design belongs to a different repository.'),
+    {
+      code: confirmable
+        ? 'DESIGN_REPOSITORY_CONFIRMATION_REQUIRED'
+        : 'DESIGN_REPOSITORY_MISMATCH',
+      status: 409,
+      details: confirmable
+        ? ['Confirm this checkout explicitly only after reviewing its package layout and design baseline.']
+        : [],
+    }
+  );
+}
 
 async function body(request) {
   if (!request.headers['content-type']?.startsWith('application/json'))
@@ -170,7 +204,21 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
                 ? compactBrowserState(workspace.state({ summary: true }))
                 : value;
           if (url.pathname === '/api/open') {
-            const opened = await workspace.scan(data.path, data.scanSettings);
+            // Validate untrusted design data before doing any repository work.
+            const design = data.design === undefined ? null : validateDesign(data.design);
+            const opened = await workspace.scan(
+              data.path,
+              data.scanSettings,
+              false,
+              design ? async candidate => {
+                const catalog = await buildDesignCatalog(candidate, { statements: true });
+                const report = designAction(design, catalog, null, '', {
+                  confirmRepository: data.confirmRepository === true,
+                });
+                if (!report.reconciliation.compatible)
+                  throw designCheckoutError(report.reconciliation);
+              } : null
+            );
             initialError = '';
             lifecycle.error = '';
             return result(opened);
@@ -184,14 +232,14 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
           if (url.pathname === '/api/updates') {
             await workspace.reloadRules();
             const next = workspace.state({ summary: data.browser });
-            const { snapshot, ...updates } = next;
+            const responseState = data.browser ? compactBrowserState(next) : next;
+            const { snapshot: responseSnapshot, ...updates } = responseState;
+            const snapshot = next.snapshot;
             if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision &&
                 (!data.inventoryRevision || data.inventoryRevision === snapshot.inventoryRevision) &&
                 (!data.scannedAt || data.scannedAt === snapshot.scannedAt))
               return { ...updates, snapshotRevision: snapshot.revision, initialError };
-            return data.browser
-              ? compactBrowserState({ ...next, initialError })
-              : { ...next, initialError };
+            return { ...responseState, initialError };
           }
           workspace.guard(data);
           switch (url.pathname) {
@@ -211,7 +259,10 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
                 return { unchanged: true };
               }
               const catalog = await designCatalog(data, data.statements === true);
-              return sliceDesignCatalog(catalog, data.scope);
+              const scoped = sliceDesignCatalog(catalog, data.scope);
+              // The editor receives evidence with its verification report.
+              // Panning or searching for endpoints only needs structural data.
+              return data.browser && data.scope ? { ...scoped, executions: undefined } : scoped;
             }
             case '/api/design-report':
             case '/api/design-prompt': {
@@ -300,8 +351,17 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               throw new Error('Unknown workspace operation.');
           }
         };
-        const pending = queue.then(operation);
-        queue = pending.catch(() => {});
+        const readOnly = canReadConcurrently(url.pathname, data);
+        const execute = async () => {
+          const value = await operation();
+          // A refresh can publish while a read is using the prior immutable
+          // state. Return that result only if its requested revision is still
+          // active; live-source reads retain their own content-hash check too.
+          if (readOnly) workspace.guard(data);
+          return value;
+        };
+        const pending = readOnly ? Promise.resolve().then(execute) : queue.then(execute);
+        if (!readOnly) queue = pending.catch(() => {});
         return send(200, await pending);
       }
       if (request.method !== 'GET') return send(405, { error: 'Method unavailable.' });

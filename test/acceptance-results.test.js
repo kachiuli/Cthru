@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { newerConflictingEvidence } from '../src/web/verification-presentation.js';
+import { acceptanceCheckResults, describeAcceptanceResult } from '../src/design/acceptance.js';
+
+const check = {
+  id: 'acceptance:receipt',
+  requirementId: 'change:receipt',
+  requirementFingerprint: 'sha256:requirement',
+  title: 'Receipt lookup still works',
+  level: 'required',
+  executionId: 'verification:receipt',
+};
+const requirements = new Map([['change:receipt', 'sha256:requirement']]);
+const catalog = execution => ({ snapshotRevision: 'snapshot:current', executions: [execution] });
+const execution = overrides => ({
+  id: 'verification:receipt',
+  snapshotRevision: 'snapshot:current',
+  status: 'passed',
+  command: 'node check.mjs',
+  ...overrides,
+});
+
+test('a whole-run acceptance check requires an explicit passing test when totals are recorded', () => {
+  const status = counts => acceptanceCheckResults(
+    { acceptanceChecks: [check] },
+    catalog(execution({ counts })),
+    requirements,
+  )[0];
+
+  assert.equal(status({ total: 0, passed: 0, failed: 0, skipped: 0, todo: 0 }).status, 'requires-review');
+  assert.match(status({ total: 4, passed: 0, failed: 0, skipped: 4, todo: 0 }).reason, /no passing tests/i);
+  assert.match(status({ total: 2, passed: 0, failed: 0, skipped: 0, todo: 2 }).reason, /skipped or pending/i);
+  assert.equal(status({ total: 1, passed: 1, failed: 0, skipped: 0, todo: 0 }).status, 'implemented');
+});
+
+test('An old receipt pass stays pinned and identifies the current failing case', () => {
+  const receipt = { id: 'case:receipt', title: 'Read receipt', status: 'passed' };
+  const prior = execution({ stale: true, testCases: [receipt] });
+  const [result] = acceptanceCheckResults({
+    acceptanceChecks: [{ ...check, testCaseId: receipt.id }],
+  }, catalog(prior), requirements);
+  assert.equal(result.execution.id, prior.id);
+  assert.equal(result.status, 'requires-review');
+  const current = execution({ id: 'new', status: 'failed', testCases: [{ ...receipt, status: 'failed' }] });
+  assert.match(newerConflictingEvidence(result, [prior, current]), /conflicting evidence.*node check.mjs/);
+});
+
+test('a successful command without test totals remains usable as explicit command evidence', () => {
+  const [result] = acceptanceCheckResults(
+    { acceptanceChecks: [check] },
+    catalog(execution({ summary: 'The explicit receipt probe returned the saved order.' })),
+    requirements,
+  );
+  assert.equal(result.status, 'implemented');
+});
+
+test('follow-up text carries the imported summary, exact test source and rerun command', () => {
+  const linked = { ...check, testCaseId: 'case:receipt' };
+  const [result] = acceptanceCheckResults(
+    { acceptanceChecks: [linked] },
+    catalog(execution({
+      status: 'failed',
+      summary: 'Expected the saved order and received only its total.',
+      testCases: [{
+        id: 'case:receipt', title: 'receipt retrieval', status: 'failed',
+        fileId: 'file:check', startLine: 8, endLine: 12,
+      }],
+    })),
+    requirements,
+  );
+  const text = describeAcceptanceResult(result);
+  assert.match(text, /Recorded result: “Expected the saved order and received only its total.”/);
+  assert.match(text, /Test source: file:check:8–12/);
+  assert.match(text, /Rerun: node check.mjs/);
+  assert.match(text, /Reference: acceptance:receipt · case:receipt · verification:receipt/);
+  assert.doesNotMatch(text, /is failed/);
+});

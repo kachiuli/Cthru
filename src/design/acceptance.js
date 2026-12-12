@@ -1,6 +1,6 @@
 /** @typedef {{id: string, requirementId: string, requirementFingerprint?: string, title: string, level: string, executionId?: string, testCaseId?: string}} AcceptanceCheck */
-/** @typedef {{id: string, status: string, title: string}} NamedCase */
-/** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, command?: string, testCases?: NamedCase[]}} Execution */
+/** @typedef {{id: string, status: string, title: string, fileId?:string, startLine?:number, endLine?:number}} NamedCase */
+/** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, command?: string, summary?:string, completedAt?:string, importedAt?:string, counts?:{total:number,passed:number,failed:number,skipped:number,todo:number}, testCases?: NamedCase[]}} Execution */
 /** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase}} AcceptanceResult */
 
 /** @param {{ acceptanceChecks?: AcceptanceCheck[] }} design
@@ -23,11 +23,11 @@ export function acceptanceCheckResults(design, catalog, requirements) {
     const run = executions.get(check.executionId);
     if (!run) return { ...check, status: 'outstanding',
       reason: `Recorded execution ${check.executionId} is unavailable.` };
+    const testCase = check.testCaseId ? run.testCases?.find(item => item.id === check.testCaseId) : undefined;
     if (run.stale || run.snapshotRevision !== catalog.snapshotRevision)
-      return { ...check, status: 'requires-review', execution: run,
+      return { ...check, status: 'requires-review', execution: run, testCase,
         reason: 'The selected execution belongs to older source or rule evidence.' };
     if (check.testCaseId) {
-      const testCase = (run.testCases ?? []).find(item => item.id === check.testCaseId);
       if (!testCase) return { ...check, status: 'outstanding', execution: run,
         reason: `Named test case ${check.testCaseId} is unavailable in this execution.` };
       const status = testCase.status === 'passed' ? 'implemented'
@@ -35,14 +35,23 @@ export function acceptanceCheckResults(design, catalog, requirements) {
       return { ...check, status, execution: run, testCase,
         reason: testCase.status === 'passed'
           ? `Named test case “${testCase.title}” passed on the current source.`
-          : `Named test case “${testCase.title}” is ${testCase.status}.` };
+          : testCase.status === 'failed'
+            ? `Named test case “${testCase.title}” failed on the current source.`
+            : `Named test case “${testCase.title}” is ${testCase.status}.` };
     }
     const status = run.status === 'passed' ? 'implemented'
       : ['failed', 'errored'].includes(run.status) ? 'conflicting' : 'outstanding';
+    if (status === 'implemented' && run.counts && run.counts.passed === 0) {
+      const pending = (run.counts.skipped ?? 0) + (run.counts.todo ?? 0);
+      return { ...check, status: 'requires-review', execution: run,
+        reason: run.counts.total === 0
+          ? 'The selected command reported zero tests. It does not establish the required behavior.'
+          : 'The selected command reported no passing tests' + (pending ? '; ' + pending + ' were skipped or pending' : '') + '. Review or replace this evidence.' };
+    }
     return { ...check, status, execution: run,
       reason: run.status === 'passed'
         ? 'The selected execution passed on the current source.'
-        : `The selected execution is ${run.status}.` };
+        : 'The selected execution ' + (run.status === 'failed' ? 'failed' : 'is ' + run.status) + '.' };
   });
 }
 
@@ -76,7 +85,15 @@ export function evidenceVerdict(report, acceptanceChecks) {
 
 /** @param {AcceptanceResult} check */
 export function describeAcceptanceResult(check) {
-  const target = check.testCaseId ? ` · named case ${check.testCaseId}` : '';
-  const command = check.execution?.command ? ` Run ${check.execution.command}.` : '';
-  return `${check.title} (${check.level}, ${check.requirementId}) — ${check.status}. ${check.reason}${target}${command}`;
+  const run = check.execution;
+  const testCase = check.testCase;
+  const summary = run?.summary ? ' Recorded result: “' + run.summary.slice(0, 600) + '”' : '';
+  const source = testCase?.fileId
+    ? ' Test source: ' + testCase.fileId + (testCase.startLine ? ':' + testCase.startLine +
+      (testCase.endLine && testCase.endLine !== testCase.startLine ? '–' + testCase.endLine : '') : '') + '.'
+    : '';
+  const command = run?.command ? ' Rerun: ' + run.command + '.' : '';
+  const reference = [check.id, check.testCaseId, run?.id].filter(Boolean).join(' · ');
+  return check.title + ' — ' + check.status + '. ' + check.reason +
+    (reference ? ' Reference: ' + reference + '.' : '') + summary + source + command;
 }

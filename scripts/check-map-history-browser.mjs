@@ -1,6 +1,7 @@
+import { pointerClick, requireChrome, waitFor } from './browser-harness.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,48 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { createApp } from '../src/server/http.js';
 import { createWorkspace } from '../src/server/workspace.js';
 
-const chromeCandidates = [
-  process.env.CHROME_PATH,
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-].filter(Boolean);
-
-async function availableChrome() {
-  for (const candidate of chromeCandidates) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // Try the next conventional installation path.
-    }
-  }
-  return null;
-}
-
-async function waitFor(check, label) {
-  for (let attempt = 0; attempt < 250; attempt += 1) {
-    try {
-      const value = await check();
-      if (value) return value;
-    } catch {
-      // The browser can briefly reject commands while navigating.
-    }
-    await pause(100);
-  }
-  throw new Error(`Timed out waiting for ${label}.`);
-}
-
-const chromePath = await availableChrome();
-if (!chromePath) {
-  console.log('Browser navigation check skipped because Chrome or Chromium was not found.');
-  process.exit(0);
-}
-
+const chromePath = await requireChrome();
 const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'cthru-browser-navigation-'));
 const subjectRoot = path.join(temporaryRoot, 'subject');
 const sourceRoot = path.join(subjectRoot, 'src');
@@ -155,6 +115,7 @@ try {
       throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   }
+  const realClick = pointerClick(send, evaluate);
   const mapState = () =>
     evaluate('Object.fromEntries(new URLSearchParams(location.hash.slice(1)))');
   const camera = () =>
@@ -191,6 +152,7 @@ try {
   }
   await waitFor(() => evaluate('!!document.querySelector(".welcome")'), 'first visit');
   await checkControls('Welcome');
+  assert.equal(await evaluate('document.querySelectorAll(".welcome [data-action=begin-task]").length'), 3);
   await send('Page.bringToFront');
   await key('Tab');
   assert.ok(await focused('.skip-content'), 'First Tab offers a route past navigation');
@@ -341,7 +303,28 @@ try {
   assert.equal(await evaluate(`fetch('/api/browser-state').then(response => response.json()).then(state =>
     state.snapshot.files.every(file => file.symbols.length === 0))`), true);
   await evaluate('document.querySelector("[data-action=search]").click()');
-  await evaluate(`(() => { const input = document.querySelector('#search-query'); input.value = 'start';
+  console.log('Search · A delayed declaration query cannot activate the previous file');
+  await realClick('[data-search-kind=file]');
+  await waitFor(() => evaluate('!!document.querySelector("#search-results [data-kind=file]")'), 'file matches');
+  await evaluate(`(() => {
+    const send = window.fetch;
+    window.fetch = async (...args) => {
+      if (args[0] === '/api/query') {
+        window.fetch = send;
+        await new Promise(resolve => { window.releaseSearch = resolve; });
+      }
+      return send(...args);
+    };
+    document.querySelector('#search-query').value = 'start';
+  })()`);
+  await realClick('[data-search-kind=symbol]');
+  await evaluate('document.querySelector("#search-query").focus()');
+  await key('ArrowDown');
+  assert.equal(await evaluate('document.querySelectorAll("#search-results .record").length'), 0);
+  assert.ok(await focused('#search-query'));
+  await evaluate('window.releaseSearch()');
+  await waitFor(() => focused('#search-results [data-kind=symbol]'), 'the requested declaration gets focus');
+  await evaluate(`(() => { const input = document.querySelector('#search-query'); input.focus(); input.value = 'start';
     input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'start'})); })()`);
   await waitFor(
     () => evaluate(`!!document.querySelector('#search-results [data-kind=symbol]')`),
@@ -491,9 +474,32 @@ try {
 
   // Use the bundled sample for the actual split-statement path into Design.
   await evaluate('document.querySelector("[data-action=open]").click()');
-  await evaluate('document.querySelector("dialog [data-action=open-sample]").click()');
+  await realClick('dialog [data-action=open-sample]');
+  await waitFor(() => evaluate('!!document.querySelector(".checkout-switch[open]")'), 'protect the unsaved draft');
+  await realClick('.checkout-switch [value=stay]');
+  assert.equal(workspace.state().snapshot.root, emptyRoot);
+  await realClick('dialog [data-action=open-sample]');
+  await waitFor(() => evaluate('!!document.querySelector(".checkout-switch[open]")'), 'return to the draft choices');
+  await realClick('.checkout-switch [value=recover]');
   await waitFor(() => evaluate('document.querySelector(".connections")?.textContent.includes("readReceipt")'), 'Checkout sample');
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  console.log('Checkout · Readable controls after resize and on first mobile load');
+  const checkCheckoutTitle = async () => {
+    await waitFor(() => evaluate(`Array.from(document.querySelectorAll('.arch-node strong')).some(el => {
+      const box = el.getBoundingClientRect();
+      const screen = document.querySelector('#map-window').getBoundingClientRect();
+      const scale = Number(document.querySelector('.graph-stage').style.transform.match(/scale\\(([^)]+)/)?.[1]);
+      return /checkout/i.test(el.textContent) && box.left >= screen.left - 1 && box.right <= screen.right + 1
+        && parseFloat(getComputedStyle(el).fontSize)*scale >= 12;
+    })`), 'a visible, legible Checkout label');
+  };
+  await resize(390,844);
+  await checkCheckoutTitle();
+  await evaluate('window.beforeReload=true');
+  await send('Page.reload');
+  await waitFor(() => evaluate('!window.beforeReload && !!document.querySelector(".graph-stage")'), 'mobile map');
+  await checkCheckoutTitle();
+  await resize(1440,940);
   const lens = name => click('[data-action=page][data-id="' + name + '"]');
   await enter('[data-action=first-task]');
   await enter('[data-start-tasks] [data-action=select-graph]');
@@ -501,6 +507,18 @@ try {
     'sample walkthrough opens both operations in Explore');
   await checkControls('Dependency inspector');
   await lens('Static analysis');
+  console.log('Checkout · Editing the middle of a search preserves focus and cursor position');
+  const heading = await evaluate('document.querySelector(".lens-context h2").innerText');
+  assert.match(heading, /checkout.*uses.*storage/i);
+  await realClick('#lens-search');
+  await send('Input.insertText', { text:'reeipt' });
+  await evaluate('document.querySelector("#lens-search").setSelectionRange(2,2)');
+  await send('Input.insertText', { text:'c' });
+  assert.deepEqual(await evaluate('[document.activeElement.value,document.activeElement.selectionStart]'), ['receipt',3]);
+  await evaluate('document.activeElement.select()');
+  await send('Input.dispatchKeyEvent', { type:'keyDown', key:'Backspace', windowsVirtualKeyCode:8 });
+  await send('Input.dispatchKeyEvent', { type:'keyUp', key:'Backspace', windowsVirtualKeyCode:8 });
+  assert.equal(await evaluate('document.activeElement.value'), '');
   const link = await mapState();
   assert.equal(link.lens, 'Static analysis');
   await evaluate('window.beforeReload=true');
@@ -509,6 +527,8 @@ try {
     'reloaded link to connection in Static analysis');
   assert.deepEqual(await mapState(), link);
   await click('[data-action=new-rule]');
+  assert.match(await evaluate('document.querySelector(".rule-decision").textContent'),
+    /Guidance only.*checkout\/checkout\.js.*storage\/storage\.js shown for context/);
   assert.deepEqual(await evaluate(`(() => {const {draftPaths,draftLens}=document.querySelector('.rule-editor').elements;
     return [draftPaths.value,draftLens.value]})()`), ['checkout/checkout.js','Static analysis']);
   await click('dialog [data-action=close]');
@@ -568,8 +588,30 @@ try {
     'the same direct receipt decision in Explore');
   await enter('[data-action=drill-graph][data-id=repository]');
   await enter('[data-action=open-design]');
+  console.log('Opening an invalid document leaves the Checkout draft and active repository intact');
   const { root } = await send('DOM.getDocument');
   const { nodeId: fileInput } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#open-form input[type=file]' });
+  const bad = path.join(temporaryRoot, 'broken.cthru.json');
+  const beforeImport = await mapState();
+  const oldPath = workspace.state().snapshot.root;
+  for (const data of ['{', '{"schemaVersion":999}', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+    await writeFile(bad, data);
+    await send('DOM.setFileInputFiles', { nodeId:fileInput, files:[bad] });
+    await evaluate(`(() => { const form = document.querySelector("#open-form");
+      form.elements.path.value = ${JSON.stringify(emptyRoot)}; form.requestSubmit(); })()`);
+    await waitFor(() => evaluate('!!document.querySelector("#open-form .form-error")?.textContent'), 'an inline validation error');
+    assert.equal(workspace.state().snapshot.root, oldPath);
+    assert.deepEqual(await mapState(), beforeImport);
+  }
+  await send('DOM.setFileInputFiles', { nodeId: fileInput, files: [path.resolve('examples/checkout/unfinished.cthru.json')] });
+  await waitFor(() => evaluate('!!document.querySelector("[data-design-summary]")?.textContent'), 'design preview before scan');
+  await enter('#open-form button[type=submit]');
+  await waitFor(() => evaluate('!!document.querySelector(".checkout-switch[open]")'), 'save choice before changing projects');
+  await realClick('.checkout-switch [value=recover]');
+  await waitFor(() => evaluate('!!document.querySelector("#open-form .form-error")?.textContent'), 'foreign repository mismatch');
+  assert.equal(workspace.state().snapshot.root, oldPath);
+  assert.deepEqual(await mapState(), beforeImport);
+  await evaluate(`document.querySelector("#open-form").elements.path.value=${JSON.stringify(oldPath)}`);
   await send('DOM.setFileInputFiles', { nodeId: fileInput, files: [path.resolve('examples/checkout/unfinished.cthru.json')] });
   await evaluate('window.confirm = () => true');
   await enter('#open-form button[type=submit]');

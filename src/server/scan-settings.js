@@ -37,9 +37,15 @@ export function scannerOptions(settings) {
 }
 
 export function effectiveScanSettings(request = {}, project, previous) {
-  const fallback = project.present ? project.profile?.scan : previous;
+  // A present but invalid project profile must not silently widen or shrink a
+  // previously reviewed scan. The workspace rejects that profile before
+  // scanning, but retaining the fallback here keeps this helper safe for other
+  // callers and older saved workspaces.
+  const projectScan = project.present ? project.profile?.scan : null;
+  const fallback = projectScan ?? previous;
   const settings = scanSettings(request, fallback);
   const source = (key) => request[key] !== undefined ? 'override'
-    : fallback?.[key] !== undefined ? (project.present ? 'project' : 'workspace') : 'default';
+    : projectScan?.[key] !== undefined ? 'project'
+      : previous?.[key] !== undefined ? 'workspace' : 'default';
   return { settings, sources: { budgetMiB: source('budgetMiB'), scope: source('scope') } };
 }

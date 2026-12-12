@@ -34,7 +34,9 @@ For a remote coding environment, use an authorized port forward or run Cthru and
 
 ## A useful first session
 
-Choose **Try Checkout · Sample** in the repository picker. On the map, choose **Checkout walkthrough** → **Show the two imports**. Follow `readReceipt` to its source, then choose **Keep selected direct** in Design. Redirect only `submitOrder` through Order Service. Compare the current and proposed routes for each operation and check the evidence again after implementation.
+Choose **Try Checkout · Sample** in the repository picker. Choose **Show the two imports**. Follow `readReceipt` to its source, then choose **Plan this operation**. In Design, keep receipt retrieval direct. Select only `submitOrder` and choose **Insert module on selected route**. Name the new service and check both proposed connections. One Undo removes the insertion.
+
+**Compare with file** under More lets you review another proposal without switching drafts. When changing projects, save your work or keep a local recovery copy. To resume, find your project under **Unsaved designs in this browser**, open its checkout and return to Design.
 
 To resume a plan from the map, choose **Open design**, select the [unfinished Checkout design](examples/checkout/unfinished.cthru.json) and use the local `examples/checkout/subject` path. This opens a copy. Inside Design, **Open** can keep a connection to the file in supported browsers. The [design walkthrough](docs/design-workflow.md) covers alternatives, handoff and drift.
 
@@ -240,4 +242,6 @@ Relative paths use exact capitalization across operating systems. For a case-onl
 
 The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent without a separate model key.
 
-Run `npm test`, `npm run typecheck`, and `npm run build` to verify a Cthru checkout. To exercise Back, Forward, and hidden-node inspection in Chrome, run `npm run test:browser-navigation`. Set `CHROME_PATH` if the browser is installed outside its usual location. [Real-repository verification](VERIFICATION.md)
+Run `npm run check` to typecheck the configured modules, build once, run Node tests and exercise navigation and the Checkout design in Chrome. The final summary distinguishes passes, failures and skipped steps. Set `CHROME_PATH` if Chrome is installed elsewhere. If Chrome is unavailable, `npm run check -- --allow-no-browser` explicitly reports skipped browser checks. Run `node scripts/measure-evidence.mjs` to measure the cost of filtering the Verification lens on a synthetic project.
+
+See [workspace safety and evidence history](docs/workspace-safety.md) and the [verification record](VERIFICATION.md).

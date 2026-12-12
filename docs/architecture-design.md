@@ -27,6 +27,10 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 
 Select an individual reference in Explore before entering Design to carry just that reference across. In **Dependency plan**, click an operation to select it alone. You can also check several rows. The filter keeps prior selections and shows how many are hidden. Choose **Use visible matches only** before acting to replace that selection. Edit or revert an existing decision before giving the same reference another instruction. On narrow screens use **Edit & verify** to reveal the tools and **Map** or **Details** to move to the selected item.
 
+For a selected route, **Insert module on selected route** creates the proposed boundary, redirects only the selected references to it and records a second undecided leg to the former target in one undoable edit. Its preview names affected and preserved operations. The second leg uses an unknown relationship type until source evidence establishes its mechanism and contract.
+
+When a proposed path has one exact current match, Design labels the boundary **Implemented in …** and highlights the planned and observed nodes together when either is selected. **Show implementation** moves to that source-backed node. Ambiguous or missing matches remain separate and require review.
+
 The `refIds` on a change select the exact underlying observed references affected by that change. Redirect endpoints describe the new route. Omitting one endpoint preserves its original endpoint. A `null` endpoint records an unresolved decision and remains valid in a draft. Additions and redirects can specify a purpose in `description`, plus `inputs`, `outputs`, `effects` and `errors`. Verification checks these expectations against current evidence. A structural import alone establishes only the route.
 
 ## Reshaping module boundaries

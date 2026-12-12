@@ -347,6 +347,7 @@ export async function buildDesignCatalog(state, { statements = false } = {}) {
   const nodes = catalogNodes(snapshot, analysis);
   nodes.push(...externalNodes(snapshot.edges ?? []));
   const catalog = {
+    ...(state.potetoProject?.retained && { retainedMap: true }),
     statements: true,
     schemaVersion: 1,
     repository: {
@@ -375,7 +376,12 @@ export async function buildDesignCatalog(state, { statements = false } = {}) {
       status: record.status,
       scope: record.scope,
       snapshotRevision: record.snapshotRevision,
+      summary: record.summary,
+      counts: record.counts,
       testCases: record.testCases ?? [],
+      startedAt: record.startedAt,
+      completedAt: record.completedAt,
+      importedAt: record.importedAt,
       sourceUrl: record.sourceUrl,
       sourceCommit: record.sourceCommit,
       ...verificationRecordValidity(record, snapshot.revision, ruleFingerprints),

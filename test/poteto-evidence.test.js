@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { createAssertionOutcomeIndex } from '../src/assertion-outcomes.js';
 import {
   matchingCaseResults,
   renderGuidanceCard,
+  renderNamedCaseResults,
   renderTestAssertionCard,
 } from '../src/web/poteto-evidence.js';
 
@@ -65,6 +67,55 @@ test('named outcomes match exact assertion identity while aggregate results rema
   const history = renderTestAssertionCard(link, [old, current], view);
   assert.match(history, /Older source snapshot/);
   assert.match(history, /Current source snapshot/);
+  assert.match(history, /History · 1 older outcome/);
+  assert.ok(history.indexOf('Current source snapshot') < history.indexOf('Older source snapshot'));
+});
+
+test('an assertion with unloaded history reports an incomplete search, not no result', () => {
+  const partialView = { ...view, verificationHistory: { hasMore: true } };
+  const html = renderTestAssertionCard(link, [run(currentRevision, [])], partialView);
+  assert.match(html, /No loaded execution names this exact test case/);
+  assert.match(html, /Load earlier runs/);
+  assert.doesNotMatch(html, /No recorded execution names/);
+});
+
+test('the shared outcome index preserves exact links and subset queries', () => {
+  const current = run(currentRevision, [result()], { id: 'run:current' });
+  const other = run(currentRevision,
+    [result({ id: 'case:other', evidenceLinkId: 'link:other' })], { id: 'run:other' });
+  const index = createAssertionOutcomeIndex([current, other], [link]);
+  assert.deepEqual(
+    matchingCaseResults(link, [current, other], [link], index).map(item => item.run.id),
+    ['run:current'],
+  );
+  assert.deepEqual(
+    matchingCaseResults(link, [other], [link], index).map(item => item.run.id),
+    [],
+  );
+});
+
+test('named case cards distinguish design requirements, Poteto links, and historical source lines', () => {
+  const html = renderNamedCaseResults([
+    result({ status: 'passed' }),
+    result({ id: 'case:required', title: 'receipt lookup', evidenceLinkId: undefined,
+      status: 'failed', startLine: 18, endLine: 20 }),
+  ], view, {
+    historical: true,
+    sourceCommit: '0123456789abcdef0123456789abcdef01234567',
+    requiredCaseIds: new Set(['case:required']),
+  });
+  assert.match(html, /Required by this design[\s\S]*receipt lookup/);
+  assert.match(html, /No Poteto assertion link/);
+  assert.match(html, /Poteto assertion linked/);
+  assert.match(html, /evidence was recorded at commit 0123456789ab/);
+  assert.match(html, /<details[^>]*open/);
+});
+
+test('historical cases without a commit label their line as a current-file comparison', () => {
+  const html = renderNamedCaseResults([
+    result({ status: 'failed', startLine: 8, endLine: 12 }),
+  ], view, { historical: true });
+  assert.match(html, /Compare current file · historical lines may have moved/);
 });
 
 test('same-title assertions require a link ID or exact source range when ranges differ', () => {

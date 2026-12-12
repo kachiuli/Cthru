@@ -28,7 +28,7 @@ export function renderUserGuide() {
             <li><strong>Wait for the scan.</strong> Cthru reads source and configuration without installing or running the repository.</li>
             <li><strong>Check Repository totals.</strong> Coverage notices tell you which files the scanner skipped and which references it could not resolve.</li>
           </ol>
-          <p>New to Cthru? Choose <strong>Try Checkout · Sample</strong> to explore order submission and receipt retrieval. Choose <strong>Checkout walkthrough</strong>, then <strong>Show the two imports</strong>. Compare the two operations before deciding which route to change. On your own map, <strong>Start here</strong> offers ways to explore, plan and verify.</p>
+          <p>New to Cthru? Choose <strong>Try Checkout · Sample</strong> to explore order submission and receipt retrieval. Choose <strong>Show the two imports</strong> to see which file imports each name. <strong>Plan this operation</strong> takes only the chosen name into Design. Compare the two operations before deciding which route to change. On your own map, <strong>Start here</strong> offers ways to explore, plan and verify.</p>
           <p>Already have a plan? Choose <strong>Open design</strong>, select its <code>.cthru.json</code> file and enter the local repository path. This opens a copy. To save back to the original file in a supported browser, use <strong>Open</strong> inside Architecture design.</p>
           <p>Choose <strong>Overview</strong> to see how the main areas connect. <strong>Trace a function</strong> opens a filtered search. Use <strong>Set a baseline</strong> before editing. After a rescan, <strong>Review my changes</strong> compares individual imports and other evidence. If coverage needs attention, open <strong>Scan settings</strong> beside the notice to adjust the parsing budget. Enter one pattern per line and check the estimated matches. Each checkout keeps its settings.</p>
           <p>For a repository with no supported source yet, choose <strong>Design the first boundary</strong>. Add its responsibility and the behaviour that future code must preserve. <strong>Preview Poteto setup</strong> shows the optional project and coding-agent files as a patch without changing the repository.</p>
@@ -72,7 +72,7 @@ export function renderUserGuide() {
           <dl class="user-guide-definitions">
             <div><dt>Codebase</dt><dd>Files, responsibilities, exports, and coverage.</dd></div>
             <div><dt>Static analysis</dt><dd>Dependencies, investigated connections, and findings.</dd></div>
-            <div><dt>Verification</dt><dd>Test candidates and recorded runs. A discovered test has not necessarily passed.</dd></div>
+            <div><dt>Verification</dt><dd>Recorded outcomes, their scope and discovered tests. Search by test name or choose <strong>Load earlier runs</strong> for more history. Discovery alone cannot establish a pass.</dd></div>
             <div><dt>Prose</dt><dd>Instructions, requirements, and source-linked guidance.</dd></div>
           </dl>
           <p>For example, to keep receipt lookup direct, find Checkout in Codebase, inspect its import of Storage in Static analysis, look for the recorded receipt test in Verification and check the reason for the rule in Prose.</p>
@@ -99,10 +99,12 @@ export function renderUserGuide() {
             <li>Save or export your latest revision. With downloads, check the file arrived before deleting a recovery copy. Generate an investigation or implementation prompt and give your coding agent the same design revision. You decide when it may edit source.</li>
             <li>Compare <strong>Current route</strong> with <strong>Proposed route</strong> in the map, design and verification results. Check each source link when multiple routes remain. A preserved route still needs a test to confirm its behaviour.</li>
             <li>In <strong>Dependency plan</strong>, click an operation to select just that reference. Filtering leaves earlier selections intact. Choose <strong>Use visible matches only</strong> to limit an edit to the filtered list. Use <strong>Keep selected direct</strong> on any route the design must preserve.</li>
+            <li>To introduce a service, select just the operation to move. Choose <strong>Insert module</strong>, review both legs and the routes staying direct, then add it. One Undo restores the original plan. Under More, <strong>Compare with file</strong> reviews another plan without replacing yours.</li>
             <li>After implementation, choose <strong>Rescan &amp; verify</strong>. A structure-only checkpoint records the architecture match. Link a required test to check a specific behavior. Open the source beside a result to inspect its evidence. Choose <strong>Generate follow-up prompt</strong> to include failed or missing required checks even when every route matches. Replace linked evidence after a new test run. If you change the requirement, review and relink the relevant result. Save a checkpoint to detect later drift.</li>
           </ol>
         </section>
         <section>
+          <p><strong>Keep your draft safe.</strong> Before changing projects, save your design to a file or keep a browser recovery copy. Find unsaved designs in the repository picker. Return to the matching checkout and choose Architecture design to recover one.</p>
           <h3 id="guide-refresh" tabindex="-1">Refresh after analysis, rescan after code changes</h3>
           <div class="user-guide-compare">
             <article><strong>Reload analysis</strong><p>Loads saved agent analysis and rule-file edits from the shared Cthru workspace.</p></article>

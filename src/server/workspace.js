@@ -246,6 +246,7 @@ export function createWorkspace(
       (entry) => !conflicts.includes(entry) && !duplicates.includes(entry)
     );
     const ruleErrors = [
+      ...(project.retained ? ['Invalid .poteto/project.yaml. Showing the last valid map and scope. Repair the profile and rescan.'] : []),
       ...project.errors,
       ...workspaceResult.ruleErrors,
       ...conflicts.map((entry) =>
@@ -258,6 +259,7 @@ export function createWorkspace(
       potetoProject: {
         present: project.present,
         profile: project.profile,
+        ...(project.retained && { retained: true }),
         profilePath: project.profilePath,
         rulesPath: project.rulesPath,
         profileRaw: project.profileRaw,
@@ -267,18 +269,18 @@ export function createWorkspace(
     };
   }
 
-  async function scan(root, requestedSettings, repair = false) {
+  async function scan(root, requestedSettings, repair = false, beforePublish = null) {
     const startedAt = Date.now();
     const update = (progress) => { scanProgress = { root, startedAt, ...progress }; };
     update({ phase: 'inventory' });
     try {
-      return await scanAndStore(root, requestedSettings, update, repair);
+      return await scanAndStore(root, requestedSettings, update, repair, beforePublish);
     } finally {
       scanProgress = null;
     }
   }
 
-  async function scanAndStore(root, requestedSettings, onProgress, repair = false) {
+  async function scanAndStore(root, requestedSettings, onProgress, repair = false, beforePublish = null) {
     if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
     const canonical = await realpath(path.resolve(root));
     // Check before creating storage, including when an ancestor of the workspace is selected.
@@ -304,15 +306,27 @@ export function createWorkspace(
     const recovered = repair ? await archiveDamagedAnalysis(folder) : null;
     const previous = recovered?.state ?? await readAnalysis(folder);
     const header = await readProjectProfile(canonical);
+    const invalidProfile = header.present && !header.profile;
+    if (invalidProfile && (!previous?.potetoProject?.profile || requestedSettings || repair || beforePublish)) {
+      throw Object.assign(
+        new Error('The Poteto project profile is invalid. The previous map and scan settings were retained. ' +
+          (header.errors[0] ?? 'Repair .poteto/project.yaml and rescan.')),
+        { code: 'POTETO_PROFILE_INVALID', details: header.errors }
+      );
+    }
     const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
     const startedAt = performance.now();
-    const snapshot = await scanRepository(canonical, {
+    // Keep the last matched inventory and policy together. readActiveRules
+    // retains the authoritative project definitions and explicitly marks them stale.
+    const snapshot = invalidProfile ? previous.snapshot : await scanRepository(canonical, {
       ...scannerOptions(settings), onProgress, parseCache: parsedFactsCache, parseCacheLimit: 20_000,
     });
     onProgress({ phase: 'saving' });
-    snapshot.scanSettings = settings;
-    snapshot.scanSettingsSource = sources;
-    snapshot.scanElapsedMs = Math.round(performance.now() - startedAt);
+    if (!invalidProfile) {
+      snapshot.scanSettings = settings;
+      snapshot.scanSettingsSource = sources;
+      snapshot.scanElapsedMs = Math.round(performance.now() - startedAt);
+    }
     const readFailure = snapshot.warnings.find((warning) =>
       ['directory-read-error', 'read-error', 'stat-error'].includes(warning.code)
     );
@@ -383,6 +397,7 @@ export function createWorkspace(
         ].slice(-20),
       };
     }
+    if (beforePublish) await beforePublish(candidate);
     await writeAnalysis(folder, candidate, previous?.snapshot);
     await atomicWrite(lastFile, JSON.stringify({ root: canonical }));
     current = candidate;
@@ -467,12 +482,27 @@ export function createWorkspace(
     return state();
   }
 
+  async function savedRoot(strict = false) {
+    const raw = await optionalText(lastFile);
+    if (raw === null) return null;
+    const damaged = () => Object.assign(
+      new Error('The recent-project pointer is damaged. Choose Open repository; saved repository analyses were not changed.'),
+      { code: 'RECENT_PROJECT_INVALID' }
+    );
+    try {
+      const value = JSON.parse(raw);
+      if (typeof value?.root === 'string' && value.root.trim()) return value.root;
+      if (strict) throw damaged();
+      return null;
+    } catch {
+      if (strict) throw damaged();
+      return null;
+    }
+  }
+
   async function initialize(defaultRoot, requestedSettings) {
     let root = defaultRoot;
-    if (!root) {
-      const last = JSON.parse((await optionalText(lastFile)) ?? 'null');
-      root = last?.root;
-    }
+    if (!root) root = await savedRoot(true);
     root ||= process.cwd();
     try {
       await scan(root, requestedSettings);
@@ -503,7 +533,10 @@ export function createWorkspace(
 
   function guard(request) {
     if (!current || request.root !== current.snapshot.root || request.revision !== current.snapshot.revision)
-      throw new Error('The active snapshot changed. Reload the map and try again.');
+      throw new AgentAnalysisError(
+        'The active snapshot changed. Reload the map and try again.',
+        'SNAPSHOT_STALE'
+      );
     if (request.inventoryRevision !== undefined &&
         request.inventoryRevision !== (current.snapshot.inventoryRevision ?? current.snapshot.revision))
       throw new AgentAnalysisError('The file inventory changed. Reload the map and retry.', 'INVENTORY_STALE');
@@ -787,19 +820,23 @@ export function createWorkspace(
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30)
       throw new Error('Verification limit must be an integer from 1 to 30.');
     const ruleFingerprints = governanceRuleFingerprints(current.rules);
-    const records = [...current.verificationRuns].reverse();
-    const items = records.slice(offset, offset + limit).map((record) => ({
+    const total = current.verificationRuns.length;
+    // Stored history is chronological. Slice only the requested tail before
+    // reversing so a page remains O(limit) instead of copying years of runs.
+    const end = Math.max(0, total - offset);
+    const start = Math.max(0, end - limit);
+    const items = current.verificationRuns.slice(start, end).reverse().map((record) => ({
       ...record,
       ...verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints),
     }));
-    const nextOffset = offset + items.length < records.length ? offset + items.length : null;
+    const nextOffset = offset + items.length < total ? offset + items.length : null;
     return {
       repositoryId: current.repositoryId,
       snapshotRevision: current.snapshot.revision,
       stateRevision: current.stateRevision,
       offset,
       limit,
-      total: records.length,
+      total,
       returned: items.length,
       nextOffset,
       hasMore: nextOffset !== null,
@@ -881,7 +918,9 @@ export function createWorkspace(
       if (current !== startingState) throw new AgentAnalysisError('Workspace changed while validating evidence. Request fresh context.', 'STATE_STALE');
     };
     try {
-      await assertAnalysisInputsCurrent();
+      await assertRuleFilesCurrent(
+        'Rule files changed after this state was read. Refresh Cthru and request new context.'
+      );
       checkState();
       const agentAnalysis = validateAndMergeAgentAnalysis({
         snapshot: current.snapshot,
@@ -899,7 +938,15 @@ export function createWorkspace(
         async (fileId, start, end) => {
           await hooks.beforeEvidenceRead?.({ fileId, startLine: start, endLine: end });
           checkState();
-          return readSource(startingState.snapshot, fileId, start, end);
+          try {
+            return await readSource(startingState.snapshot, fileId, start, end);
+          } catch (error) {
+            throw new AgentAnalysisError(
+              'Repository source changed while evidence was being checked. Refresh Cthru and request new context.',
+              'WORKTREE_STALE',
+              [error.message]
+            );
+          }
         },
         update
       );
@@ -944,10 +991,7 @@ export function createWorkspace(
 
   async function acquireServerLock(subjectRoot) {
     let selectedRoot = subjectRoot;
-    if (!selectedRoot) {
-      const last = JSON.parse((await optionalText(lastFile)) ?? 'null');
-      selectedRoot = last?.root ?? process.cwd();
-    }
+    if (!selectedRoot) selectedRoot = await savedRoot() ?? process.cwd();
     if (selectedRoot) {
       let subject;
       try {

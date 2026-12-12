@@ -60,6 +60,16 @@ test('observed design catalog is portable and preserves distinct dependency prov
         findings: [{ status: 'violation-found', fileId: checkout.id, edgeId: 'edge:submit', targetFileId: storage.id, message: 'Direct dependency.' }],
       },
     }],
+    verificationRuns: [{
+      id: 'verification:receipt', command: 'node check.mjs', status: 'failed',
+      snapshotRevision: 'sha256:one',
+      scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+      summary: 'Expected the saved order and received only its total.',
+      counts: { total: 1, passed: 0, failed: 1, skipped: 0, todo: 0 },
+      testCases: [{ id: 'case:receipt', title: 'receipt retrieval', status: 'failed',
+        fileId: checkout.id, startLine: 8, endLine: 10 }],
+      completedAt: '2026-12-11T20:15:00Z', importedAt: '2026-12-11T20:16:00Z',
+    }],
   };
 
   const catalog = await buildDesignCatalog(state);
@@ -82,6 +92,10 @@ test('observed design catalog is portable and preserves distinct dependency prov
   assert.equal(catalog.rules[0].evaluation.violationCount, 1);
   assert.equal(catalog.rules[0].evaluation.unresolvedCount, 0);
   assert.deepEqual(catalog.rules[0].evaluation.includedFileIds, [checkout.id]);
+  assert.deepEqual(catalog.executions[0].counts,
+    { total: 1, passed: 0, failed: 1, skipped: 0, todo: 0 });
+  assert.equal(catalog.executions[0].summary, 'Expected the saved order and received only its total.');
+  assert.equal(catalog.executions[0].completedAt, '2026-12-11T20:15:00Z');
 
   const overview = sliceDesignCatalog(catalog, {
     nodeIds: [checkout.id],

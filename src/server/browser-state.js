@@ -7,6 +7,8 @@
 /** @typedef {import('./browser-state.types.js').RuleRelationshipConflict} RuleRelationshipConflict */
 /** @typedef {import('./browser-state.types.js').RuleRelationships} RuleRelationships */
 
+const initialVerificationLimit = 20;
+
 /** @param {StructuralSymbolRecord} symbol */
 function compactSymbol(symbol) {
   return {
@@ -60,7 +62,13 @@ function compactEdge(edge) {
     typeOnly: edge.typeOnly,
     moduleLoad: edge.moduleLoad,
     specifier: edge.specifier,
-    ...(edge.bindings?.length ? { bindingNames: edge.bindings.map(binding =>
+    // A multi-name statement needs stable per-name identities before the user
+    // opens the source. Keep aliases and type markers, omit redundant defaults.
+    ...(edge.bindings && edge.bindings.length > 1 ? {
+      bindings: edge.bindings.map(binding =>
+        typeof binding === 'string' || binding.exported || binding.typeOnly ||
+        binding.local !== binding.imported ? binding : { name: binding.imported ?? binding.name }),
+    } : edge.bindings?.length ? { bindingNames: edge.bindings.map(binding =>
       typeof binding === 'string' ? binding : binding.imported ?? binding.name ?? binding.local
     ).filter(Boolean) } : {}),
     line: edge.line,
@@ -145,8 +153,24 @@ export function compactBrowserState(state) {
     (sum, file) => sum + (file.symbols?.length ?? 0),
     0
   );
+  const verificationRuns = state.verificationRuns ?? [];
+  const visibleVerificationRuns = verificationRuns.slice(-initialVerificationLimit);
   return {
     ...state,
+    // Execution evidence can accumulate for years. The opening map needs the
+    // recent page; older immutable records remain available through the
+    // revision-pinned /api/verifications endpoint rather than inflating every
+    // map load and workspace update.
+    verificationRuns: visibleVerificationRuns,
+    verificationHistory: {
+      total: verificationRuns.length,
+      returned: visibleVerificationRuns.length,
+      nextOffset: visibleVerificationRuns.length < verificationRuns.length
+        ? visibleVerificationRuns.length
+        : null,
+      hasMore: visibleVerificationRuns.length < verificationRuns.length,
+      limit: initialVerificationLimit,
+    },
     relationships: compactRuleRelationships(state.relationships),
     snapshot: {
       ...snapshot,

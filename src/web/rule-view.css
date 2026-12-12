@@ -774,3 +774,19 @@
 .rule-starter textarea { min-height: 38px; width: 100%; resize: vertical; }
 .rule-starter p, .rule-starter details { font-size: 13px; overflow-wrap: anywhere; }
 .rule-starter small { color: var(--muted); }
+
+.rule-decision {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: white;
+  padding: 8px 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  max-height: 7em;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.checkout-switch { max-width: min(540px, 95vw); }
+.checkout-switch .dialog-actions { flex-wrap: wrap; }

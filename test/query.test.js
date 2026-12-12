@@ -20,6 +20,7 @@ async function post(url, endpoint, body) {
 }
 
 test('bounded queries page real later files, symbols, edges, findings, and large semantic groups', async (t) => {
+  // Arrange two 500-file directories joined by a chain so every paged collection has later results.
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-query-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const repository = path.join(temporary, 'subject');
@@ -90,6 +91,7 @@ check:
   };
   assert.ok(Buffer.byteLength(JSON.stringify(update)) > 128 * 1024);
 
+  // Phase 1: publish a large semantic group through the compact mutation response.
   const server = createApp(workspace);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -129,6 +131,7 @@ check:
   await post(url, 'analysis', { ...guard, update: directoryUpdate, compactResponse: true });
   assert.equal(workspace.state().agentAnalysis.roles.at(-1).stale, false);
 
+  // Phase 2: page independently through files, symbols, edges and deterministic findings.
   const query = (collection, request = {}) => post(url, 'query', { ...guard, collection, ...request });
   const files = await query('files', { offset: 500, limit: 10 });
   assert.equal(files.total, count);
@@ -148,6 +151,7 @@ check:
   assert.equal(findings.total, count - 1);
   assert.equal(findings.returned, 10);
 
+  // Phase 3: directory selection limits totals before pagination rather than dropping later members.
   const selected = await query('files', {
     selection: { kind: 'directory', id: directoryId },
     offset: 250,
@@ -164,6 +168,7 @@ check:
   assert.equal(intersected.total, count / 2);
   assert.equal(intersected.returned, 10);
 
+  // Phase 4: bounded context reports complete totals for every continuation collection.
   const context = await post(url, 'context', {
     ...guard,
     selection: { kind: 'auto', id: 'group:large-fixture' },
@@ -174,6 +179,7 @@ check:
   assert.equal(context.pages.edges.total, count - 1);
   assert.equal(context.pages.ruleFindings.total, count - 1);
 
+  // Phase 5: adding one directory member makes only dependent records stale and keeps them pageable.
   await writeFile(path.join(firstDirectory, 'new-member.js'), 'export const added = true;\n');
   state = await workspace.refresh();
   assert.equal(state.agentAnalysis.roles.find((record) => record.nodeId === directoryId).stale, true);
