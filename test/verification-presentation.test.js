@@ -3,10 +3,34 @@ import test from 'node:test';
 
 import {
   executionEvidenceLabel,
+  executionPage,
   leadingAcceptanceFailure,
   newerConflictingEvidence,
   orderedExecutionEvidence,
-} from '../src/web/verification-presentation.js';
+} from '../src/design/verification-presentation.js';
+
+test('evidence pages continue through one large run and into history without repeated choices', () => {
+  const testCases = Array.from({ length: 80 }, (_, i) => ({
+    id: 'case:' + i, title: 'Retrieve receipt ' + i, status: 'passed', fileId: 'file:check',
+  }));
+  const runs = [run('old', { stale: true }), run('checkout', { testCases })];
+  const choices = [];
+  for (const offset of [0, 40, 80]) {
+    const page = executionPage(runs, '', offset);
+    assert.equal(page.total, 82);
+    for (const item of page.items) {
+      if (item.includeExecution) choices.push(item.id);
+      choices.push(...item.testCases.map(c => c.id));
+    }
+  }
+  assert.deepEqual(choices, ['checkout', ...testCases.map(c => c.id), 'old']);
+  const result = executionPage(runs, 'RECEIPT 79');
+  assert.equal(result.total, 1);
+  assert.equal(result.items[0].includeExecution, false);
+  assert.equal(result.items[0].testCases[0].id, 'case:79');
+  assert.throws(() => executionPage(runs, '', -1), /Invalid/);
+  assert.throws(() => executionPage(runs, 'x'.repeat(501)), /Invalid/);
+});
 
 const run = (id, overrides = {}) => ({
   id,

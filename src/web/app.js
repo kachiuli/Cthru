@@ -75,6 +75,7 @@ const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
 let lensPages = {};
+let resolutionFilter = '';
 let ruleDependencyPages = {};
 let lensRuleId = '';
 let page = mapPage,
@@ -386,6 +387,7 @@ async function accept(next, reset = false, fragment = '', revealVerification = f
     offset = 0;
     filter = '';
     lensPages = {};
+    resolutionFilter = '';
     ruleDependencyPages = {};
     lensRuleId = '';
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
@@ -503,8 +505,10 @@ function restoreMapLink(fragment) {
   filter = '';
   lensRuleId = '';
   lensPages = {};
+  resolutionFilter = '';
   if (fields.get('view') === 'lens' && cats.includes(fields.get('lens'))) {
     page = fields.get('lens');
+    if (page === 'Static analysis') resolutionFilter = fields.get('resolution') ?? '';
     lensRepositoryWide = fields.get('scope') === 'repository';
     lensRuleId = view.rules.find(entry => entry.rule.id === fields.get('lensRule'))?.rule.id ?? '';
     for (const pair of (fields.get('pages') ?? '').split(',').slice(0, 20)) {
@@ -534,7 +538,7 @@ function syncMapLink() {
     rule: activeRule,
     view: reviewOpen ? 'review' : page === investigationPage ? 'investigations' : page === designPage ? 'design' : cats.includes(page) ? 'lens' : false,
     ...(cats.includes(page) && {
-      lens: page, scope: lensRepositoryWide ? 'repository' : 'selection', lensRule: lensRuleId,
+      lens: page, resolution: resolutionFilter, scope: lensRepositoryWide ? 'repository' : 'selection', lensRule: lensRuleId,
       pages: !filter && Object.entries(lensPages).map(([name, n]) => name + ':' + n).join(','),
     }),
     request: reviewOpen && pendingReviewRequest || false,
@@ -1287,6 +1291,7 @@ async function act(el) {
     case 'page':
       if (id !== page && (cats.includes(id) || cats.includes(page))) beginMapHistoryNavigation();
       designEntryFocusId = id === designPage && page === mapPage ? focus?.id ?? 'repository' : '';
+      resolutionFilter = '';
       lensPages = {};
       lensRuleId = '';
       if (!(cats.includes(page) && cats.includes(id))) filter = '';
@@ -1476,6 +1481,7 @@ async function act(el) {
       page = 'Static analysis';
       lensRepositoryWide = false;
       lensRuleId = '';
+      resolutionFilter = '';
       lensPages = {};
       filter = '';
       render();
@@ -1490,6 +1496,7 @@ async function act(el) {
       break;
     case 'lens-context':
       beginMapHistoryNavigation();
+      resolutionFilter = '';
       lensPages = {};
       lensRuleId = '';
       lensRepositoryWide = id === 'repository';
@@ -1500,6 +1507,7 @@ async function act(el) {
       if (!cats.includes(page)) lensRepositoryWide = false;
       page = kind;
       lensRuleId = id;
+      resolutionFilter = '';
       lensPages = {};
       filter = '';
       render();
@@ -1516,11 +1524,29 @@ async function act(el) {
     case 'clear-lens-rule':
       lensRuleId = '';
       filter = '';
+      resolutionFilter = '';
       lensPages = {};
       render();
       break;
     case 'compare-guidance':
       await compareGuidance(id);
+      break;
+    case 'resolution-filter':
+      beginMapHistoryNavigation();
+      resolutionFilter = id;
+      delete lensPages.edges;
+      if (page !== 'Static analysis') {
+        page = 'Static analysis';
+        lensRepositoryWide = true;
+        lensRuleId = '';
+        filter = '';
+        render();
+      } else updateLensResults();
+      {
+        const active = document.querySelector('.resolution-filters [aria-pressed="true"]');
+        active?.focus({ preventScroll: true });
+        active?.scrollIntoView({ block: 'nearest' });
+      }
       break;
     case 'lens-page':
       lensPages[kind] = Number(id);
@@ -1847,7 +1873,9 @@ function staleExplanations() {
 }
 
 function scannerNoticeGuidance(code) {
-  if (['analysis-size-limit', 'file-limit-reached'].includes(code))
+  if (code === 'file-limit-reached')
+    return 'Scan a smaller folder or raise maxFiles in the scanner API. The parsing budget does not change the file limit.';
+  if (code === 'analysis-size-limit')
     return 'Increase the parsing budget or narrow the source scopes, then rescan.';
   if (code === 'parse-diagnostic')
     return 'Open the affected source and check whether its syntax is valid for the supported JavaScript or TypeScript parser.';
@@ -1889,7 +1917,7 @@ function workspaceNotices(s) {
 function lensMarkup() {
   if (page === 'Verification' && view.verificationRuns?.some(run => run.casesDeferred))
     return '<p id="loading-cases" role="status">Loading recorded test cases…</p>';
-  return renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, repositoryWide: lensRepositoryWide, ruleId: lensRuleId, design: activeDesignContext(view)?.design });
+  return renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, resolution: resolutionFilter, repositoryWide: lensRepositoryWide, ruleId: lensRuleId, design: activeDesignContext(view)?.design });
 }
 
 function updateLensResults() {
@@ -2141,9 +2169,12 @@ function connections() {
 function drawGraph() {
   const host = document.querySelector('#map-window');
   if (!host?.clientWidth || !currentGraph) return;
+  const startId = selected?.kind === 'repository'
+    ? checkoutConnection(view.snapshot, currentGraph)?.source ?? (narrowNavigation.matches ? currentGraph.nodes[0]?.id : null)
+    : null;
   graphController = mountArchitectureGraph(host, currentGraph, {
     selectedId: graphSelectionId(currentGraph, selected, idx),
-    startId: selected?.kind === 'repository' ? checkoutConnection(view.snapshot, currentGraph)?.source : null,
+    startId,
     transform: graphTransform,
     onTransform(next) {
       graphTransform = next;
@@ -2151,7 +2182,7 @@ function drawGraph() {
     },
   });
   if (revealOnDraw) {
-    graphController.revealSelection();
+    graphController.revealSelection(startId || undefined);
     revealOnDraw = false;
   }
 }

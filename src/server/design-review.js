@@ -3,6 +3,7 @@ import { validateDesign, reconcileValidatedDesign, repositoryCompatibility } fro
 import { exactCitation, verifyDesign } from '../design/verify.js';
 import { designPrompt } from '../design/prompt.js';
 import { acceptanceCheckResults, evidenceVerdict } from '../design/acceptance.js';
+import { executionPage } from '../design/verification-presentation.js';
 import { verificationRecordApplies } from '../verification-record.js';
 
 function canonical(value) {
@@ -260,7 +261,7 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   }
   const executionIds = new Set([
     ...(design.verification.executionIds ?? []),
-    ...(design.acceptanceChecks ?? []).map(check => check.executionId).filter(Boolean),
+    ...report.acceptanceChecks.flatMap(check => [check.executionId, check.conflictingExecutionId]).filter(Boolean),
   ]);
   const executions = reconciliation.compatible ? (catalog.executions ?? []).filter(run =>
     executionIds.has(run.id) || verificationRecordApplies(run, files) ||
@@ -296,6 +297,19 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     return { prompt, agentRequest: handoff, blocked: identityBlocked, reconciliation,
       requestedPurpose: purpose, designId: design.id, designRevision: design.revision,
       designFingerprint: fingerprint, snapshotRevision: catalog.snapshotRevision, stateRevision: catalog.stateRevision };
+  }
+  if (options.browser) {
+    // Decide on complete evidence first. The editor needs all run identities
+    // for checkpoints, but only one page of choices and the actual linked cases.
+    output.evidencePage = executionPage(executions);
+    output.executions = executions.map(({ id, stale }) => ({ id, stale }));
+    output.acceptanceChecks = report.acceptanceChecks.map(check => {
+      if (!check.execution) return check;
+      const { id, command, status, summary, stale, completedAt, importedAt, scope } = check.execution;
+      return { ...check, execution: { id, command, status, summary, stale, completedAt, importedAt,
+        scope: scope && { kind: scope.kind, label: scope.label } },
+        conflictingEvidence: check.conflictingEvidence ?? '' };
+    });
   }
   return output;
 }

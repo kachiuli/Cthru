@@ -12,7 +12,7 @@ import {
 import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
 import { captureReview, compareReviews, reviewNotes, reviewRecordId } from './review-memory.js';
 import { gitChanges } from './poteto-check.js';
-import { matchingCaseResults } from '../assertion-outcomes.js';
+import { matchingCaseResults, nameOnlyMatch } from '../assertion-outcomes.js';
 import { verificationRecordIsStaleForRules } from '../verification-record.js';
 
 function resolveSelection(state, id, members) {
@@ -352,6 +352,7 @@ export async function buildChangeReview(state, input, options = {}) {
         title: testCase.title,
         status: testCase.status,
         runId: run.id,
+        ...(nameOnlyMatch(testCase) && { nameOnly: true }),
         stale: link.stale || verificationRecordIsStaleForRules(run, snapshot.revision, link.ruleIds),
       })),
     };

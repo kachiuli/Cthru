@@ -1,5 +1,35 @@
 # Cthru verification
 
+## Reviewing dependencies and checking test evidence · December 11, 2026
+
+Started from `76ceef27e0044537b4f01390afb73847c28abd52`. Tested the working tree recorded through `6b72102dc18cdb151f054d26ae63a238f08fc726` with browser guide edits. No dependencies changed.
+
+- `npm run check` on Windows, Node 24.18.1, passed type checking for 31 of 86 production modules, the production build, 584 Node tests and both Chrome walkthroughs. One Windows symlink test skipped. The previous strict check covered 25 of 82 modules. Strict checking is still partial.
+- Chrome uncovered an opening map cut off by the new scanner notice at 390 × 844. After centering on the visible part of the canvas, the first card fit. The Checkout walkthrough kept receipt retrieval direct while moving order submission, reopened the design, checked the unrelated rule edit and drift, and carried a failed receipt assertion and command into the follow-up. It also selected a linked result outside the first page for replacement, paged through 44 choices, searched for both receipt results and cancelled without losing the old link.
+- Independent review identified a commit-verification bypass on retries and when Git metadata was unavailable. Focused workspace tests now reject those cases, dirty checkouts and a different HEAD. Local runs without a commit can still record the scanned working tree. Historical evidence is retained. A matching test title and file without a location or assertion ID now show as unconfirmed.
+- Two new regressions initially failed. A newer failed command with the same scope left the earlier pass complete. A newer failure scoped to the test file disappeared from a design covering implementation files. Both now require review, leave the selected evidence pinned and keep the competing run reachable. The 115 focused acceptance, presentation, design verification and editor tests passed after the correction.
+
+### Repeating the size comparison
+
+Run `node scripts/measure-evidence.mjs`. For the baseline, use the same script with the sources at `76ceef2`. The synthetic Shop design has one preservation note, 100 repository runs and 80 named cases per run.
+
+| Initial Design report | Before | After |
+| --- | ---: | ---: |
+| Choices rendered | 8,100 | 40 |
+| JSON bytes | 771,179 | 9,686 |
+| Editor HTML bytes | 1,059,671 | 9,453 |
+
+The measurements cover uncompressed sizes only. The CLI still returns full reports. The browser retains the run IDs for checkpoints and fetches more choices from the same state. The server still examines all relevant results to decide verification.
+
+### Read-only compatibility check
+
+Scanned a clean local `kachiuli/shello-rewrite` checkout at `bf1f67d462702e6178d5928a4e19798ceb494672`, 28 commits behind its tracking branch, with `workspace-scan-v22` and a fresh analysis directory outside the subject. Run `node src/cli.js scan "PATH_TO_CHECKOUT" --budget-mib 128 --scope "**"`. No model key was set. No subject dependencies, application or tests were run. The checkout remained clean.
+
+- The scan took 16,679 ms. It inventoried 4,157 files, parsed 2,292 (61,783,338 bytes, zero reused) and kept 1,865 inventory-only files. No exclusions, skips or partial parses.
+- Counting the underlying edges gave 13,044 resolved internal references, 4,244 external references, 275 unresolved literals and 84 computed references. The 14 uncertain runtime loads can overlap these groups. The earlier total of 277 below double-counted the two workspace imports. There were 26 other internal gaps and 247 configuration gaps, including 243 missing and four incomplete contexts.
+- Of 236 importers missing a compiler project, 233 fell outside a nearby project and three had no nearby project. The scanner uses TypeScript 5.9.3 while this checkout declares 6.0.3. Cthru keeps these targets uncertain.
+- In Chrome, opened **Review dependency gaps**, filtered by project configuration, paged to references 41–80, reloaded that page, searched within the filtered category and opened a row to see the nearby project that excluded the file.
+
 ## Large maps and verification follow-up · December 11, 2026
 
 Started from `68fadb105b4db907930aeea71e253ea5d2567e02`. The implementation through `1876de4baf3293b31fa247c0a6babdcffa2e8dbd` includes scanner `workspace-scan-v21`. No dependency changes.

@@ -146,7 +146,7 @@ function nodeName(idx, id, fallback = "") {
 }
 
 function dependencySearchText(reference, idx) {
-  return [reference.id, reference.specifier, reference.kind, reference.type, reference.resolution,
+  return [reference.id, reference.specifier, reference.kind, reference.type, reference.resolution, reference.resolutionKind, reference.reason,
     nodeName(idx, reference.sourceId), nodeName(idx, reference.targetId),
     dependencyOperation(reference), ...dependencyBindingNames(reference)].join(" ");
 }
@@ -155,7 +155,8 @@ function dependencyRecord(reference, idx) {
   const source = nodeName(idx, reference.sourceId, reference.sourcePath);
   const target = nodeName(idx, reference.targetId, reference.targetPath || reference.specifier);
   return recordButton(idx.getAny(reference.id), dependencyRoute(reference, { source, target }),
-    dependencyDetail(reference, { includeSpecifier: true }),
+    [dependencyDetail(reference, { includeSpecifier: true }),
+      reference.reason === "no-importer-config" ? "No project covers this file" : reference.reason && words(reference.reason)].filter(Boolean).join(" · "),
     reference.basis && reference.basis !== "extracted" ? words(reference.basis) : moduleLoadLabel(reference),
     reference.stale);
 }
@@ -176,13 +177,50 @@ function codebaseContent(view, idx, files, target, relevant, options) {
         words(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))), "No inventoried files in this context.");
 }
 
+// The literal categories are disjoint. Runtime uncertainty can also affect a resolved reference.
+const gapLabels = {
+  config: "Project configuration",
+  workspace: "Workspace packages",
+  internal: "Other internal imports",
+  computed: "Computed imports",
+  runtime: "Uncertain runtime",
+};
+function resolutionGap(edge) {
+  if (edge.resolutionKind === "computed") return "computed";
+  if (edge.resolution !== "unresolved") return "";
+  if (["config-incomplete", "missing-config"].includes(edge.resolutionKind)) return "config";
+  if (["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)) return "workspace";
+  return "internal";
+}
+
+function filterDependencies(edges, requested) {
+  const counts = { all: edges.length, gaps: 0, config: 0, workspace: 0, internal: 0, computed: 0, runtime: 0 };
+  const selected = Object.hasOwn(counts, requested) ? requested : "all";
+  const filtered = [];
+  for (const edge of edges) {
+    const gap = resolutionGap(edge);
+    const runtime = edge.moduleLoad === "uncertain";
+    if (gap) counts[gap]++;
+    if (runtime) counts.runtime++;
+    if (!gap && !runtime) continue;
+    counts.gaps++;
+    if (selected === "gaps" || selected === gap || (selected === "runtime" && runtime)) filtered.push(edge);
+  }
+  if (!counts.gaps) return { controls: "", rows: edges };
+  const labels = { all: "All", gaps: "Needs review", ...gapLabels };
+  const controls = `<div class="resolution-filters" role="group" aria-label="Filter extracted dependencies">${Object.entries(labels)
+    .filter(([id]) => counts[id] || id === selected)
+    .map(([id, label]) => `<button type="button" class="subtle-button" ${action("resolution-filter", id)} aria-pressed="${selected === id}">${label} · ${counts[id]}</button>`).join("")}</div>`;
+  return { controls, rows: selected === "all" ? edges : filtered };
+}
+
 function staticContent(view, idx, files, target, relevant, options) {
   const ids = new Set(files.map(f => f.id));
   const exactSelection = ["edge", "relationship", "connection"].includes(target.kind);
-  const memberIds = target.kind === "connection" ? target.record.members ?? [] : [];
+  const memberIds = new Set(target.kind === "connection" ? target.record.members ?? [] : []);
   const members = [
-    ...view.snapshot.edges.filter(edge => memberIds.includes(edge.id)),
-    ...(view.agentAnalysis?.relationships ?? []).filter(record => memberIds.includes(record.id)),
+    ...view.snapshot.edges.filter(edge => memberIds.has(edge.id)),
+    ...(view.agentAnalysis?.relationships ?? []).filter(record => memberIds.has(record.id)),
   ];
   const endpointIds = exactSelection ? new Set([
     target.record?.sourceId, target.record?.targetId, target.record?.source, target.record?.target,
@@ -199,7 +237,7 @@ function staticContent(view, idx, files, target, relevant, options) {
     : target.kind === "connection" && target.record.origin === "agent" ? target.record.members ?? [] : []);
   const selectedEdges = allEdges.filter(edge => exactEdgeIds.has(edge.id));
   const selectedRelationships = allRelationships.filter(record => exactRelationshipIds.has(record.id));
-  const edges = allEdges.filter(edge => !exactEdgeIds.has(edge.id));
+  const { controls, rows: edges } = filterDependencies(allEdges.filter(edge => !exactEdgeIds.has(edge.id)), options.resolution);
   const relationships = allRelationships.filter(record => !exactRelationshipIds.has(record.id));
   const incomplete = files.some(f => !["parsed", "unsupported"].includes(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))) ||
     allEdges.some(e => e.resolution === "unresolved" || e.moduleLoad === "uncertain");
@@ -219,10 +257,11 @@ function staticContent(view, idx, files, target, relevant, options) {
     + (target.kind === "symbol" ? '<p class="lens-caveat">Import evidence describes the containing file.</p>' : "")
     + (files.length && files.every(file => file.analysisStatus === "unsupported") ? '<p class="lens-caveat">These files are inventory only. Structural extraction is unavailable for their formats.</p>' : "")
     + (incomplete ? '<p class="lens-caveat">Dependency evidence is incomplete for this selection. Review skipped files and unresolved references.</p>' : "")
+    + controls
     + listing("edges", target.kind === "symbol" ? "Containing-file dependencies" : selected ? "Related extracted dependencies" : "Extracted dependencies", edges, options,
       e => dependencySearchText(e, idx),
       e => dependencyRecord(e, idx),
-      "No extracted dependency touches this selection. Inspect the source or ask your coding agent to investigate communication that imports cannot show.");
+      controls ? "No dependencies in this category. Choose All to see the other dependencies." : "No extracted dependency touches this selection. Inspect the source or ask your coding agent to investigate communication that imports cannot show.");
 }
 
 function caseText(item) {
@@ -424,6 +463,7 @@ export function renderLens(view, lens, selection, idx, options = {}) {
   const search = {
     query: (options.filter ?? "").trim().toLowerCase(),
     pages: options.pages,
+    resolution: options.resolution,
     design: options.design,
   };
   const links = selectionEvidence(view, target, idx, subjectFileIds);

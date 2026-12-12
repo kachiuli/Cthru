@@ -28,12 +28,8 @@ import {
   dependencyVerificationReferenceIds,
   renderDependencyComparison,
 } from './dependency-comparison.js';
-import {
-  executionEvidenceLabel,
-  leadingAcceptanceFailure,
-  newerConflictingEvidence,
-  orderedExecutionEvidence,
-} from './verification-presentation.js';
+import { leadingAcceptanceFailure, newerConflictingEvidence } from '../design/verification-presentation.js';
+import { connectEvidenceSearch, evidencePicker, selectLinkedEvidence } from './design-evidence.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
@@ -503,35 +499,26 @@ export function designReportHtml(report, design, catalog) {
   const requirementOptions = (report.results ?? []).map(item => '<option value="' + esc(item.id) + '" data-requirement-fingerprint="' +
     esc(item.requirementFingerprint ?? '') + '">' +
     esc(requirementLabel(item, design, catalog)) + '</option>').join('');
-  const evidenceOptions = runs => runs.flatMap(run => [
-    '<option value="' + esc(encodeURIComponent(run.id)) + '">' +
-      esc(executionEvidenceLabel(run)) + ' · entire execution</option>',
-    ...(run.testCases ?? []).map(testCase => '<option value="' + esc(encodeURIComponent(run.id) + '/' +
-      encodeURIComponent(testCase.id)) + '">' + esc(executionEvidenceLabel(run, testCase)) + '</option>'),
-  ]).join('');
-  const orderedExecutions = orderedExecutionEvidence(report);
-  const currentExecutions = orderedExecutions.filter(run => !run.stale);
-  const historicExecutions = orderedExecutions.filter(run => run.stale);
-  const executionOptions = (currentExecutions.length
-    ? '<optgroup label="Current evidence">' + evidenceOptions(currentExecutions) + '</optgroup>' : '') +
-    (historicExecutions.length
-      ? '<optgroup label="History · older evidence">' + evidenceOptions(historicExecutions) + '</optgroup>' : '');
+  const conflictWarning = check => {
+    const warning = check.conflictingEvidence ?? newerConflictingEvidence(check, report.executions);
+    return warning && warning !== check.reason ? '<small class="design-warning">' + esc(warning) + '</small>' : '';
+  };
   const acceptanceHtml = '<details class="design-acceptance"' + (acceptance.length ? ' open' : '') +
     '><summary>Acceptance checks · ' + acceptance.length + '</summary>' +
     (acceptance.length ? '<ol>' + acceptance.map(check => '<li><span class="design-change-state ' +
       esc(check.status) + '">' + esc(words(check.status)) + '</span><strong>' + esc(check.title) +
       '</strong><small>' + esc(check.reason) + ' · ' + esc(words(check.level)) + '</small>' +
-      (newerConflictingEvidence(check, report.executions) ? '<small class="design-warning">' +
-        esc(newerConflictingEvidence(check, report.executions)) + '</small>' : '') +
+      conflictWarning(check) +
       '<button type="button" class="subtle-button" data-design-replace-check="' + esc(check.id) + '">Replace evidence</button>' +
       '<button type="button" class="subtle-button" data-design-remove-check="' + esc(check.id) +
       '">Remove</button></li>').join('') + '</ol>' : '<p>No behavior check is linked to a requirement yet.</p>') +
     (requirementOptions ? '<form data-design-form="acceptance"><input type="hidden" name="checkId"><label>Requirement<select name="requirementId">' +
       requirementOptions + '</select></label><label>What should this prove?<input name="title" required maxlength="2000"></label>' +
-      '<label>Recorded evidence<select name="execution"><option value="">Choose later</option>' + executionOptions +
-      '</select></label><label class="design-check-option"><input type="checkbox" name="required" checked> Required for verification</label>' +
+      evidencePicker(report) +
+      '<label class="design-check-option"><input type="checkbox" name="required" checked> Required for verification</label>' +
       '<button class="button" data-design-acceptance-submit>Add acceptance check</button>' +
-      '<button type="button" class="subtle-button" data-design-cancel-replace hidden>Cancel replacement</button></form>' : '') + '</details>';
+      '<button type="button" class="subtle-button" data-design-cancel-replace hidden>Cancel replacement</button></form>' :
+      report.executions?.length ? '<form data-design-form="history">' + evidencePicker(report) + '</form>' : '') + '</details>';
   const checkpointContext = design.verification?.reproducibility;
   const changedRuleLinks = (report.governance?.rules ?? []).filter(rule => rule.linkStatus === 'changed');
   const changedRuleHtml = changedRuleLinks.length
@@ -567,11 +554,7 @@ export function designReportHtml(report, design, catalog) {
       ? '<button type="button" class="button" data-design-action="confirm-repository">Review repository match</button>' : '') +
     (verdict.status !== 'verified' && report.reconciliation?.compatible !== false
       ? '<button type="button" class="button" data-design-action="follow-up">Generate follow-up prompt</button>' : '') +
-    dependencyVerification + results + acceptanceHtml + reproducibilityHtml + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
-      report.executions.length + ')</summary>' + orderedExecutions.map(run => '<p>' + esc(executionEvidenceLabel(run)) +
-      (run.staleRuleIds?.length ? ' · Rule evidence needs review: ' + esc(run.staleRuleIds.join(', ')) : '') +
-      (run.snapshotRevision && run.snapshotRevision !== report.snapshotRevision ? ' · Older source snapshot' : '') +
-      '</p>').join('') + '</details>' : '') +
+    dependencyVerification + results + acceptanceHtml + reproducibilityHtml + assessments +
     (report.reconciliation?.compatible === false ? '' :
       '<button type="button" class="button" data-design-action="checkpoint">Record ' +
         (verdict.status !== 'verified' ? 'review' : requiredAcceptance.length ? 'verification' : 'structural') + ' checkpoint</button>') + '</section>';
@@ -1251,6 +1234,7 @@ export async function mountDesignEditor(host, options) {
       designGovernance(design, catalog, governedSelection, report) + designReportHtml(report, design, catalog) + designReconciliationHtml(report, catalog, current) +
       alternativeComparisonHtml(alternativeComparison) +
       promptHtml(prompt, agentRequest, purpose, session.dirty ? '' : session.filename) + '</aside></div></section>';
+    if (report) connectEvidenceSearch(host, report, options.request);
     if (projectionError) {
       for (const panel of host.querySelectorAll('.design-canvas, .design-selection-inspector, .design-connection-browser'))
         panel.inert = true;
@@ -2057,9 +2041,8 @@ export async function mountDesignEditor(host, options) {
         form.elements.namedItem('requirementId').value = check.requirementId;
         form.elements.namedItem('title').value = check.title;
         form.elements.namedItem('required').checked = check.level === 'required';
-        form.elements.namedItem('execution').value = check.executionId
-          ? encodeURIComponent(check.executionId) + (check.testCaseId ? '/' + encodeURIComponent(check.testCaseId) : '')
-          : '';
+        selectLinkedEvidence(form.elements.namedItem('execution'), check,
+          report.acceptanceChecks.find(item => item.id === check.id));
         form.querySelector('[data-design-acceptance-submit]').textContent = 'Replace linked evidence';
         form.querySelector('[data-design-cancel-replace]').hidden = false;
         form.scrollIntoView?.({ block: 'nearest' });
@@ -2093,6 +2076,7 @@ export async function mountDesignEditor(host, options) {
     const form = event.target.closest('[data-design-form]');
     if (!form) return;
     event.preventDefault();
+    if (form.dataset.designForm === 'history') return;
     const wasDialog = form.matches('.design-popover');
     form.querySelector('.design-form-error')?.remove();
     try {

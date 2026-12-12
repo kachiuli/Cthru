@@ -13,6 +13,7 @@ import { browserDetail, compactBrowserState } from './browser-state.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { confirmPotetoRevision, deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
 import { buildAdoptionPlan } from './poteto-adoption.js';
+import { executionPage } from '../design/verification-presentation.js';
 import { buildDesignCatalog, sliceDesignCatalog } from './design-context.js';
 import { expandCatalogBindings } from '../design/catalog-bindings.js';
 import { designAction } from './design-review.js';
@@ -31,7 +32,7 @@ const types = {
   '.woff2': 'font/woff2',
 };
 const concurrentReads = new Set([
-  '/api/design-catalog', '/api/design-report', '/api/design-prompt', '/api/browser-detail',
+  '/api/design-catalog', '/api/design-report', '/api/design-evidence', '/api/design-prompt', '/api/browser-detail',
   '/api/source', '/api/search', '/api/preview', '/api/poteto-delivery',
   '/api/poteto-adoption-preview', '/api/poteto-maintenance', '/api/poteto-rule-patch',
   '/api/context', '/api/scan-preview', '/api/search-area', '/api/analysis-transfer',
@@ -264,12 +265,21 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               // Panning or searching for endpoints only needs structural data.
               return data.browser && data.scope ? { ...scoped, executions: undefined } : scoped;
             }
+            case '/api/design-evidence': {
+              if (!data.stateRevision || !data.revision || !Array.isArray(data.executionIds))
+                throw new Error('Evidence search requires the verified snapshot, state and execution IDs.');
+              const ids = new Set(data.executionIds);
+              const catalog = await designCatalog(data, true);
+              const runs = catalog.executions.filter(run => ids.has(run.id));
+              if (runs.length !== ids.size) throw new Error('Evidence changed. Verify the design again.');
+              return executionPage(runs, data.query, data.offset);
+            }
             case '/api/design-report':
             case '/api/design-prompt': {
               return designAction(data.design, await designCatalog(data),
                 url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null,
                 data.filename,
-                { confirmRepository: data.confirmRepository === true });
+                { confirmRepository: data.confirmRepository === true, browser: data.browser === true });
             }
             case '/api/browser-detail':
               return browserDetail(workspace.state(), {

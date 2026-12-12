@@ -3,7 +3,7 @@ import {
   verificationRecordApplies,
   verificationRecordIsStaleForRules,
 } from '../verification-record.js';
-import { createAssertionOutcomeIndex, matchingCaseResults } from '../assertion-outcomes.js';
+import { createAssertionOutcomeIndex, matchingCaseResults, nameOnlyMatch } from '../assertion-outcomes.js';
 import { action, cats, esc, proseFile, testFile } from './items.js';
 
 const counted = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
@@ -56,9 +56,14 @@ function verificationCell(links, runs, candidates, revision, ruleId, allLinks, o
   ruleStale = false, historyIncomplete = false) {
   const statuses = new Map();
   const recorded = new Map();
+  const possible = new Set();
   for (const link of links) {
     for (const { run, testCase } of matchingCaseResults(link, runs, allLinks, outcomeIndex)) {
       const key = JSON.stringify([run.id, testCase.fileId, testCase.id || testCase.title]);
+      if (nameOnlyMatch(testCase)) {
+        possible.add(key);
+        continue;
+      }
       const stale = ruleStale || link.stale ||
         verificationRecordIsStaleForRules(run, revision, [ruleId]);
       if (!recorded.has(key) || !stale) recorded.set(key, { status: testCase.status, stale });
@@ -77,6 +82,7 @@ function verificationCell(links, runs, candidates, revision, ruleId, allLinks, o
     links.length && counted(links.length, 'assertion link'),
     candidates.length && counted(candidates.length, 'test-file candidate'),
     older && counted(older, 'older or stale case result'),
+    possible.size && `${possible.size} unconfirmed file and title match${possible.size === 1 ? '' : 'es'}`,
   ].filter(Boolean).join(' · ');
   const detail = [evidenceDetail, olderScoped && counted(olderScoped, 'older rule-linked run')]
     .filter(Boolean).join(' · ');

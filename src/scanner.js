@@ -302,6 +302,7 @@ export async function scan(requestedRoot, options = {}) {
     }
   }
   edges.sort((left, right) => left.id.localeCompare(right.id));
+  addMissingConfigWarning(edges, warnings);
   const configurationIncompleteFiles = new Set(edges
     .filter((edge) => (
       ["config-incomplete", "missing-config"].includes(edge.resolutionKind)
@@ -1302,11 +1303,18 @@ function compilerContextForFile(filePath, configIndex) {
   });
   const config = eligible[0] ?? null;
   if (!config) {
+    const excludedProjectPaths = nearbyExcludedProjectPaths(filePath, configIndex);
     const context = {
       status: "missing",
       complete: false,
       path: null,
       inheritedConfigPaths: [],
+      reason: excludedProjectPaths.length
+        ? "file-excluded-from-project"
+        : configIndex.configs.length
+          ? "no-nearby-project"
+          : "no-project-config",
+      ...(excludedProjectPaths.length ? { excludedProjectPaths } : {}),
       config: {
         options: configIndex.defaults,
         moduleResolutionProvenance: "scanner-default",
@@ -1326,6 +1334,23 @@ function compilerContextForFile(filePath, configIndex) {
   };
   configIndex.contextCache.set(filePath, context);
   return context;
+}
+
+function nearbyExcludedProjectPaths(filePath, configIndex) {
+  const candidates = configIndex.configs
+    .filter((config) => (
+      !config.solutionOnly
+      && configDirectoryDepthForFile(config, filePath) >= 0
+      && configOwnershipStrength(config, filePath) === 0
+    ));
+  if (!candidates.length) return [];
+  const nearestDepth = Math.max(...candidates.map((config) => (
+    configDirectoryDepthForFile(config, filePath)
+  )));
+  return candidates
+    .filter((config) => configDirectoryDepthForFile(config, filePath) === nearestDepth)
+    .map((config) => config.configPath)
+    .sort();
 }
 
 function configOwnershipStrength(config, filePath) {
@@ -1380,8 +1405,42 @@ function serializableConfigContext(context) {
     complete: context.complete,
     path: context.path,
     inheritedConfigPaths: context.inheritedConfigPaths,
+    ...(context.reason ? { reason: context.reason } : {}),
+    ...(context.excludedProjectPaths ? { excludedProjectPaths: context.excludedProjectPaths } : {}),
     ...(context.candidatePaths ? { candidatePaths: context.candidatePaths } : {}),
   };
+}
+
+function addMissingConfigWarning(edges, warnings) {
+  const files = new Map();
+  for (const edge of edges) {
+    if (edge.resolutionKind !== "missing-config" || files.has(edge.from)) continue;
+    files.set(edge.from, edge.configContext);
+  }
+  if (!files.size) return;
+
+  const countByReason = (reason) => [...files.values()]
+    .filter((context) => context.reason === reason).length;
+  const excluded = countByReason("file-excluded-from-project");
+  const noNearby = countByReason("no-nearby-project");
+  const noProject = countByReason("no-project-config");
+  const total = files.size;
+  const details = [];
+  if (excluded) {
+    details.push(`${excluded} ${excluded === 1 ? "is" : "are"} outside a nearby project's files/include/exclude selection`);
+  }
+  if (noNearby) {
+    details.push(`${noNearby} ${noNearby === 1 ? "has" : "have"} no nearby project`);
+  }
+  if (noProject) {
+    details.push(`${noProject} ${noProject === 1 ? "has" : "have"} no discovered project configuration`);
+  }
+  warnings.push({
+    code: "config-context-missing",
+    message: `${total} analyzed source ${total === 1 ? "file contains a bare import" : "files contain bare imports"} `
+      + `that cannot be classified without compiler-project ownership. ${details.join("; ")}. `
+      + "Cthru leaves the target unresolved; add the file to the intended tsconfig/jsconfig or create a dedicated project before classifying it.",
+  });
 }
 
 function extractDeclarations(sourceFile, filePath) {

@@ -265,7 +265,7 @@ async function exploreCheckout({ev, click}) {
   await click('[data-mark]');
   await until(()=>ev('document.querySelector(".change-review")?.textContent.includes("Compared with the scan marked reviewed")'),'explicit comparison baseline');
   await ev('(()=>{const f=document.querySelector("[data-ask]");f.elements.question.value="Who provides direct receipt lookup?";f.requestSubmit()})()');
-  await until(()=>ev('document.querySelector(".change-review textarea[readonly]")?.value.includes("cthru review-save")'),'tracked investigation handoff');
+  await until(()=>ev(`document.querySelector(".change-review textarea[readonly]")?.value.includes("cli.js' review-save FILE")`),'tracked investigation handoff');
   await click('#dialog [data-action=close]');
   await click('.crumbs [data-id="repository"]');
   await until(() => ev('document.querySelector(".crumbs [aria-current]").dataset.id === "repository"'), 'return to the application overview');
@@ -821,11 +821,29 @@ try {
   failedDesign.acceptanceChecks[0].executionId = 'verification:failed-receipt';
   failedDesign.revision++;
   await writeFile(failedFile, JSON.stringify(failedDesign));
-  await session(async({ev, importFile, action}) => {
+  await session(async({ev, click, importFile, action}) => {
     await importFile(failedFile);
     await until(() => ev('document.querySelector(".design-report")?.innerText.includes("Evidence verdict · Conflicting")'), 'failed receipt evidence');
     const failure = await ev('document.querySelector(".design-report [role=alert]")?.innerText');
     assert.match(failure, /failed\. The direct import is intact\./);
+    const choice = 'document.querySelector(".design-acceptance select[name=execution]")';
+    const linked = encodeURIComponent('verification:failed-receipt') + '/' + encodeURIComponent('case:receipt-retrieval');
+    assert.equal(await ev(choice + '.options.length'), 41, 'Choose later plus one bounded page');
+    await click('[data-design-replace-check="acceptance:receipt-behavior"]');
+    assert.equal(await ev(choice + '.value'), linked, 'A linked failure stays selected outside page one');
+    await click('[data-case-next]');
+    const evidenceCount = 'document.querySelector("[data-case-count]").innerText';
+    await until(() => ev(evidenceCount + '.startsWith("41–")'), 'the last evidence page');
+    assert.equal(await ev(evidenceCount), '41–44 of 44 choices', 'Both the passing and failing runs remain available');
+    assert.equal(await ev(choice + '.value'), linked);
+    await ev(`(() => { const input=document.querySelector('[data-case-search]');
+      input.value='receipt retrieval behavior'; input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+    await until(() => ev(evidenceCount + '.startsWith("1–")'), 'filter recorded cases');
+    assert.equal(await ev(evidenceCount), '1–2 of 2 choices', 'Find the same case in each run');
+    assert.equal(await ev(choice + '.value'), linked);
+    await click('[data-design-cancel-replace]');
+    assert.equal(await ev(evidenceCount), '1–40 of 44 choices', 'Cancel clears the search and restores page one');
+    assert.equal(await ev(choice + '.value'), '');
     assert.match(failure, /Expected outcome[\s\S]*Saved order object[\s\S]*Observed outcome[\s\S]*Only its numeric total/);
     await action('follow-up');
     const prompt = await until(() => ev('document.querySelector(".design-prompt textarea")?.value'), 'receipt repair prompt');
@@ -842,7 +860,10 @@ try {
       snapshotRevision:state.snapshot.revision, stateRevision:state.stateRevision,
       scope:{nodeId:'repository'}, command:'node check.mjs', status:'failed', exitCode:failure.status,
       summary:'The receipt assertion expected the saved order and received only its total.',
-      testCases:[{id:'case:receipt-retrieval', title:'receipt retrieval behavior', fileId:'file:check.mjs',
+      // Synthetic skipped entries put the real failed assertion on a later page.
+      testCases:[...Array.from({ length: 40 }, (_, index) => ({
+        id: 'case:padding-' + index, title: 'Synthetic skipped case ' + index, status: 'skipped', fileId: 'file:check.mjs',
+      })), {id:'case:receipt-retrieval', title:'receipt retrieval behavior', fileId:'file:check.mjs',
         startLine:6, endLine:6, status:'failed',
         expected:'Saved order object', observed:'Only its numeric total'}],
     });

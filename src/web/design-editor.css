@@ -182,8 +182,13 @@
 .design-acceptance ol { display:grid; gap:6px; margin:0; padding:0; list-style:none; }
 .design-acceptance li { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:5px; }
 .design-acceptance li small { grid-column:2; color:var(--muted); font-size:9px; }
-.design-acceptance form { display:grid; gap:7px; padding-top:8px; border-top:1px solid var(--line); }
-.design-acceptance form label { display:grid; gap:4px; color:#575b6d; font-size:10px; font-weight:650; }
+.design-acceptance form { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; padding-top:8px; border-top:1px solid var(--line); }
+.design-acceptance form label { display:grid; min-width:0; gap:4px; color:#575b6d; font-size:12px; font-weight:650; }
+.design-acceptance select { min-width:0; }
+.evidence-pages { display:flex; align-items:center; gap:6px; font-size:12px; flex-wrap:wrap; }
+.evidence-pages span { flex:1; text-align:center; }
+.evidence-pages button { color:var(--accent,#5646aa); padding:5px; }
+.evidence-pages button:disabled { color:var(--muted); opacity:.65; }
 .design-acceptance input,.design-acceptance select { width:100%; padding:6px 7px; border:1px solid #d8dae5; border-radius:6px; background:#fff; font:11px/1.4 Inter,sans-serif; }
 .design-acceptance .design-check-option { display:flex; align-items:center; grid-template-columns:auto 1fr; }
 .design-acceptance .design-check-option input { width:auto; }

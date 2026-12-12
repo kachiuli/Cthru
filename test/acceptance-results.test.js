@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { newerConflictingEvidence } from '../src/web/verification-presentation.js';
+import { newerConflictingEvidence } from '../src/design/verification-presentation.js';
 import { acceptanceCheckResults, describeAcceptanceResult } from '../src/design/acceptance.js';
 
 const check = {
@@ -45,6 +45,23 @@ test('An old receipt pass stays pinned and identifies the current failing case',
   assert.equal(result.status, 'requires-review');
   const current = execution({ id: 'new', status: 'failed', testCases: [{ ...receipt, status: 'failed' }] });
   assert.match(newerConflictingEvidence(result, [prior, current]), /conflicting evidence.*node check.mjs/);
+});
+
+test('a later failing command questions a whole-run pass only when the covered scope matches', () => {
+  const scope = { kind: 'files', fileIds: ['file:checkout', 'file:receipt'], ruleIds: [] };
+  const earlier = execution({ scope, completedAt: '2026-12-10T20:00:00Z' });
+  const later = execution({ id: 'verification:later', completedAt: '2026-12-11T20:00:00Z', status: 'failed' });
+  const outcome = overrides => acceptanceCheckResults({ acceptanceChecks: [check] }, {
+    snapshotRevision: earlier.snapshotRevision, executions: [earlier, { ...later, scope, ...overrides }],
+  }, requirements)[0];
+  const conflict = outcome({ scope: { ...scope, fileIds: [...scope.fileIds].reverse() } });
+  assert.equal(conflict.status, 'requires-review');
+  assert.equal(conflict.execution.id, earlier.id);
+  assert.match(conflict.reason, /Newer conflicting evidence.*verification:later/);
+  assert.equal(outcome({ command: 'node another.mjs' }).status, 'implemented');
+  assert.equal(outcome({ scope: { ...scope, fileIds: ['file:elsewhere'] } }).status, 'implemented');
+  assert.equal(outcome({ scope: { ...scope, ruleIds: ['unrelated'] } }).status, 'implemented');
+  assert.equal(outcome({ snapshotRevision: 'snapshot:older' }).status, 'implemented');
 });
 
 test('a successful command without test totals remains usable as explicit command evidence', () => {

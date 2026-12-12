@@ -1,7 +1,7 @@
 import { esc } from './items.js';
 import { reviewCoverageSummary, reviewMarkdown, reviewRow, reviewSectionTitles } from '../change-review-text.js';
 import { selectionFragment } from '../viewer-link.js';
-import { agentWorkspaceInstructions, isWindowsRepository, shellLiteral } from './agent-request.js';
+import { agentWorkspaceInstructions, cliCommand, isWindowsRepository, shellLiteral } from './agent-request.js';
 import './change-review.css';
 
 function saveReport(report) {
@@ -57,7 +57,9 @@ export async function openChangeReview({
     );
   }
   function requestText(item) {
-    const quote = (v) => shellLiteral(v, isWindowsRepository(view.snapshot.root));
+    const windows = isWindowsRepository(view.snapshot.root);
+    const quote = (v) => shellLiteral(v, windows);
+    const cli = cliCommand(viewer ?? view, windows);
     const fragment = selectionFragment(report.repositoryId, 'repository', {
       view: 'review',
       request: item.id,
@@ -70,10 +72,10 @@ export async function openChangeReview({
       item.question +
       selectedMembers +
       agentWorkspaceInstructions(view.snapshot.root, viewer ?? view) +
-      '\nRead cthru review --request ' +
+      '\nRead ' + cli + ' review --request ' +
       quote(item.id) +
-      '. Submit any supported interpretations through cthru submit. ' +
-      'Read cthru review for current repositoryId, snapshotRevision and stateRevision. Include those fields in an action JSON file alongside ' +
+      '. Submit any supported interpretations through ' + cli + ' submit. ' +
+      'Read ' + cli + ' review for current repositoryId, snapshotRevision and stateRevision. Include those fields in an action JSON file alongside ' +
       JSON.stringify({
         action: 'answer',
         id: item.id,
@@ -81,7 +83,7 @@ export async function openChangeReview({
         recordIds: [],
         answer: 'Replace with the conclusion, evidence limits and remaining questions.',
       }) +
-      '. Use outcome supported, partial, or no-supported-connection; list the actual submitted record IDs. A negative conclusion needs a relevant unresolved record with citations for what was inspected. Run cthru review-save FILE.\nReturn to ' +
+      '. Use outcome supported, partial, or no-supported-connection; list the actual submitted record IDs. A negative conclusion needs a relevant unresolved record with citations for what was inspected. Run ' + cli + ' review-save FILE.\nReturn to ' +
       location.origin +
       '/' +
       fragment
@@ -110,7 +112,7 @@ export async function openChangeReview({
     html += citations(item.evidence);
     if (section === 'tests') {
       html += item.outcomes.length
-        ? '<ul>'+item.outcomes.map(result => '<li>'+esc(result.title)+' · '+esc(result.status)+' · '+esc(result.runId)+(result.stale?' · Needs refresh':'')+'</li>').join('')+'</ul>'
+        ? '<ul>'+item.outcomes.map(result => '<li>'+esc(result.title)+' · '+esc(result.status)+' · '+esc(result.runId)+(result.nameOnly?' · File and title match only, assertion unconfirmed':'')+(result.stale?' · Needs refresh':'')+'</li>').join('')+'</ul>'
         : '<p>No recorded outcome for '+esc(item.testCase)+'.</p>';
       if (item.outcomeCount > item.outcomes.length) html += '<small>Showing the latest '+item.outcomes.length+' of '+item.outcomeCount+' outcomes.</small>';
     }

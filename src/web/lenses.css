@@ -178,6 +178,9 @@
 .lens-evidence {
   margin-top: 7px;
 }
+.resolution-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 18px 0; }
+.resolution-filters .subtle-button { padding: 6px 10px; border: 1px solid #dadbe6; border-radius: 7px; }
+.resolution-filters [aria-pressed="true"] { background: #503da7; color: white; border-color: #503da7; }
 .lens-caveat {
   display: flex;
   gap: 8px;

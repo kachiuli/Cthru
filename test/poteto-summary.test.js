@@ -38,6 +38,10 @@ test('Poteto summary uses governed members, exact behavior evidence, and indepen
   assert.equal(rows('file:b')[0].cells.Prose.label, 'Excluded');
   assert.match(renderPotetoSummary(rows('symbol:a'),idx.getAny('symbol:a')), /containing file/);
   run.testCases=[{id:'case:read',fileId:assertion.assertionRef.fileId,title:assertion.testCase,status:'skipped'}];
+  const possible = rows('symbol:a')[0].cells.Verification;
+  assert.doesNotMatch(possible.label, /skipped/);
+  assert.match(possible.detail, /unconfirmed file and title match/);
+  run.testCases[0].evidenceLinkId = assertion.id;
   assert.match(rows('symbol:a')[0].cells.Verification.label,/1 skipped/);
   run.snapshotRevision='older';
   assert.doesNotMatch(rows('symbol:a')[0].cells.Verification.label,/skipped|passed/);
@@ -54,7 +58,7 @@ test('Poteto summary uses governed members, exact behavior evidence, and indepen
 test('Poteto summary labels older rule-linked runs alongside a current named result', () => {
   const {view, idx, assertion, run} = fixture();
   run.testCases = [{id:'case:read', fileId:assertion.assertionRef.fileId,
-    title:assertion.testCase, status:'passed'}];
+    title:assertion.testCase, startLine:2, endLine:3, status:'passed'}];
   view.verificationRuns.push({
     id:'verification:older', snapshotRevision:'older', status:'passed', command:'node --test',
     scope:{kind:'repository', fileIds:[], ruleIds:['read-rule']},

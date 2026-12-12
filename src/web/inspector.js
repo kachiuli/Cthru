@@ -444,6 +444,15 @@ function agentConnection(record, idx) {
   </section>`;
 }
 
+function projectGap(context) {
+  if (context?.status !== "missing") return "";
+  if (context.excludedProjectPaths?.length)
+    return row("Outside project scope", context.excludedProjectPaths.join(", ")) +
+      "<p>Check files, include and exclude in the intended compiler project, or add a dedicated configuration for this file.</p>";
+  return row("Compiler context", context.reason === "no-nearby-project"
+    ? "No nearby project includes this file" : "No project configuration found");
+}
+
 function structuralFacts(item, idx, view, subjects) {
   const snapshot = view.snapshot;
   const file = item.file;
@@ -455,6 +464,8 @@ function structuralFacts(item, idx, view, subjects) {
     html += `<p class="intro">${snapshot.components.length} structural components across ${snapshot.files.length} scanned files.</p>`;
     if (snapshot.coverage) {
       const c = snapshot.coverage;
+      if (c.unresolvedInternal || c.unresolvedConfig || c.computedReferences || c.uncertainModuleLoads)
+        html += button("Review dependency gaps", "resolution-filter", "search", "subtle-button", "gaps");
       const scanDetails = section("Scan coverage",
         row("Inventoried", c.inventoriedFiles) + row("Parsed JS / TS", c.parsedFiles) +
         (c.inventoryCandidates !== undefined ? row("Eligible inventory / retained", `${c.inventoryCandidates} / ${c.inventoriedFiles}`) : "") +
@@ -462,7 +473,7 @@ function structuralFacts(item, idx, view, subjects) {
         row("Outside parsing scope", c.excludedFiles) + row("Unsupported formats", c.unsupportedFiles) +
         row("Skipped by limits / errors", `${c.skippedByLimit} / ${c.skippedByError}`) +
         row("Resolved / unresolved internal references", `${c.resolvedInternal} / ${c.unresolvedInternal}`) +
-        row("Unresolved workspace imports", c.unresolvedWorkspace) +
+        row("Of these, workspace imports", c.unresolvedWorkspace) +
         row("References to absent workspace packages", c.missingWorkspaceDeclarations ?? 0) +
         row("Unresolved without compiler context", c.unresolvedConfig ?? 0) +
         row("External references", c.externalReferences) +
@@ -569,7 +580,7 @@ function structuralFacts(item, idx, view, subjects) {
       row("Analysis", file.analysisStatus ? words(file.analysisStatus) : file.supported ? "Parsed source" : "Inventory only") +
         row("Source evidence access", file.readable === false ? "Unavailable (format, size, or credential safety restriction)" : "Available") +
         (file.configContext?.path ? row("Compiler project", file.configContext.path) : "") +
-        (file.configContext?.status === "missing" ? row("Compiler context", "No project configuration found") :
+        (file.configContext?.status === "missing" ? projectGap(file.configContext) :
           file.configContext?.complete === false ? row("Compiler context", "Incomplete · see scanner notices") : "") +
         row("Declarations", file.symbols.length) +
         row("Exports", file.exports.length),
@@ -684,6 +695,7 @@ function structuralFacts(item, idx, view, subjects) {
         (record.externalKind ? row("External classification", words(record.externalKind)) : "") +
         (record.resolutionKind ? row("Resolution method", words(record.resolutionKind)) : "") +
         (record.reason ? row("Limitation", words(record.reason)) : "") +
+        (record.resolutionKind === "missing-config" ? projectGap(record.configContext) : "") +
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;

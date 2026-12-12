@@ -1,9 +1,18 @@
 // A report can be saved beside a design or read without the local viewer.
 // Escape repository-authored Markdown so reports remain inert when shared.
+/** @typedef {import('./change-review.types.js').ChangeReviewReport} ChangeReviewReport */
+/** @typedef {import('./change-review.types.js').ReviewCoverage} ReviewCoverage */
+/** @typedef {import('./change-review.types.js').ReviewRowData} ReviewRowData */
+/** @typedef {import('./change-review.types.js').ReviewRowSummary} ReviewRowSummary */
+/** @typedef {import('./change-review.types.js').ReviewSectionName} ReviewSectionName */
+/** @typedef {import('./change-review.types.js').ReviewEvidenceReference} ReviewEvidenceReference */
+
+/** @param {unknown} value */
 const literal = (value) =>
   String(value ?? '')
     .replace(/[\r\n]+/g, ' ')
     .replace(/[\\*`_\[\]<>|#]/g, '\\$&');
+/** @type {Readonly<Record<ReviewSectionName, string>>} */
 export const reviewSectionTitles = {
   changes: 'Since the marked baseline',
   dependencies: 'Source dependencies',
@@ -16,6 +25,22 @@ export const reviewSectionTitles = {
   requests: 'Investigations',
   endorsements: 'Maintainer reviews',
 };
+
+/** @type {readonly ReviewSectionName[]} */
+const reviewSectionNames = [
+  'changes',
+  'dependencies',
+  'interpretations',
+  'rules',
+  'findings',
+  'tests',
+  'executions',
+  'workflows',
+  'requests',
+  'endorsements',
+];
+
+/** @param {ReviewCoverage} [coverage] */
 export function reviewCoverageSummary(coverage = {}) {
   const parts = [
     `${coverage.inventoriedFiles ?? coverage.parsedFiles ?? 0} inventoried files`,
@@ -33,6 +58,8 @@ export function reviewCoverageSummary(coverage = {}) {
   if (coverage.inventoryTruncated) parts.push('inventory truncated');
   return parts.join(' · ');
 }
+
+/** @param {ReviewEvidenceReference} ref */
 function sourceLine(ref) {
   return (
     literal(decodeURIComponent(ref.fileId.replace(/^file:/, ''))) +
@@ -42,6 +69,14 @@ function sourceLine(ref) {
     (ref.endLine ?? ref.startLine)
   );
 }
+
+/** @param {string | readonly string[] | undefined} values @returns {readonly string[]} */
+function detailValues(values) {
+  if (typeof values === 'string') return [values];
+  return values ?? [];
+}
+
+/** @param {ReviewRowData} row @returns {ReviewRowSummary} */
 export function reviewRow(row) {
   const title = row.title || row.message || row.question || row.id;
   const detail = [
@@ -70,6 +105,7 @@ export function reviewRow(row) {
   return { title, detail };
 }
 
+/** @param {ChangeReviewReport} report */
 export function reviewMarkdown(report) {
   const lines = [
     '# Change review — ' + literal(report.selection.title),
@@ -130,14 +166,22 @@ export function reviewMarkdown(report) {
           literal(check.reason)
       );
   }
-  for (const [key, title] of Object.entries(reviewSectionTitles)) {
+  for (const key of reviewSectionNames) {
+    const title = reviewSectionTitles[key];
     const page = report.sections[key];
     lines.push('', '## ' + title + ' (' + page.total + ')', '');
     for (const item of page.items) {
       const row = reviewRow(item);
       lines.push('- ' + literal(row.title) + ' — ' + literal(row.detail));
-      for (const key of ['inputs', 'outputs', 'effects', 'errors'])
-        if (item[key]?.length) lines.push('  - ' + key + ': ' + literal([item[key]].flat().join(', ')));
+      /** @type {Array<[string, readonly string[]]>} */
+      const details = [
+        ['inputs', detailValues(item.inputs)],
+        ['outputs', detailValues(item.outputs)],
+        ['effects', detailValues(item.effects)],
+        ['errors', detailValues(item.errors)],
+      ];
+      for (const [name, values] of details)
+        if (values.length) lines.push('  - ' + name + ': ' + literal(values.join(', ')));
       for (const ref of (item.evidence ?? [])) lines.push('  - ' + sourceLine(ref));
       if (item.testCase && !item.outcomeCount)
         lines.push('  - No recorded outcome for ' + literal(item.testCase) + '.');
@@ -149,11 +193,13 @@ export function reviewMarkdown(report) {
             literal(outcome.status) +
             ' · ' +
             literal(outcome.runId) +
+            (outcome.nameOnly ? ' · File and title match only, assertion unconfirmed' : '') +
             (outcome.stale ? ' · Needs refresh' : '')
         );
-      if (item.outcomeCount > item.outcomes?.length)
+      const displayedOutcomeCount = item.outcomes?.length ?? 0;
+      if ((item.outcomeCount ?? 0) > displayedOutcomeCount)
         lines.push(
-          '  - Showing the latest ' + item.outcomes.length + ' of ' + item.outcomeCount + ' outcomes.'
+          '  - Showing the latest ' + displayedOutcomeCount + ' of ' + item.outcomeCount + ' outcomes.'
         );
       for (const step of item.steps ?? [])
         lines.push('  - ' + literal(step.title) + ' — ' + literal(step.status));
@@ -168,7 +214,7 @@ export function reviewMarkdown(report) {
   }
   if (report.excerpts?.length) {
     lines.push('', '## Requested source excerpts', '');
-    if (report.excerptCount > report.excerpts.length)
+    if ((report.excerptCount ?? report.excerpts.length) > report.excerpts.length)
       lines.push('Selected excerpts · ' + report.excerpts.length + ' of ' + report.excerptCount + ' locations. See the citations for the remaining sources.');
     for (const ref of report.excerpts)
       lines.push(

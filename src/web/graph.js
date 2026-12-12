@@ -1589,6 +1589,10 @@ export function mountArchitectureGraph(host, model, options = {}) {
       .filter(({ position }) => position);
     if (!positions.length) return false;
     const box = viewportBox();
+    // Notices and navigation may put the lower part of the map below the fold.
+    // Center on the visible portion when there is room for a legible node.
+    const onScreen = globalThis.innerHeight - Math.max(0, box.top);
+    if (box.top >= 0 && onScreen >= 160 && onScreen < box.height) box.height = onScreen;
     const inset = Math.max(0, padding / 2);
     const transformed = ({ position }) => ({
       left: state.x + position.x * state.scale,
