@@ -346,7 +346,8 @@ function renderRelationships(view, ruleId) {
   return `<div class="rule-relationships">${conflicts.map(renderConflict).join("")}${overlaps
     .map((overlap) => {
       const others = overlap.ruleIds.filter((id) => id !== ruleId);
-      return `<div>${badge("Overlapping scope", "amber")} <span>${esc(overlap.fileIds.length)} shared ${overlap.fileIds.length === 1 ? "file" : "files"} with </span>${others.map((id) => `<button class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(", ")}</div>`;
+      const fileCount = overlap.fileCount ?? overlap.fileIds?.length ?? 0;
+      return `<div>${badge("Overlapping scope", "amber")} <span>${esc(fileCount)} shared ${fileCount === 1 ? "file" : "files"} with </span>${others.map((id) => `<button class="text-link" ${action("rule", id, "rule")}>${esc(id)}</button>`).join(", ")}</div>`;
     })
     .join("")}</div>`;
 }

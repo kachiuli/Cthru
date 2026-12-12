@@ -60,6 +60,20 @@ test('requested source outranks earlier assets at the inventory cap', async (t) 
   assert.equal(snapshot.coverage.parsedFiles, 1);
 });
 
+test('inventory priority ties preserve the existing replacement order', async (t) => {
+  const root = await fixture(t);
+  await write(root, 'a.bin', 'asset');
+  await write(root, 'b/tsconfig.json', '{}');
+  await write(root, 'c/tsconfig.json', '{}');
+  await write(root, 'z/app.ts', 'export const app = true;\n');
+
+  const snapshot = await scanRepository(root, { maxFiles: 2 });
+  assert.deepEqual(snapshot.files.map((file) => file.path), [
+    'c/tsconfig.json',
+    'z/app.ts',
+  ]);
+});
+
 test('JSDoc imports and triple-slash path references are type-only dependencies', async (t) => {
   const root = await fixture(t);
   await write(root, 'package.json', JSON.stringify({ name: 'types', type: 'module' }));
@@ -78,6 +92,32 @@ test('JSDoc imports and triple-slash path references are type-only dependencies'
     assert.equal(edge.typeOnly, true);
     assert.equal(edge.moduleLoad, 'erased');
   }
+});
+
+test('comment-shaped text outside JSDoc does not create type dependencies', async (t) => {
+  const root = await fixture(t);
+  await write(root, 'package.json', JSON.stringify({ name: 'types', type: 'module' }));
+  await write(root, 'tsconfig.json', JSON.stringify({ compilerOptions: { moduleResolution: 'Bundler', allowJs: true } }));
+  await write(root, 'src/model.ts', 'export interface Model { id: string }\n');
+  await write(root, 'src/app.js', [
+    '/** @type {import("./model.js").Model} */',
+    'export let model;',
+    'export const quoted = \'/** @type {import("./missing-string.js").Missing} */\';',
+    'export const templated = `/** @type {import("./missing-template.js").Missing} */`;',
+    'export const interpolated = `${model}/** @type {import("./missing-interpolation.js").Missing} */`;',
+    '// /** @type {import("./missing-line-comment.js").Missing} */',
+    'const glob = "src/**";',
+    'export const load = () => import("./model.js");',
+    'const other = "src/**/*";',
+  ].join('\n'));
+  await write(root, 'src/view.jsx', 'export const view = <div>/** import("./missing-jsx.js") */</div>;\n');
+
+  const snapshot = await scanRepository(root);
+  assert.deepEqual(snapshot.edges.map(edge => [edge.specifier, edge.moduleLoadReason]).sort(), [
+    ['./model.js', 'dynamic-import'],
+    ['./model.js', 'jsdoc-import-type'],
+  ]);
+  assert.equal(snapshot.literalResolutionComplete, true);
 });
 
 test('external provenance, source access, overloads and route handlers stay explicit', async (t) => {

@@ -7,10 +7,19 @@ import test from 'node:test';
 
 import { createApp } from '../src/server/http.js';
 import {
+  emptyAgentAnalysis,
   markAgentAnalysisStale,
   validateAndMergeAgentAnalysis,
 } from '../src/server/agent-analysis.js';
 import { createWorkspace } from '../src/server/workspace.js';
+
+test('empty analysis freshness does not inspect structural state', () => {
+  const analysis = emptyAgentAnalysis();
+  const inaccessibleSnapshot = new Proxy({}, {
+    get() { throw new Error('empty freshness inspected the snapshot'); },
+  });
+  assert.deepEqual(markAgentAnalysisStale(analysis, inaccessibleSnapshot, []), analysis);
+});
 
 async function listen(server) {
   await new Promise((resolve, reject) => {

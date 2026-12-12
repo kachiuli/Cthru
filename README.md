@@ -201,6 +201,8 @@ The subject repository remains read-only during scanning. Cthru does not install
 
 Moving the same checkout? See [transfer interpretations](AGENT-GUIDE.md#transfer-interpretations). Design files contain selected baseline evidence and your decisions. Local rules, runs and the full analysis stay in your workspace.
 
+**Back up the entire workspace folder with the viewer stopped.** Large scans keep structural facts in a separate `snapshot-*.json` file so that saving an explanation or rule only rewrites the smaller `analysis.json`. Keep both files together. This release reads older workspaces. Back up before upgrading if you might need to return to an older version. Restart the viewer and choose **Rescan code** to pick up the corrected JSDoc dependencies.
+
 ## Coverage
 
 Choose **Overview** to see how the main areas connect. **Trace a function** opens a filtered search. A zero beside an uninvestigated function means no calls have been established. Read its file dependencies or prepare an agent request. **Show external** includes built-ins and packages. An undeclared or virtual name needs investigation before you rely on it.

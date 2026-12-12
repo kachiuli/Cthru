@@ -7,6 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import { buildDesignCatalog, sliceDesignCatalog } from '../src/server/design-context.js';
+import { expandCatalogBindings } from '../src/design/catalog-bindings.js';
 import { captureBaseline, newDesign, reconcileDesign } from '../src/design/document.js';
 import { verifyDesign } from '../src/design/verify.js';
 import { designProjection } from '../src/web/design-projection.js';
@@ -116,14 +117,15 @@ test('design catalog exposes each binding in a shared import as a selectable ref
       { name: 'readReceipt', imported: 'readReceipt', local: 'readReceipt', typeOnly: false },
     ],
   };
-  const catalog = await buildDesignCatalog({
+  const state = {
     repositoryId: 'repository:fixture', stateRevision: 'state:one',
     snapshot: {
       root, name: 'checkout', revision: 'sha256:one', coverage: { parsedFiles: 2 },
       files: [checkout, storage], packages: [], components: [], edges: [edge],
     },
     rules: [], agentAnalysis: { groups: [], roles: [], relationships: [] },
-  });
+  };
+  const catalog = await buildDesignCatalog(state);
   const aggregate = catalog.refs.find(ref => ref.id === edge.id);
   assert.equal(aggregate.aggregateOnly, true,
     'the statement identity remains available to reopen older saved designs');
@@ -134,6 +136,13 @@ test('design catalog exposes each binding in a shared import as a selectable ref
   assert.equal(new Set(references.map(ref => ref.id)).size, 2);
 
   const slice = sliceDesignCatalog(catalog, { nodeIds: [], refIds: [edge.id], exactNodes: true });
+  const statements = await buildDesignCatalog(state, { statements: true });
+  const compact = sliceDesignCatalog(statements, { refIds: [edge.id], exactNodes: true });
+  assert.equal(compact.refs.length, 1);
+  assert.deepEqual(expandCatalogBindings(compact), slice);
+  assert.deepEqual(expandCatalogBindings(sliceDesignCatalog(statements, {
+    refIds: [references[0].id], exactNodes: true,
+  })).refs, slice.refs, 'a saved binding brings along its statement and siblings for reconciliation');
   assert.deepEqual(slice.refs.filter(ref => !ref.aggregateOnly).map(ref => ref.id).sort(), references.map(ref => ref.id).sort(),
     'loading a structural map edge expands every individually selectable member');
 

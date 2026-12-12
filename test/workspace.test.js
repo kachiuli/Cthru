@@ -140,6 +140,14 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
   const analysisRecord = state.snapshot.files.find((file) => file.path === 'src/analysis/scanner.js');
   assert.ok(serverRecord);
   assert.ok(analysisRecord);
+  const recheck = guarded(state, {
+    checkOnly: true, inventoryRevision: state.snapshot.inventoryRevision, stateRevision: state.stateRevision,
+  });
+  assert.deepEqual((await post(baseUrl, '/api/design-catalog', recheck)).value, { unchanged: true });
+  assert.match((await post(baseUrl, '/api/design-catalog', guarded(state, { checkOnly: true }))).value.error,
+    /requires inventory and workspace revisions/);
+  const staleInventory = await post(baseUrl, '/api/design-catalog', { ...recheck, inventoryRevision: 'old' });
+  assert.equal(staleInventory.value.code, 'INVENTORY_STALE');
   assert.ok(serverRecord.symbols.some((symbol) => symbol.name === 'open'));
   assert.ok(state.snapshot.edges.some((edge) => (
     edge.sourceId === serverRecord.id
@@ -169,6 +177,7 @@ test('workspace HTTP workflow persists safe rule and refresh updates', async (t)
     previousRaw: null,
   }));
   assert.equal(saved.response.status, 200);
+  assert.equal((await post(baseUrl, '/api/design-catalog', recheck)).value.code, 'STATE_STALE');
   state = saved.value;
   assert.equal(state.rules.length, 1);
   assert.equal(state.rules[0].evaluation.status, 'violation-found');

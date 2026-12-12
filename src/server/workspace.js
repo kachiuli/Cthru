@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, mkdir, readFile, realpath, readdir, rename, writeFile, unlink, stat } from 'node:fs/promises';
+import { link, mkdir, readFile, realpath, readdir, writeFile, unlink, stat } from 'node:fs/promises';
+import { atomicWrite, readAnalysis, writeAnalysis } from './analysis-store.js';
 import os from 'node:os';
 import path from 'node:path';
 import { scanRepository, readSource, workingTreeRevision } from '../analysis/scanner.js';
@@ -11,7 +12,7 @@ import {
 } from '../verification-record.js';
 import { effectiveScanSettings, scanSettings, scannerOptions } from './scan-settings.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
-import { parseRule, evaluateRule, analyzeRuleRelationships, validateRuleSelectors } from './rules.js';
+import { parseRule, evaluateRule, isCurrentEvaluation, analyzeRuleRelationships, summarizeRuleRelationships, validateRuleSelectors } from './rules.js';
 import { interpret, modelSettings } from './model.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
@@ -47,16 +48,6 @@ async function optionalText(filename) {
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
-  }
-}
-
-async function atomicWrite(filename, text) {
-  const temporary = filename + '.' + randomUUID() + '.tmp';
-  try {
-    await writeFile(temporary, text, { flag: 'wx', mode: 0o600 });
-    await rename(temporary, filename);
-  } finally {
-    await unlink(temporary).catch(() => {});
   }
 }
 
@@ -132,7 +123,7 @@ export async function readWorkspaceRules(dir, snapshot, previous = [], profile =
           item.name === name &&
           item.raw === raw &&
           !item.stale &&
-          item.evaluation?.evaluatedRevision === snapshot.revision
+          isCurrentEvaluation(item.evaluation, snapshot)
       );
       if (reusable) {
         if (entries.some((item) => item.rule.id === reusable.rule.id)) {
@@ -178,7 +169,7 @@ export function checkoutDirectory(canonicalRoot, base = defaultWorkspaceBase()) 
 export async function readSavedCheckout(root, base = defaultWorkspaceBase()) {
   const canonical = await realpath(path.resolve(root));
   const workspace = checkoutDirectory(canonical, base);
-  const saved = JSON.parse((await optionalText(path.join(workspace, 'analysis.json'))) ?? 'null');
+  const saved = await readAnalysis(workspace);
   if (![1, 2].includes(saved?.version) || saved.snapshot?.root !== canonical) return null;
   return { state: saved, workspace, rulesDirectory: path.join(workspace, 'rules') };
 }
@@ -199,9 +190,7 @@ export function createWorkspace(
   const basePath = path.resolve(base);
   const lastFile = path.join(basePath, 'last.json');
 
-  async function persist(candidate, folder = dir) {
-    await atomicWrite(path.join(folder, 'analysis.json'), JSON.stringify(candidate));
-  }
+  const persist = candidate => writeAnalysis(dir, candidate);
 
   function withCacheState(candidate, previousSnapshot = null) {
     const explanations = {};
@@ -312,7 +301,7 @@ export function createWorkspace(
     const ruleDir = path.join(folder, 'rules');
     await mkdir(ruleDir, { recursive: true });
     if (path.relative(ruleDir, await realpath(ruleDir)) !== '') throw new Error('Invalid rules directory.');
-    const previous = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
+    const previous = await readAnalysis(folder);
     const header = await readProjectProfile(canonical);
     const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
     const startedAt = performance.now();
@@ -365,7 +354,7 @@ export function createWorkspace(
       },
       previous?.snapshot ?? null
     );
-    await persist(candidate, folder);
+    await writeAnalysis(folder, candidate, previous?.snapshot);
     await atomicWrite(lastFile, JSON.stringify({ root: canonical }));
     current = candidate;
     dir = folder;
@@ -383,18 +372,21 @@ export function createWorkspace(
     return { verificationRuns, verificationRuleFingerprints: Object.fromEntries(ruleFingerprints) };
   }
 
-  function state() {
+  function state({ summary = false } = {}) {
     if (!current) return { snapshot: null, model: modelSettings(), workspace: basePath, scannerVersion: SCANNER_VERSION };
-    const relationships = analyzeRuleRelationships(
-      current.snapshot,
-      current.rules.map((entry) => entry.rule)
-    );
     const { reviewMemory, ...publicState } = current;
+    const { snapshot, rules } = current;
+    let relationships;
     return {
       ...publicState,
       hasReviewBaseline: Boolean(reviewMemory?.baseline),
       ...verificationView(),
-      relationships,
+      // Detail, search and design requests don't consume rule intersections.
+      get relationships() {
+        return relationships ??= summary
+          ? summarizeRuleRelationships(snapshot, rules)
+          : analyzeRuleRelationships(snapshot, rules.map(entry => entry.rule));
+      },
       scannerVersion: SCANNER_VERSION,
       model: modelSettings(),
       workspace: dir,
@@ -463,7 +455,7 @@ export function createWorkspace(
         canonicalRoot = path.resolve(root);
       }
       const folder = checkoutDirectory(canonicalRoot, basePath);
-      const saved = JSON.parse((await optionalText(path.join(folder, 'analysis.json'))) ?? 'null');
+      const saved = await readAnalysis(folder);
       if ([1, 2].includes(saved?.version) && saved.snapshot.root === canonicalRoot) {
         saved.repositoryId ??= repositoryId(saved.snapshot);
         saved.stateRevision ??= nextStateRevision();
@@ -483,6 +475,9 @@ export function createWorkspace(
   function guard(request) {
     if (!current || request.root !== current.snapshot.root || request.revision !== current.snapshot.revision)
       throw new Error('The active snapshot changed. Reload the map and try again.');
+    if (request.inventoryRevision !== undefined &&
+        request.inventoryRevision !== (current.snapshot.inventoryRevision ?? current.snapshot.revision))
+      throw new AgentAnalysisError('The file inventory changed. Reload the map and retry.', 'INVENTORY_STALE');
     if (request.stateRevision !== undefined && request.stateRevision !== current.stateRevision) {
       throw new AgentAnalysisError('Workspace state changed. Read current context and retry.', 'STATE_STALE');
     }

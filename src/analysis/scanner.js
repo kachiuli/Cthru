@@ -182,9 +182,12 @@ export async function scanRepository(repositoryRoot, options = {}) {
     members.push(file.id);
     packageMembers.set(file.package, members);
   }
+  const legacyPackagesByPath = new Map(
+    (legacySnapshot.packages ?? []).map((item) => [item.path, item]),
+  );
   const packages = [...packageMembers]
     .map(([packagePath, fileIds]) => {
-      const legacyPackage = legacySnapshot.packages?.find((item) => item.path === packagePath);
+      const legacyPackage = legacyPackagesByPath.get(packagePath);
       return {
         id: stableId("package", packagePath),
         name: legacyPackage?.name

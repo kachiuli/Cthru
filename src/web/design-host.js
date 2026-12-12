@@ -1,6 +1,8 @@
 import { projectGraph } from './graph.js';
 import { mountDesignEditor } from './design-editor.js';
 import { createDesignFiles } from './design-files.js';
+import { catalogIndex } from './design-projection.js';
+import { expandCatalogBindings } from '../design/catalog-bindings.js';
 
 let active;
 const filesByCheckout = new Map();
@@ -12,8 +14,11 @@ export function showDesignEditor(placeholder, options) {
   const selection = JSON.stringify([focus.id, selected.id, mode]);
   if (active?.key === key) {
     placeholder.replaceWith(active.host);
-    if (selection !== active.selection || options.entryFocusId)
-      active.controller?.setFocus?.(options.entryFocusId || focus.id, mode, selected);
+    if (selection !== active.selection || options.entryFocusId) {
+      const next = [options.entryFocusId || focus.id, mode, selected];
+      if (active.controller) active.controller.setFocus(...next);
+      else active.pendingFocus = next;
+    }
     active.selection = selection;
     if (options.startModule) active.controller?.startModule?.();
     return;
@@ -46,24 +51,42 @@ export function showDesignEditor(placeholder, options) {
     }
     return { nodeIds: [...nodeIds], refIds: [...refIds] };
   }
-  const loadCatalog = (areaId = focus.id, hierarchy = mode, showAll = options.allAreas, design = null,
-    nodeLimit = options.nodeLimit ?? 30) =>
-    options.request('design-catalog', { scope: catalogScope(areaId, hierarchy, showAll, design, nodeLimit) });
+  // Pin even an asynchronous request to the checkout that mounted this editor.
+  const request = (endpoint, data) => options.request(endpoint, {
+    ...data, root: view.snapshot.root, revision: view.snapshot.revision,
+    inventoryRevision: view.snapshot.inventoryRevision ?? view.snapshot.revision, stateRevision: view.stateRevision,
+  });
+  const fetchCatalog = async scope =>
+    expandCatalogBindings(await request('design-catalog', { statements: true, scope }));
+  async function loadCatalog(areaId, hierarchy, showAll, design, nodeLimit, current) {
+    const scope = catalogScope(areaId, hierarchy, showAll, design, nodeLimit);
+    if (current) {
+      const { nodeById, refById } = catalogIndex(current);
+      scope.nodeIds = scope.nodeIds.filter(id => !nodeById.has(id));
+      scope.refIds = scope.refIds.filter(id => !refById.has(id));
+      if (!scope.nodeIds.length && !scope.refIds.length) {
+        await request('design-catalog', { checkOnly: true });
+        return current;
+      }
+      scope.exactNodes = true;
+    }
+    return fetchCatalog(scope);
+  }
   async function searchCatalog(query, limit = 30, offset = 0, boundaryOnly = false) {
-    const result = await options.request('query', { collection: 'endpoints', query, offset, limit, boundaryOnly });
+    const result = await request('query', { collection: 'endpoints', query, offset, limit, boundaryOnly });
     const ids = result.items.map(item => item.id);
     const catalog = ids.length
-      ? await options.request('design-catalog', { scope: { nodeIds: ids, refIds: [], exactNodes: true } })
+      ? await fetchCatalog({ nodeIds: ids, refIds: [], exactNodes: true })
       : null;
     return { catalog, ids, matched: result.matched, nextOffset: result.nextOffset };
   }
   async function searchReconciliation(kind, query, limit = 30) {
     if (kind === 'node') return searchCatalog(query, limit, 0, false);
     const pages = await Promise.all(['edges', 'relationships'].map(collection =>
-      options.request('query', { collection, query, offset: 0, limit })));
+      request('query', { collection, query, offset: 0, limit })));
     const ids = [...new Set(pages.flatMap(page => page.items.map(item => item.id)))].slice(0, limit);
     const catalog = ids.length
-      ? await options.request('design-catalog', { scope: { nodeIds: [], refIds: ids, exactNodes: true } })
+      ? await fetchCatalog({ nodeIds: [], refIds: ids, exactNodes: true })
       : null;
     return { catalog, ids, matched: pages.reduce((total, page) => total + page.matched, 0), nextOffset: null };
   }
@@ -76,10 +99,11 @@ export function showDesignEditor(placeholder, options) {
     return session;
   }
   Promise.resolve(mountDesignEditor(placeholder, {
-    ...options, project, filesFor, loadCatalog, searchCatalog, searchReconciliation,
+    ...options, request, project, filesFor, loadCatalog, searchCatalog, searchReconciliation,
   })).then(controller => {
     if (active === entry) {
       entry.controller = controller;
+      if (entry.pendingFocus) controller.setFocus(...entry.pendingFocus);
       if (options.startModule) controller?.startModule?.();
     }
     else controller?.destroy();

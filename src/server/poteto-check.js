@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { analyzeRuleRelationships, evaluateRule } from './rules.js';
+import { analyzeRuleRelationships, evaluateRule, isCurrentEvaluation } from './rules.js';
 import { scanRepository } from '../analysis/scanner.js';
 import { loadPotetoProject } from './poteto-project.js';
 
@@ -39,7 +39,7 @@ function evaluatePoteto(context, options) {
   const profileId = profile.projectId ?? profile.profileId ?? null;
   const entries = context.rules.map((entry) => {
     const rule = entry.rule ?? entry;
-    const current = !entry.stale && entry.evaluation?.evaluatedRevision === context.snapshot.revision;
+    const current = !entry.stale && isCurrentEvaluation(entry.evaluation, context.snapshot);
     return { rule, evaluation: current ? entry.evaluation : evaluateRule(context.snapshot, rule) };
   });
   const confirmed = [];
@@ -303,7 +303,7 @@ export async function potetoReview(context, options = {}) {
   const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
   const affectedRules = context.rules.flatMap((entry) => {
     const rule = entry.rule ?? entry;
-    const evaluation = !entry.stale && entry.evaluation?.evaluatedRevision === context.snapshot.revision
+    const evaluation = !entry.stale && isCurrentEvaluation(entry.evaluation, context.snapshot)
       ? entry.evaluation
       : evaluateRule(context.snapshot, rule);
     return evaluation.scope?.some((subject) => affectedIds.has(subject.fileId))

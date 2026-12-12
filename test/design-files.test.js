@@ -155,6 +155,21 @@ test('recovery write failures are visible without blocking file saves or replaci
   session.dispose();
 });
 
+test('an invalid edit never replaces the current draft or its immediate recovery copy', () => {
+  const browser = platform();
+  const session = createDesignFiles('invalid-edit', { platform: browser });
+  session.replace(newDesign(catalog, 'Protected draft'));
+  const [key] = browser.storage.keys();
+  const recovery = browser.storage.get(key);
+
+  assert.throws(() => session.edit(design => { design.surprise = true; }), /surprise.*not supported/i);
+  assert.equal(session.doc.name, 'Protected draft');
+  assert.equal(browser.storage.get(key), recovery);
+  assert.throws(() => session.edit(design => { design.intent.loop = design.intent; }), /circular|JSON-serializable/i);
+  assert.equal(browser.storage.get(key), recovery);
+  session.dispose();
+});
+
 test('independent tabs retain their own draft even when both edit the same document', () => {
   const browser = platform();
   const original = newDesign(catalog, 'Checkout service');

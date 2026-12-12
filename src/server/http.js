@@ -14,6 +14,7 @@ import { SCANNER_VERSION } from '../scanner-version.js';
 import { confirmPotetoRevision, deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
 import { buildAdoptionPlan } from './poteto-adoption.js';
 import { buildDesignCatalog, sliceDesignCatalog } from './design-context.js';
+import { expandCatalogBindings } from '../design/catalog-bindings.js';
 import { designAction } from './design-review.js';
 import packageInfo from '../../package.json' with { type: 'json' };
 
@@ -45,6 +46,17 @@ async function body(request) {
 export function createApp(workspace, initialError = '', lifecycle = {}) {
   let queue = Promise.resolve();
   let designCache;
+  async function designCatalog(data, statements = false) {
+    const meta = workspace.metadata();
+    const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.inventoryRevision, meta.stateRevision]);
+    if (designCache?.key !== key) {
+      const catalog = await buildDesignCatalog(workspace.state(), { statements: true });
+      workspace.guard(data);
+      designCache = { key, catalog };
+    }
+    if (statements) return designCache.catalog;
+    return designCache.expanded ??= expandCatalogBindings(designCache.catalog);
+  }
   const server = http.createServer(async (request, response) => {
     const send = async (status, value) => {
       const json = JSON.stringify(value);
@@ -132,7 +144,7 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
         return send(
           200,
           compactBrowserState({
-            ...workspace.state(),
+            ...workspace.state({ summary: true }),
             analysisCapabilities,
             initialError,
           })
@@ -146,7 +158,7 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
             data.compactResponse
               ? workspace.metadata()
               : data.browser
-                ? compactBrowserState(value)
+                ? compactBrowserState(workspace.state({ summary: true }))
                 : value;
           if (url.pathname === '/api/open') {
             const opened = await workspace.scan(data.path, data.scanSettings);
@@ -155,7 +167,8 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
             return result(opened);
           }
           if (url.pathname === '/api/updates') {
-            const next = await workspace.reloadRules();
+            await workspace.reloadRules();
+            const next = workspace.state({ summary: data.browser });
             const { snapshot, ...updates } = next;
             if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision &&
                 (!data.inventoryRevision || data.inventoryRevision === snapshot.inventoryRevision))
@@ -170,27 +183,23 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               return workspace.reviewAction(data);
             case '/api/change-review': {
               let design;
-              if (data.design) {
-                const meta = workspace.metadata();
-                const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.inventoryRevision, meta.stateRevision]);
-                if (designCache?.key !== key)
-                  designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
-                workspace.guard(data);
-                design = designAction(data.design,designCache.catalog,null,'',{confirmRepository:data.confirmRepository === true});
-              }
+              if (data.design)
+                design = designAction(data.design, await designCatalog(data), null, '',
+                  { confirmRepository: data.confirmRepository === true });
               return workspace.changeReview(data,design);
             }
-            case '/api/design-catalog':
+            case '/api/design-catalog': {
+              if (data.checkOnly) {
+                if (!data.inventoryRevision || !data.stateRevision)
+                  throw new Error('Checking a cached catalog requires inventory and workspace revisions.');
+                return { unchanged: true };
+              }
+              const catalog = await designCatalog(data, data.statements === true);
+              return sliceDesignCatalog(catalog, data.scope);
+            }
             case '/api/design-report':
             case '/api/design-prompt': {
-              const meta = workspace.metadata();
-              const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.inventoryRevision, meta.stateRevision]);
-              if (designCache?.key !== key)
-                designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
-              workspace.guard(data);
-              if (url.pathname === '/api/design-catalog')
-                return sliceDesignCatalog(designCache.catalog, data.scope);
-              return designAction(data.design, designCache.catalog,
+              return designAction(data.design, await designCatalog(data),
                 url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null,
                 data.filename,
                 { confirmRepository: data.confirmRepository === true });

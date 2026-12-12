@@ -3,6 +3,7 @@ import {
   referenceBaselineStatus,
   referenceIdentityLabel,
   referenceIdentityStatus,
+  indexReferenceIdentities,
 } from './reference-identity.js';
 
 export const MAX_DESIGN_BYTES = 2 * 1024 * 1024;
@@ -442,14 +443,26 @@ export function designFileText(doc) {
   return compact;
 }
 
-/** Validate and clone one portable architecture design. */
-export function validateDesign(value) {
+export function serializeForValidation(value) {
   let serialized;
   try { serialized = JSON.stringify(value); } catch { fail('Architecture design must be JSON-serializable.'); }
   if (serialized === undefined) fail('Architecture design must be a JSON object.');
+  return serialized;
+}
+
+/** Validate and clone one portable architecture design. */
+export function validateDesign(value) {
+  return validateSerializedDesign(serializeForValidation(value));
+}
+
+/** Validate serialized UTF-8 JSON without serializing the same document again. */
+export function validateSerializedDesign(serialized) {
+  if (typeof serialized !== 'string') fail('Architecture design must be valid JSON text.');
   const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(serialized).length : serialized.length * 2;
   if (bytes > MAX_DESIGN_BYTES) fail('Architecture design is larger than 2 MiB.');
-  const design = JSON.parse(serialized);
+  let design;
+  try { design = JSON.parse(serialized); }
+  catch { fail('Architecture design must be valid JSON.'); }
   exactObject(design, 'design', [
     'schemaVersion', 'id', 'name', 'revision', 'status', 'createdAt', 'updatedAt', 'baseline',
     'intent', 'modules', 'changes', 'layout', 'governance', 'verification', 'agentResults', 'bindings',
@@ -834,7 +847,7 @@ function uniqueCandidate(candidates, detail) {
   return null;
 }
 
-function repositoryCompatibility(saved, current, sameSnapshot, confirmRepository) {
+export function repositoryCompatibility(saved, current, sameSnapshot, confirmRepository) {
   if (saved.remote && current.remote)
     return saved.remote === current.remote
       ? { compatible: true, detail: 'Repository remote matched.' }
@@ -894,8 +907,16 @@ function referencesProvablyDistinct(left, right) {
 }
 
 /** Reconcile portable baseline identities against a current observed catalog. */
-export function reconcileDesign(input, catalog, { confirmRepository = false } = {}) {
-  const design = validateDesign(input);
+export function reconcileDesign(input, catalog, options = {}) {
+  return reconcileValidatedDesign(validateDesign(input), catalog, options);
+}
+
+/**
+ * Reconcile a document that was validated by the current caller.
+ * Keep this trusted seam adjacent to validation; untrusted file or request input
+ * must use reconcileDesign instead.
+ */
+export function reconcileValidatedDesign(design, catalog, { confirmRepository = false } = {}) {
   const compatibility = repositoryCompatibility(
     design.baseline.repository,
     catalog.repository ?? {},
@@ -908,6 +929,25 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
     warnings.push('The repository snapshot changed since this design baseline was captured.');
   const currentNodes = catalog.nodes ?? [];
   const nodesById = new Map(currentNodes.map(node => [node.id, node]));
+  let nodeIndexes = null;
+  const currentNodeIndexes = () => {
+    if (nodeIndexes) return nodeIndexes;
+    const built = { path: new Map(), fileAndName: new Map(), hash: new Map(), name: new Map() };
+    const append = (index, key, node) => {
+      const values = index.get(key);
+      if (values) values.push(node);
+      else index.set(key, [node]);
+    };
+    for (const node of currentNodes) {
+      if (node.path) append(built.path, JSON.stringify([node.kind, node.path]), node);
+      if (node.filePath)
+        append(built.fileAndName, JSON.stringify([node.kind, node.filePath, node.name]), node);
+      if (node.hash) append(built.hash, JSON.stringify([node.kind, node.hash]), node);
+      append(built.name, JSON.stringify([node.kind, node.name]), node);
+    }
+    nodeIndexes = built;
+    return built;
+  };
   const nodeResults = {};
   const changedMembership = (saved, current) => {
     if (saved.memberCount === undefined) return null;
@@ -946,17 +986,18 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
         { status: 'matched', id: exact.id, detail: 'Stable ID matched.' };
       continue;
     }
+    const indexes = currentNodeIndexes();
     let match = saved.path
-      ? uniqueCandidate(currentNodes.filter(node => node.kind === saved.kind && node.path === saved.path), 'Repository-relative path matched.')
+      ? uniqueCandidate(indexes.path.get(JSON.stringify([saved.kind, saved.path])) ?? [], 'Repository-relative path matched.')
       : null;
     match ||= saved.filePath
-      ? uniqueCandidate(currentNodes.filter(node => node.kind === saved.kind && node.filePath === saved.filePath && node.name === saved.name), 'Containing file and name matched.')
+      ? uniqueCandidate(indexes.fileAndName.get(JSON.stringify([saved.kind, saved.filePath, saved.name])) ?? [], 'Containing file and name matched.')
       : null;
     match ||= saved.hash
-      ? uniqueCandidate(currentNodes.filter(node => node.kind === saved.kind && node.hash === saved.hash), 'Content identity matched at a new location.')
+      ? uniqueCandidate(indexes.hash.get(JSON.stringify([saved.kind, saved.hash])) ?? [], 'Content identity matched at a new location.')
       : null;
     if (!match) {
-      const names = currentNodes.filter(node => node.kind === saved.kind && node.name === saved.name);
+      const names = indexes.name.get(JSON.stringify([saved.kind, saved.name])) ?? [];
       match = names.length
         ? { status: 'requires-review', detail: `${names.length} similarly named ${saved.kind} record${names.length === 1 ? '' : 's'} found.` }
         : { status: 'missing-reference', detail: 'No conservative match was found.' };
@@ -966,6 +1007,8 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
 
   const currentRefs = catalog.refs ?? [];
   const refsById = new Map(currentRefs.map(ref => [ref.id, ref]));
+  let referenceIndex = null;
+  const currentReferenceIndex = () => referenceIndex ??= indexReferenceIdentities(currentRefs, refsById);
   const refResults = {};
   const claimedCurrentRefs = new Set();
   for (const [savedId, saved] of Object.entries(design.baseline.refs)) {
@@ -986,8 +1029,14 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
             [importKindIdentity, importBindingIdentity].includes('uncertain') ? 'uncertain' : 'matched'
           : 'matched';
       if (approval && bindingIdentity !== 'matched') {
-        const alternatives = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id) &&
-          refSignatureMatches(approval, ref, nodeResults));
+        const mapped = {
+          sourceId: nodeResults[approval.sourceId]?.id ?? approval.sourceId,
+          targetId: approval.targetId == null
+            ? null
+            : nodeResults[approval.targetId]?.id ?? approval.targetId,
+        };
+        const alternatives = currentReferenceIndex().matching(approval, claimedCurrentRefs, mapped)
+          .filter(ref => refSignatureMatches(approval, ref, nodeResults));
         if (alternatives.length === 1) {
           const id = alternatives[0].id;
           refResults[savedId] = { status: 'matched', id, detail: 'The approved dependency signature now has a different record ID.' };
@@ -1015,32 +1064,53 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
       claimedCurrentRefs.add(exact.id);
       continue;
     }
-    const available = currentRefs.filter(ref => !claimedCurrentRefs.has(ref.id));
-    const candidates = available.filter(ref => refSignatureMatches(expected, ref, nodeResults));
-    const uncertain = available.filter(ref => refSignatureStatus(expected, ref, nodeResults) === 'uncertain');
-    const withoutKind = { ...expected };
-    delete withoutKind.kind;
-    const changedKinds = expected.kind ? available.filter(ref => ref.kind && ref.kind !== expected.kind &&
-      refSignatureMatches(withoutKind, ref, nodeResults)) : [];
-    const exactReusedBySibling = exact && Object.entries(design.baseline.refs).some(([otherId, other]) =>
-      otherId !== savedId && referencesProvablyDistinct(saved, other) &&
-      refSignatureMatches(other, exact, nodeResults)
-    );
+    const mapped = {
+      sourceId: nodeResults[expected.sourceId]?.id ?? expected.sourceId,
+      targetId: expected.targetId == null
+        ? null
+        : nodeResults[expected.targetId]?.id ?? expected.targetId,
+    };
     const label = referenceIdentityLabel(expected);
-    refResults[savedId] = uniqueCandidate(candidates, `${label} matched at a new record ID using its route and identifying evidence.`) ??
-      (uncertain.length
-        ? { status: 'requires-review', detail: `${uncertain.length} relationship${uncertain.length === 1 ? '' : 's'} follow the same route as ${label}, but their identifying details, contract, or supporting evidence changed. Review the current record before proceeding.`,
-            candidates: uncertain.map(ref => ref.id) }
-        : null) ??
-      (changedKinds.length
-        ? { status: 'conflicting', detail: `${label} changed load syntax from ${expected.kind} to ${[...new Set(changedKinds.map(ref => ref.kind))].join(' or ')}.`,
-            candidates: changedKinds.map(ref => ref.id) }
-        : null) ??
-      (exactReusedBySibling
-        ? { status: 'missing-reference', detail: 'The original dependency reference is absent; its ID was reused by a distinct captured reference.' }
-        : exact
-        ? { status: 'conflicting', id: exact.id, detail: 'The original ID now identifies different dependency details.' }
-        : { status: 'missing-reference', detail: 'The original dependency reference is absent.' });
+    const index = currentReferenceIndex();
+    const candidates = index.matching(expected, claimedCurrentRefs, mapped)
+      .filter(ref => refSignatureMatches(expected, ref, nodeResults));
+    let outcome = uniqueCandidate(candidates,
+      `${label} matched at a new record ID using its route and identifying evidence.`);
+    if (!outcome) {
+      const available = index.route(expected, mapped)
+        .filter(ref => !claimedCurrentRefs.has(ref.id));
+      const uncertain = available.filter(ref =>
+        refSignatureStatus(expected, ref, nodeResults) === 'uncertain');
+      if (uncertain.length) outcome = {
+        status: 'requires-review',
+        detail: `${uncertain.length} relationship${uncertain.length === 1 ? '' : 's'} follow the same route as ${label}, but their identifying details, contract, or supporting evidence changed. Review the current record before proceeding.`,
+        candidates: uncertain.map(ref => ref.id),
+      };
+      if (!outcome && expected.kind) {
+        const withoutKind = { ...expected };
+        delete withoutKind.kind;
+        const changedKinds = index.matching(withoutKind, claimedCurrentRefs, mapped)
+          .filter(ref => ref.kind && ref.kind !== expected.kind &&
+            refSignatureMatches(withoutKind, ref, nodeResults));
+        if (changedKinds.length) outcome = {
+          status: 'conflicting',
+          detail: `${label} changed load syntax from ${expected.kind} to ${[...new Set(changedKinds.map(ref => ref.kind))].join(' or ')}.`,
+          candidates: changedKinds.map(ref => ref.id),
+        };
+      }
+      if (!outcome) {
+        const exactReusedBySibling = exact && Object.entries(design.baseline.refs).some(([otherId, other]) =>
+          otherId !== savedId && referencesProvablyDistinct(saved, other) &&
+          refSignatureMatches(other, exact, nodeResults)
+        );
+        outcome = exactReusedBySibling
+          ? { status: 'missing-reference', detail: 'The original dependency reference is absent; its ID was reused by a distinct captured reference.' }
+          : exact
+            ? { status: 'conflicting', id: exact.id, detail: 'The original ID now identifies different dependency details.' }
+            : { status: 'missing-reference', detail: 'The original dependency reference is absent.' };
+      }
+    }
+    refResults[savedId] = outcome;
     if (refResults[savedId].status === 'matched') claimedCurrentRefs.add(refResults[savedId].id);
   }
   return {

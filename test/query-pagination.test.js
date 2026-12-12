@@ -41,6 +41,24 @@ test('repository search ranks exact names and paths before broad substring match
   assert.deepEqual(result.items.map(item => item.id), ['file:exact']);
   const broad = queryWorkspace(state, { collection: 'nodes', query: 'order', limit: 10 });
   assert.equal(broad.items[0].id, 'file:exact');
+  const page = queryWorkspace(state, { collection: 'nodes', query: 'order', limit: 1 });
+  assert.equal(page.total, broad.total);
+  assert.deepEqual([page.items[0], ...queryWorkspace(state, {
+    collection: 'nodes', query: 'order', offset: page.nextOffset,
+  }).items], broad.items);
+});
+
+test('repository search preserves exact ranking for JSON-escaped names', () => {
+  for (const name of ['Quoted "fixture"', 'Back\\slash', 'Line\nbreak']) {
+    const state = {
+      repositoryId: 'repo', stateRevision: 'one', agentAnalysis: { groups: [], relationships: [] },
+      snapshot: {
+        revision: 'first', name, edges: [], packages: [], files: [], components: [],
+      },
+    };
+    const result = queryWorkspace(state, { collection: 'nodes', query: name, limit: 10 });
+    assert.equal(result.items[0]?.id, 'repository', name);
+  }
 });
 
 test('rule evaluation pages nested finding changes without leaking the full delta arrays', () => {

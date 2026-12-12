@@ -332,21 +332,6 @@ export function moduleLoadLabel(edge) {
     uncertain: 'Runtime load uncertain',
   })[edge.moduleLoad] ?? (edge.typeOnly ? 'No runtime load' : 'Runtime load');
 }
-export function childrenOf(item, idx, snapshot) {
-  if (['repository', 'package', 'directory'].includes(item.kind)) return idx.physicalChildren(item);
-  if (item.kind === 'group') return item.record.fileIds.map((id) => idx.get('file', id));
-  if (item.kind === 'component') {
-    const physical = idx.physicalForPath(item.record.path);
-    return physical?.kind === 'repository'
-      ? idx.physicalChildren(physical)
-      : physical
-        ? idx.physicalChildren(physical)
-        : item.record.fileIds.map((id) => idx.get('file', id));
-  }
-  if (item.kind === 'file') return item.record.symbols.map((s) => idx.get('symbol', s.id));
-  if (item.kind === 'symbol') return idx.declarationChildren(item.id);
-  return [];
-}
 export function ancestry(item, idx) {
   const result = [idx.root];
   if (item.kind === 'group') {

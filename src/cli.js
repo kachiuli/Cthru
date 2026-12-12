@@ -9,7 +9,6 @@ import { reviewMarkdown } from './change-review-text.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { parseRule } from './server/rules.js';
 import { SCANNER_VERSION } from './scanner-version.js';
 import { selectionFragment } from './viewer-link.js';
 import { encodeCursor } from './server/source-navigation.js';
@@ -702,6 +701,7 @@ async function main() {
       return { ...info, ...(await query('rules', pageOptions())) };
     case 'rule-preview':
     case 'rule-save': {
+      const { parseRule } = await import('./server/rules.js');
       const raw = await input(argument);
       const rule = parseRule(raw);
       const saved = await query('rules', { ruleId: rule.id, limit: 1 });

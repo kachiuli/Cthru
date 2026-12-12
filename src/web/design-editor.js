@@ -3,9 +3,8 @@ import {
   approveReferenceBinding,
   designReadinessIssues,
   newDesign,
-  validateDesign,
   captureBaseline,
-  reconcileDesign,
+  repositoryCompatibility,
 } from '../design/document.js';
 import { verificationCheckpoint } from '../design/checkpoint.js';
 import { designGovernance, applyDesignGovernance } from './design-governance.js';
@@ -474,6 +473,7 @@ function emptyHtml() {
 }
 
 function mergeCatalog(current, incoming) {
+  if (current === incoming) return current;
   if (!current) return incoming;
   if (current.repository?.id !== incoming.repository?.id || current.snapshotRevision !== incoming.snapshotRevision)
     return incoming;
@@ -518,19 +518,21 @@ export async function mountDesignEditor(host, options) {
     Boolean(catalog.repository?.remote && design.baseline?.repository?.remote === catalog.repository.remote);
   const comparisonKey = design => JSON.stringify([design.id, design.baseline.repository, design.baseline.snapshotRevision,
     catalog.repository.id, catalog.snapshotRevision]);
-  function checkDocument(input) {
-    const design = validateDesign(input);
+  // File/session boundaries validate the document. Opening it needs only
+  // checkout identity here. Reconcile dependencies after loading the saved scope.
+  function checkDocument(design) {
     const key = comparisonKey(design);
-    const match = reconcileDesign(design, catalog, { confirmRepository: confirmedComparisons.has(key) });
+    const match = repositoryCompatibility(design.baseline.repository, catalog.repository,
+      design.baseline.snapshotRevision === catalog.snapshotRevision, confirmedComparisons.has(key));
     if (match.compatible) return design;
-    if (match.repository.confirmable) {
+    if (match.confirmable) {
       const root = options.view?.snapshot?.root || catalog.repository.name;
       const confirmed = window.confirm('“' + design.name + '” has the same package layout as this checkout.\n\n' +
         root + '\n\nConfirm that this is the project intended by the saved design?');
       if (confirmed) { confirmedComparisons.add(key); return design; }
       throw new DOMException('Repository comparison cancelled.', 'AbortError');
     }
-    throw new Error(match.repository.detail);
+    throw new Error(match.detail);
   }
   const session = options.filesFor
     ? options.filesFor(key, checkDocument, { legacyRecoveryKeys, acceptLegacyRecovery })
@@ -545,10 +547,10 @@ export async function mountDesignEditor(host, options) {
   const requestedFocusId = options.entryFocusId || session.doc?.layout?.focusId || options.focus?.id || 'repository';
   if (session.doc && options.loadCatalog && needsDesignCatalog)
     catalog = mergeCatalog(catalog, await options.loadCatalog(
-      requestedFocusId, options.mode, options.allAreas, session.doc, options.nodeLimit));
+      requestedFocusId, options.mode, options.allAreas, session.doc, options.nodeLimit, catalog));
   // Repository reconciliation is intentionally an import/open boundary check. Running it on
   // every drag or keystroke makes large workspaces pay an O(catalog) cost for layout edits.
-  session.setChecker?.(validateDesign);
+  session.setChecker?.(null);
   let focus = options.idx?.getAny?.(requestedFocusId) ?? options.focus;
   const hasSemanticGroups = () => catalogIndex(catalog).hasGroups;
   let hierarchy = options.mode === 'semantic' && hasSemanticGroups() ? 'semantic' : 'structural';
@@ -577,11 +579,13 @@ export async function mountDesignEditor(host, options) {
   let dialogReturnFocus = null;
   let dialogReturnSelector = '';
   let dead = false;
+  let selectionGeneration = 0;
 
   async function extendCatalog() {
     if (!options.loadCatalog || !session.doc) return;
-    const next = await options.loadCatalog(focus?.id ?? 'repository', hierarchy, showAllAreas, session.doc, projectionLimit);
-    if (dead) return;
+    const before = catalog;
+    const next = await options.loadCatalog(focus?.id ?? 'repository', hierarchy, showAllAreas, session.doc, projectionLimit, before);
+    if (dead || next === before) return;
     catalog = mergeCatalog(catalog, next);
     lastModel = null;
   }
@@ -680,7 +684,7 @@ export async function mountDesignEditor(host, options) {
   const withCompatibilityCheck = async operation => {
     session.setChecker?.(checkDocument);
     try { return await operation(); }
-    finally { session.setChecker?.(validateDesign); }
+    finally { session.setChecker?.(null); }
   };
   const verifyActiveDesign = async () => {
     if (!session.doc) return null;
@@ -1334,6 +1338,7 @@ export async function mountDesignEditor(host, options) {
   }
 
   const onClick = async event => {
+    selectionGeneration++;
     const page = event.target.closest('[data-endpoint-page]');
     if (page) {
       const field = page.closest('[data-endpoint-pages]').dataset.endpointPages;
@@ -2016,14 +2021,20 @@ export async function mountDesignEditor(host, options) {
       if (!options.filesFor) session.dispose();
     },
     setFocus(area, mapMode = 'structural', selection = '') {
+      const generation = ++selectionGeneration;
       commitPendingEditorFields();
       focus = options.idx?.getAny?.(area) ?? { id: area };
       hierarchy = mapMode;
       selectedNodeId = selectedEdgeId = '';
       if (session.doc) present(design => { design.layout.focusId = focus.id; });
       else render();
-      extendCatalog().then(() => { selectExternalItem(typeof selection === 'string' ? { id: selection } : selection); render(); })
-        .catch(error => options.onNotice?.(error.message));
+      extendCatalog().then(() => {
+        if (dead || generation !== selectionGeneration) return;
+        selectExternalItem(typeof selection === 'string' ? { id: selection } : selection);
+        render();
+      }).catch(error => {
+        if (!dead && generation === selectionGeneration) options.onNotice?.(error.message);
+      });
     },
     hasUnsavedChanges: () => session.dirty,
     getDesign: () => clone(session.doc),

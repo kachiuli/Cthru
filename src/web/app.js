@@ -277,6 +277,7 @@ async function request(endpoint, data) {
 }
 
 async function accept(next, reset = false, fragment = '') {
+  lastProjection = null;
   const previousSnapshotRevision = view?.snapshot?.revision;
   const previousRepositoryId = view?.repositoryId;
   const previousStateRevision = view?.stateRevision;
@@ -627,6 +628,7 @@ async function ensureItemDetails(item) {
   }
   if (detail.snapshotRevision !== view.snapshot.revision)
     throw new Error('The repository changed while detail was loading. Refresh the map and retry.');
+  lastProjection = null;
   return applyBrowserDetail(detail, item, idx);
 }
 
@@ -647,7 +649,10 @@ async function ensureIndexedItem(kind, id) {
   if (!file) return null;
   await ensureItemDetails(file);
   item = idx.get('symbol', id);
-  if (item) applyBrowserDetail(detail, item, idx);
+  if (item) {
+    lastProjection = null;
+    applyBrowserDetail(detail, item, idx);
+  }
   return item;
 }
 
@@ -1613,24 +1618,6 @@ async function act(el) {
       });
       break;
     }
-    case 'explain': {
-      el.disabled = true;
-      el.textContent = 'Investigating source…';
-      const original = view;
-      try {
-        const entry = await request('explain', { selection: { kind, id }, force: true });
-        if (view === original) {
-          view.explanations[JSON.stringify([kind, id])] = entry;
-          render();
-        }
-      } catch (error) {
-        if (view === original) await accept(await request('browser-state'));
-        throw error;
-      } finally {
-        if (el.isConnected) render();
-      }
-      break;
-    }
   }
 }
 function setNavigation(open) {
@@ -1975,8 +1962,11 @@ function architectureAncestry(item) {
   return [idx.root, ...chain, file, ...declarations].filter(Boolean);
 }
 
+// Selection, lens and menu changes can redraw the same viewport. Retain only
+// that projection and invalidate it when staged source detail arrives.
+let lastProjection;
 function projectCurrentGraph() {
-  return projectGraph({
+  const options = {
     snapshot: view.snapshot,
     analysis: view.agentAnalysis,
     idx,
@@ -1987,7 +1977,10 @@ function projectCurrentGraph() {
     neighborhoodId,
     overlay: currentRuleEvaluation(),
     maxNodes: graphNodeLimit,
-  });
+  };
+  if (!lastProjection || Object.keys(options).some(key => lastProjection.options[key] !== options[key]))
+    lastProjection = { options, graph: projectGraph(options) };
+  return lastProjection.graph;
 }
 
 function mapContent(s) {

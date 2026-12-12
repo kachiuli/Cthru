@@ -64,6 +64,33 @@ test('compact browser state preserves navigation identities and completeness wit
   assert.ok(JSON.stringify(compact).length < JSON.stringify(state).length);
 });
 
+test('compact browser state accepts summarized rule relationships and compacts detailed ones', () => {
+  const summarized = structuredClone(state);
+  summarized.relationships = {
+    overlaps: [{ ruleIds: ['first', 'second'], fileCount: 12 }],
+    conflicts: [{ ruleIds: ['first', 'second'], sourceFileCount: 12, targetFileCount: 3 }],
+    potentialConflicts: [],
+  };
+  assert.deepEqual(compactBrowserState(summarized).relationships, summarized.relationships);
+
+  const detailed = structuredClone(state);
+  detailed.relationships = {
+    overlaps: [{ ruleIds: ['first', 'second'], fileIds: ['file:reader', 'file:store'] }],
+    conflicts: [{
+      ruleIds: ['first', 'second'],
+      sourceFileIds: ['file:reader', 'file:store'],
+      targetFileIds: ['file:store'],
+    }],
+    potentialConflicts: [],
+  };
+  const compact = compactBrowserState(detailed).relationships;
+  assert.deepEqual(compact.overlaps, [{ ruleIds: ['first', 'second'], fileCount: 2 }]);
+  assert.equal(compact.conflicts[0].sourceFileCount, 2);
+  assert.equal(compact.conflicts[0].targetFileCount, 1);
+  assert.equal('sourceFileIds' in compact.conflicts[0], false);
+  assert.equal('targetFileIds' in compact.conflicts[0], false);
+});
+
 test('compact browser state retains only declaration identities used by saved analysis', () => {
   const fixture = structuredClone(state);
   fixture.agentAnalysis.roles = [{ nodeId: symbol.id, title: 'Reader', responsibility: 'Loads records.' }];

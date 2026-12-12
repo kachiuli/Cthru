@@ -3,6 +3,9 @@
 /** @typedef {import('./browser-state.types.js').StructuralFileRecord} StructuralFileRecord */
 /** @typedef {import('./browser-state.types.js').StructuralEdgeRecord} StructuralEdgeRecord */
 /** @typedef {import('./browser-state.types.js').BrowserDetailRequest} BrowserDetailRequest */
+/** @typedef {import('./browser-state.types.js').RuleRelationshipOverlap} RuleRelationshipOverlap */
+/** @typedef {import('./browser-state.types.js').RuleRelationshipConflict} RuleRelationshipConflict */
+/** @typedef {import('./browser-state.types.js').RuleRelationships} RuleRelationships */
 
 /** @param {StructuralSymbolRecord} symbol */
 function compactSymbol(symbol) {
@@ -67,6 +70,38 @@ function compactEdge(edge) {
 }
 
 /**
+ * @param {RuleRelationshipOverlap | RuleRelationshipConflict} record
+ * @param {string} idsField
+ * @param {string} countField
+ */
+function countInsteadOfIds(record, idsField, countField) {
+  const ids = record[idsField];
+  if (!Array.isArray(ids)) return record;
+  const summary = { ...record };
+  delete summary[idsField];
+  return { ...summary, [countField]: ids.length };
+}
+
+/** @param {RuleRelationships | undefined} relationships */
+function compactRuleRelationships(relationships) {
+  if (!relationships) return relationships;
+  const overlaps = (relationships.overlaps ?? []).map(record =>
+    countInsteadOfIds(record, 'fileIds', 'fileCount'));
+  /** @param {RuleRelationshipConflict} record */
+  const compactConflict = record => countInsteadOfIds(
+    countInsteadOfIds(record, 'sourceFileIds', 'sourceFileCount'),
+    'targetFileIds',
+    'targetFileCount'
+  );
+  return {
+    ...relationships,
+    overlaps,
+    conflicts: (relationships.conflicts ?? []).map(compactConflict),
+    potentialConflicts: (relationships.potentialConflicts ?? []).map(compactConflict),
+  };
+}
+
+/**
  * Produce the complete structural identity needed for navigation while deferring
  * declaration signatures and dependency contracts until selection.
  * @param {WorkspaceStatePayload} state
@@ -112,6 +147,7 @@ export function compactBrowserState(state) {
   );
   return {
     ...state,
+    relationships: compactRuleRelationships(state.relationships),
     snapshot: {
       ...snapshot,
       files: snapshot.files.map(file => compactFile(file, retainedSymbolIds)),

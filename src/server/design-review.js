@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateDesign, reconcileDesign } from '../design/document.js';
+import { validateDesign, reconcileValidatedDesign, repositoryCompatibility } from '../design/document.js';
 import { exactCitation, verifyDesign } from '../design/verify.js';
 import { designPrompt } from '../design/prompt.js';
 import { acceptanceCheckResults, evidenceVerdict } from '../design/acceptance.js';
@@ -201,7 +201,7 @@ function hasExactCurrentCitations(result, catalog) {
 export function designAction(input, catalog, purpose = null, filename = '', options = {}) {
   const design = validateDesign(input);
   const fingerprint = designFingerprint(design);
-  const reconciliation = reconcileDesign(design, catalog, {
+  const reconciliation = reconcileValidatedDesign(design, catalog, {
     confirmRepository: options.confirmRepository === true,
   });
   const stale = result => result.kind === 'assessment' && result.assessmentFingerprint
@@ -281,8 +281,8 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
 
 export function compareDesigns(a, b) {
   const left = validateDesign(a), right = validateDesign(b);
-  const { compatible } = reconcileDesign(left, {repository: right.baseline.repository, snapshotRevision: right.baseline.snapshotRevision,
-    nodes: Object.values(right.baseline.nodes), refs: Object.values(right.baseline.refs), rules: []});
+  const { compatible } = repositoryCompatibility(left.baseline.repository, right.baseline.repository,
+    left.baseline.snapshotRevision === right.baseline.snapshotRevision, false);
   if (!compatible) throw new Error('The two designs concern different repositories.');
   const deltas = {};
   for (const field of ['modules','changes','acceptanceChecks']) {
