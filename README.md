@@ -43,7 +43,7 @@ To resume a plan from the map, choose **Open design**, select the [unfinished Ch
 On your own map, **Start here** offers three starting points for exploring, designing and verifying. Try this on Cthru itself.
 
 1. On Cthru’s own map, choose **Search repository** and enter `extractReferences`. Select the function in `src/scanner.js` to see its declaration and source.
-2. Open **Static analysis** to inspect dependencies for that selection. To explore another file, return to **Architecture map** and use the breadcrumbs or search.
+2. Open **Static analysis** to inspect dependencies for that selection. Choose **Needs review** to see uncertain references. The repository inspector also has a **Review dependency gaps** shortcut. To explore another file, return to **Architecture map** and use the breadcrumbs or search.
 3. To understand a connection, select its arrow on the map. An import shows which module supplies a dependency. A call or HTTP contract can carry a separate explanation with its own evidence.
 4. For a function or connection you want explained, choose **Use coding agent** and paste the prepared request into your coding chat.
 
@@ -119,9 +119,11 @@ The **Poteto summary** compares applicable rules across all four lenses. A featu
 
 When a required check fails, Design shows the failure alongside any confirmed match for the linked direct import. A follow-up prompt can carry the expected result, observed result, assertion and command so your agent knows what to reproduce.
 
-The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. Rule-linked runs are pinned to both the source snapshot and the linked rule definition, so changing a requirement does not make an older run look current. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
+The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. Rule-linked runs are pinned to both the source snapshot and the linked rule definition, so changing a requirement does not make an older run look current. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. Import it from a clean checkout of that commit. A matching file and test title alone leave the assertion unconfirmed. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
 
 The Prose lens classifies guidance as current, proposed, historical, or unclassified. **Compare guidance with code** opens a cited passage and implementation together. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)
+
+In Design, **Find a run or case** searches long lists of recorded results. Paging or searching keeps the selected evidence attached until you explicitly change it.
 
 Use **Previous** and **Next** to page long evidence lists. Filtering searches the full list without changing the map selection.
 
@@ -244,6 +246,6 @@ Relative paths use exact capitalization across operating systems. For a case-onl
 
 The original server-side OpenAI integration remains optional for existing API clients. The normal browser and CLI workflow uses the current coding agent without a separate model key.
 
-Run `npm run check` to typecheck the configured modules, build once, run Node tests and exercise navigation and the Checkout design in Chrome. The final summary distinguishes passes, failures and skipped steps. Set `CHROME_PATH` if Chrome is installed elsewhere. If Chrome is unavailable, `npm run check -- --allow-no-browser` explicitly reports skipped browser checks. Run `node scripts/measure-evidence.mjs` to measure the cost of filtering the Verification lens on a synthetic project.
+Run `npm run check` to typecheck the configured modules, build once, run Node tests and exercise navigation and the Checkout design in Chrome. The final summary distinguishes passes, failures and skipped steps. Set `CHROME_PATH` if Chrome is installed elsewhere. If Chrome is unavailable, `npm run check -- --allow-no-browser` explicitly reports skipped browser checks. Run `node scripts/measure-evidence.mjs` to measure Verification filtering and the size of a Design report with a large synthetic test history.
 
 See [workspace safety and evidence history](docs/workspace-safety.md) and the [verification record](VERIFICATION.md).
