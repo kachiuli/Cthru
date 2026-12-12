@@ -24,7 +24,7 @@ const execution = overrides => ({
 
 test('a whole-run acceptance check requires an explicit passing test when totals are recorded', () => {
   const status = counts => acceptanceCheckResults(
-    { acceptanceChecks: [check] },
+    { acceptanceChecks: [{ ...check, evidenceKind:'command' }] },
     catalog(execution({ counts })),
     requirements,
   )[0];
@@ -51,7 +51,7 @@ test('a later failing command questions a whole-run pass only when the covered s
   const scope = { kind: 'files', fileIds: ['file:checkout', 'file:receipt'], ruleIds: [] };
   const earlier = execution({ scope, completedAt: '2026-12-10T20:00:00Z' });
   const later = execution({ id: 'verification:later', completedAt: '2026-12-11T20:00:00Z', status: 'failed' });
-  const outcome = overrides => acceptanceCheckResults({ acceptanceChecks: [check] }, {
+  const outcome = overrides => acceptanceCheckResults({ acceptanceChecks: [{ ...check, evidenceKind:'command' }] }, {
     snapshotRevision: earlier.snapshotRevision, executions: [earlier, { ...later, scope, ...overrides }],
   }, requirements)[0];
   const conflict = outcome({ scope: { ...scope, fileIds: [...scope.fileIds].reverse() } });
@@ -66,11 +66,64 @@ test('a later failing command questions a whole-run pass only when the covered s
 
 test('a successful command without test totals remains usable as explicit command evidence', () => {
   const [result] = acceptanceCheckResults(
-    { acceptanceChecks: [check] },
+    { acceptanceChecks: [{ ...check, evidenceKind: 'command' }] },
     catalog(execution({ summary: 'The explicit receipt probe returned the saved order.' })),
     requirements,
   );
   assert.equal(result.status, 'implemented');
+});
+
+test('older whole-run links need review before a command can establish acceptance', () => {
+  const [result] = acceptanceCheckResults({acceptanceChecks:[check]},
+    catalog(execution({command:'npm run lint'})), requirements);
+  assert.equal(result.status,'requires-review');
+});
+
+test('a successful general command does not certify required behavior', () => {
+  const [result] = acceptanceCheckResults(
+    { acceptanceChecks: [{ ...check, evidenceKind: 'behavior' }] },
+    catalog(execution({ command: 'npm run lint', summary: 'Lint completed.' })),
+    requirements,
+  );
+  assert.equal(result.status, 'requires-review');
+  assert.match(result.reason, /named passing case/i);
+});
+
+test('a newer failed case supplies the follow-up evidence instead of the old passing command', () => {
+  const oldCase = { id: 'case:receipt', title: 'receipt retrieval', status: 'passed', fileId: 'file:check' };
+  const oldRun = execution({
+    completedAt: '2026-12-10T20:00:00Z',
+    command: 'node old-pass.mjs',
+    testCases: [oldCase],
+  });
+  const newCase = {
+    ...oldCase,
+    status: 'failed',
+    expected: 'Direct receipt retrieval.',
+    observed: 'Receipt retrieval used the order service.',
+    assertion: 'assert.equal(receipt.route, storage)',
+  };
+  const newRun = execution({
+    id: 'verification:new-failure',
+    completedAt: '2026-12-11T20:00:00Z',
+    command: 'node receipt.test.mjs',
+    status: 'failed',
+    summary: 'Receipt retrieval changed.',
+    testCases: [newCase],
+  });
+  const [result] = acceptanceCheckResults(
+    { acceptanceChecks: [{ ...check, evidenceKind: 'behavior', testCaseId: oldCase.id }] },
+    { snapshotRevision: oldRun.snapshotRevision, executions: [oldRun, newRun] },
+    requirements,
+  );
+  assert.equal(result.status, 'requires-review');
+  assert.equal(result.conflictingExecution?.id, newRun.id);
+  assert.equal(result.conflictingTestCase?.id, newCase.id);
+  const text = describeAcceptanceResult(result);
+  assert.match(text, /Receipt retrieval changed/);
+  assert.match(text, /Direct receipt retrieval/);
+  assert.match(text, /node receipt\.test\.mjs/);
+  assert.doesNotMatch(text, /node old-pass\.mjs/);
 });
 
 test('follow-up text carries the imported summary, exact test source and rerun command', () => {

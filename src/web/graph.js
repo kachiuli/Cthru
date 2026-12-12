@@ -1,4 +1,5 @@
 import { edgeLabelPoint, edgePath } from './map.ts';
+import { sourcePurpose, purposeSummary } from '../source-purpose.js';
 import { action, esc, icon, words } from './items.js';
 import { contractEvidenceLabel } from '../contract.js';
 import { dependencyBundleLabel, dependencyVerb, packageSpecifier } from '../dependency-description.js';
@@ -329,10 +330,13 @@ function aggregateEdges(records) {
       staleCount: 0,
       currentCount: 0,
       unlabelledOperationCount: 0,
+      purposeCounts: {},
     };
     const count = record.count ?? 1;
     value.members.push(...(record.members ?? []));
     value.count += count;
+    if (record.purpose)
+      value.purposeCounts[record.purpose] = (value.purposeCounts[record.purpose] ?? 0) + count;
     value.operationVariants.add(record.operation || null);
     value.basisVariants.add(record.basis || null);
     value.evidenceLabels.add(record.evidenceLabel || '');
@@ -355,6 +359,8 @@ function aggregateEdges(records) {
       id: value.id,
       members: value.members,
       count: value.count,
+      purposeCounts:value.purposeCounts,
+      purposeLabel:purposeSummary(value.purposeCounts),
       operations,
       bases,
       staleCount: value.staleCount,
@@ -484,6 +490,7 @@ export function projectGraph({
   overlay: evaluation = null,
   scopeOnly = false,
   overview = null,
+  purpose = 'all',
   pinId = '',
   maxNodes = 34,
 }) {
@@ -533,6 +540,7 @@ export function projectGraph({
     levelIds.add(boundaryAnchorId);
   }
   const records = [];
+  const purposeCounts = {all:0};
   let hiddenExternal = 0;
 
   function contextForFile(fileId) {
@@ -551,15 +559,20 @@ export function projectGraph({
   }
 
   if (focus.kind !== 'symbol') {
-    for (const edge of snapshot.edges) {
-      let source = fileToNode.get(edge.sourceId);
-      let target = fileToNode.get(edge.targetId);
+    for (const edge of snapshot.openingRoutes ?? snapshot.edges) {
+      let source = edge.source ?? fileToNode.get(edge.sourceId);
+      let target = edge.target ?? fileToNode.get(edge.targetId);
       if (!source && !target) continue;
+      const count = edge.count ?? 1;
+      const origin = edge.purpose ?? sourcePurpose(idx.files.get(edge.sourceId)?.path);
+      purposeCounts.all += count;
+      purposeCounts[origin] = (purposeCounts[origin] ?? 0) + count;
+      if (!evaluation && purpose !== 'all' && origin !== purpose) continue;
       if (!source) source = contextForFile(edge.sourceId);
       if (!target && edge.targetId) target = contextForFile(edge.targetId);
       if (!target) {
         if (!includeExternal && edge.resolution !== 'unresolved') {
-          hiddenExternal += 1;
+          hiddenExternal += count;
           continue;
         }
         const external = externalNode(edge, idx);
@@ -571,9 +584,10 @@ export function projectGraph({
         source,
         target,
         type: extractedEdgeType(edge),
+        purpose:origin,
         origin: 'extracted',
-        members: [edge.id],
-        count: 1,
+        members: edge.id ? [edge.id] : [],
+        count,
         basis: 'extracted',
       });
     }
@@ -890,6 +904,7 @@ export function projectGraph({
     hiddenNodes: omittedNodes.length,
     hiddenEdges: omittedEdges.length,
     hiddenExternal,
+    purposeCounts,
     hiddenInternal,
     omittedNodes,
     omittedEdges,
@@ -1119,7 +1134,7 @@ function parallelLanes(edges) {
 
 export function edgeDisplayLabel(edge) {
   const type = words(edge.type);
-  const qualifiers = [edge.evidenceLabel, edge.mixedBasis ? 'mixed basis' : '', edge.mixedStale ? 'mixed freshness' : ''].filter(
+  const qualifiers = [edge.purposeLabel, edge.evidenceLabel, edge.mixedBasis ? 'mixed basis' : '', edge.mixedStale ? 'mixed freshness' : ''].filter(
     Boolean
   );
   let label;
@@ -1167,7 +1182,7 @@ export function edgeCanvasLabel(edge) {
   else if (type.includes('require')) verb = 'requires';
   else if (type.includes('import')) verb = 'imports';
   else verb = 'depends on';
-  return `${verb} · ${Number(edge.count) || 1}`;
+  return `${verb} · ${Number(edge.count) || 1}${edge.purposeLabel ? ' · ' + (edge.purposeCounts.application ? 'mixed' : edge.purposeLabel) : ''}`;
 }
 
 function overlaps(left, right, padding = 3) {
@@ -1582,7 +1597,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
   };
   const revealSelection = (
     selectionId = selectedId,
-    { padding = 28, readableScale = 0.9 } = {}
+    { padding = 28, readableScale = 0.9, force = false } = {}
   ) => {
     const positions = selectionNodeIds(model, selectionId)
       .map((id) => ({ id, position: renderLayout.positions.get(id) }))
@@ -1609,7 +1624,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
         rect.bottom <= box.height - inset
       );
     });
-    if (visible) return false;
+    if (visible && !force) return false;
 
     let scale = Math.max(state.scale, readableScale);
     const targetBounds = (entries) => ({

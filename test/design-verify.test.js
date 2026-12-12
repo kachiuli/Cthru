@@ -437,6 +437,12 @@ test('implementation prompts distinguish saved design handoffs from unsaved brow
   const saved = designPrompt(doc, report, 'implementation', 'Checkout-order-service.cthru.json');
   assert.match(saved, /Read the attached design/i);
   assert.match(saved, /Checkout-order-service\.cthru\.json/);
+  assert.match(saved,
+    /node "<path-to-cthru>\/src\/cli\.js" design diff "Checkout-order-service\.cthru\.json" --repo <checkout>/);
+  assert.match(saved,
+    /node "<path-to-cthru>\/src\/cli\.js" design verify "Checkout-order-service\.cthru\.json" --repo <checkout>/);
+  assert.doesNotMatch(saved, /^cthru design /m,
+    'portable instructions must not assume a globally linked CLI');
 });
 
 test('verifies selected redirects and preserves the parallel receipt dependency', () => {
@@ -611,7 +617,7 @@ test('generated implementation and follow-up prompts preserve intent and omit vi
   assert.match(followUp, /change:service-storage/);
   assert.doesNotMatch(followUp, /### change:preserve-receipt/);
   assert.doesNotMatch(followUp, /change:preserve-receipt: implemented/);
-  assert.match(followUp, /cthru design verify "Order Service\.cthru\.json" --repo <checkout>/);
+  assert.match(followUp, /node "<path-to-cthru>\/src\/cli\.js" design verify "Order Service\.cthru\.json" --repo <checkout>/);
   assert.match(designPrompt(value, report, 'investigation'), /Source modification requires separate user authorization/);
 });
 
@@ -711,6 +717,17 @@ test('foreign repositories fail closed and incomplete scopes cannot certify remo
   const computed = catalog([receipt, { id:'edge:computed', sourceId:checkout.id, targetId:null,
     resolution:'unresolved', type:'runtime-import' }]);
   assert.equal(verifyDesign(value, computed).results[0].status, 'unverifiable');
+});
+
+test('browser design handoff uses the current local CLI without requiring a global command', () => {
+  const result = designAction(design(), catalog([submit, receipt]), 'implementation', 'order.cthru.json', {
+    viewer: { root: 'C:\\work\\checkout', cliPath: 'C:\\tools\\Cthru\\src\\cli.js' },
+  });
+  assert.match(result.agentRequest,
+    /node 'C:\\tools\\Cthru\\src\\cli\.js' design diff FILE --repo CHECKOUT/);
+  assert.match(result.agentRequest,
+    /node 'C:\\tools\\Cthru\\src\\cli\.js' design attach FILE RESULT\.json/);
+  assert.doesNotMatch(result.agentRequest, /Run cthru design/);
 });
 
 test('semantic relationships require current evidence and requested contract details', () => {

@@ -118,7 +118,7 @@ Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with
 | `groups` | `id` such as `group:session-storage`, `title`, `parentId` (`repository` or another group), `fileIds`, `evidence` and optional `supportingFileIds`. Children belong to the parent. Siblings have disjoint membership. Shared support gives context without changing ownership or rule scope. |
 | `roles` | `nodeId`, human-readable `title`, `responsibility`, `basis`, arrays of strings for `inputs`, `outputs`, `effects`, `dependencies` and `consumers`, plus `evidence`. |
 | `relationships` | `id` such as `relationship:load-session`, `sourceId`, `targetId`, `type`, `operation`, `description`, `basis`, string arrays `inputs`, `outputs`, `effects`, `errors`, and `evidence`. Communication relationships can also carry `contractSides` and an optional `mechanism` such as WebSocket. |
-| `assessments` | `ruleId`, `fileIds` matching the complete resolved included scope, `assessment`, `reasoning`, `uncertainty`, and `evidence`. Record limitations when evidence covers only part of the scope. |
+| `assessments` | `ruleId`, `fileIds`, `assessment`, `reasoning`, `uncertainty` and `evidence`. Default `scope: "rule"` covers all included files. Set `scope: "files"` for an explicitly reviewed subset or `scope: "repository"` for a whole-rule claim that depends on the entire snapshot. |
 | `evidenceLinks` | A stable `evidence:<slug>` ID, `kind`, `nodeId`, optional `ruleIds`, a `title`, `description` and verified source ranges in `evidence`. Use the additional fields below. |
 
 Relationship types are `import`, `call`, `api`, `event`, and `data-access`. Use `documented`, `inferred`, or `unresolved` for the basis of an interpretation. Describe effects and callers only when the evidence supports them. Assessment values are `violation-found`, `no-violation-found`, `not-evaluated`, and `unresolved`. They describe an agent's review; a discovered test file supplies no execution result.
@@ -160,7 +160,7 @@ When files move, a group changes membership, or a compiler alias or package expo
 
 Cite the helper files that support a claim. Cthru tracks the resolved dependencies of each explicitly cited file alongside the endpoints. If a helper's alias starts resolving elsewhere, the interpretation needs reassessment. A citation adds evidence without adding a rule subject or a feature member.
 
-Use the optional `remove` object in a fresh `cthru template`. Each array takes stored IDs. Use `nodeId` for roles and `ruleId` for assessments. For example, to retract one relationship, set this field in the update and run `cthru submit <update.json>`.
+Use the optional `remove` object in a fresh `cthru template`. Each array takes stored IDs. Use `nodeId` for roles. Use the exact `id` from `cthru query assessments` for assessments. Whole-rule IDs equal the rule ID. A partial assessment has its own `partial:…` ID. To retract just that review, put its returned ID in `remove.assessments`. To retract one relationship, set this field in the update and run `cthru submit <update.json>`.
 
 ```json
 {"remove":{"relationships":["relationship:load-session"]}}
@@ -170,9 +170,13 @@ To replace a group with a different ID, retract the old ID in `remove.groups` an
 
 ## Rule edits
 
-`cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Reload analysis** after manually editing workspace YAML.
+`cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. A file’s context separates `applicableRules` from `excludedRules` with the reason for each exception. A partial review covers only the named included files. Report `assessedCount` against the full scope and leave the rest unevaluated. Use `cthru query assessments --rule <id>` for individual reviews.
+
+For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Reload analysis** after manually editing workspace YAML.
 
 If an external edit leaves invalid YAML, Reload analysis loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. Rule, `scope`, and `check` fields are strict: a misspelling is an error rather than an ignored requirement. If another edit has intervened, refresh and compare the new disk content before retrying.
+
+Retiring a local workspace rule is an explicit archive operation in the browser. Review the governed files, findings, assessments, executions, overlaps and conflicts first. Cthru then checks the state revision and rule-file fingerprint before moving that YAML to the workspace’s `archived-rules` folder. Source files and recorded evidence are retained. Repository-owned rules produce a patch for the coding workflow and are never removed directly by the viewer.
 
 Read `preview.findingChanges` in the CLI response. Its `added`, `removed` and `changed` entries include the before/after finding, source, and reason. A removed finding caused by an exclusion describes the draft scope. For a new rule, `comparedWithSaved` is false until a baseline exists.
 
@@ -186,7 +190,7 @@ Start with `cthru template`. Use `cthru query symbols --selection <file-id>` to 
 
 ## Record an execution result
 
-Record what actually ran. Include the command, date, scope and any reported test counts. A successful command that reports zero passing tests leaves behavior unverified. A command-only check can still establish that the command succeeded. For failures include the relevant reported observation in `summary` and cite the named case. Remove secrets from imported output. A follow-up prompt quotes that observation as evidence.
+Record what actually ran. Include the command, date, scope and any reported test counts. A successful command that reports zero passing tests leaves behavior unverified. A command-only acceptance check can establish only that the command succeeded. A behavioral acceptance check must select a named passing case. For failures include the relevant reported observation in `summary` and cite the named case. Remove secrets from imported output. A follow-up prompt quotes the newest relevant failure as evidence.
 
 When importing CI evidence, include the full Git hash in `sourceCommit`. Cthru checks commit-pinned results and retries against the Git root. A dirty checkout, a different HEAD or unavailable Git metadata blocks the import. Use a clean checkout of the tested commit, then rescan and get a fresh template. For an actual local run on uncommitted changes, omit `sourceCommit` and pin the scanned snapshot instead. A repository subfolder cannot establish a clean Git root. Historical imports remain available.
 
@@ -236,12 +240,14 @@ $result | ConvertTo-Json -Depth 4 | cthru verification-import -
 cthru verifications --limit 10
 ```
 
-Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. Cthru captures the linked rule definitions and resolved membership automatically; changing or repairing a linked rule makes that run older evidence until a new result is imported. Older records created before rule fingerprints remain readable but are not presented as current rule evidence. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
+Use the active subject as the working directory for the check. The importer stores supplied results alongside the analysis. You may also provide a summary, timestamps and counts. For a narrower scope, supply `scope.fileIds` and optional `ruleIds`. For a selected node with more than 500 files, use the `nodeId`, `memberCount`, and `membershipFingerprint` returned by Cthru context instead of listing every file. The importer verifies that identity against the active snapshot. Cthru captures linked rule definitions automatically; changing or repairing a linked rule makes only that rule attribution older evidence until a new result is imported. Older records created before rule fingerprints remain readable but are not presented as current rule evidence. An identical retry uses the original ID. Changed content requires a new run ID. An intervening source change requires a new observation against that snapshot.
 
 Commands print JSON. A nonzero exit means the operation failed. Exit 2 indicates a usage error and exit 3 a state conflict. Run `cthru help` to discover the commands and this guide.
 
 If Cthru reports a missing or damaged `snapshot-*.json`, first restore `analysis.json` and that snapshot from the same stopped-viewer backup. When no matching backup exists, run `cthru repair <repository-path>`. This deliberate operation archives the damaged manifest in the repository's Cthru workspace, scans the subject again without changing it, and retains prior interpretations as stale records that must be checked before reuse.
 ## Use a portable architecture design
+
+Generated portable prompts use `node "<path-to-cthru>/src/cli.js" ...`. Replace `<path-to-cthru>` with the Cthru checkout on the machine consuming the design; the portable design never records the authoring machine's CLI path and does not require a global `cthru` command.
 
 For a `combine-modules` change, read the selected `moduleIds`, the destination `targetId`, and each module’s saved responsibility. A selected destination survives. Check incoming and outgoing contracts individually, including which behaviors the user wants preserved. A `retire-module` change identifies the boundary in `nodeId`. Use the old and new source evidence to account for the affected behavior. An observed boundary can disappear while its callers still need migration.
 

@@ -132,6 +132,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" }, "requirementId": { "$ref": "#/$defs/id" }, "requirementFingerprint": { "type": "string", "maxLength": 1000 },
         "title": { "$ref": "#/$defs/text" }, "level": { "enum": ["required", "advisory"] },
+        "evidenceKind": { "enum": ["behavior", "command"] },
         "executionId": { "$ref": "#/$defs/id" }, "testCaseId": { "$ref": "#/$defs/id" }
       },
       "dependentRequired": { "testCaseId": ["executionId"] }

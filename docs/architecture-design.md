@@ -16,7 +16,7 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 | `intent` | Objective, reasoning, constraints, preserved behaviour, scope, notes and open questions. |
 | `modules` | User-created proposed modules. Their IDs start with `proposed:`. |
 | `changes` | Added, removed, redirected or preserved dependencies, responsibility changes, and explicit module retirement or combination intentions. |
-| `acceptanceChecks` | Required or advisory behavior evidence linked to a particular design requirement. A check can select a recorded execution or one named case within it. |
+| `acceptanceChecks` | Required or advisory evidence linked to a particular design requirement. `evidenceKind` says whether it proves a named behavior or only that a command succeeds. A behavior check selects a named case. |
 | `lineage` | Optional parent design, parent revision and rationale for an alternative created with Save As or Duplicate. |
 | `layout` | Editor positions and view preferences. Moving a node changes this record only. |
 | `governance` | Referenced Poteto rules and explicitly reasoned exceptions. |
@@ -54,6 +54,8 @@ Every nonempty objective appears as `intent:objective`, including designs with c
 The author stage records where the team is in its workflow. New edits offer `draft`, `ready` and `implementing`; these are deliberately not evidence verdicts. Earlier schema-version 1 files that saved `partial` or `verified` remain valid and display that value as a **legacy saved stage** until the author chooses a current stage. A saved stage can never turn an outstanding requirement, stale check or failing execution green. Cthru computes the separate evidence verdict from current architecture, rules and required acceptance evidence. Required acceptance checks contribute to the verdict; advisory checks remain visible without blocking it. A named case proves only the recorded case outcome on its recorded source snapshot.
 
 **Acceptance checks** link one recorded execution—or one named case inside it—to one exact module, change or intent requirement. Cthru stores a `requirementFingerprint` with the link. Editing that requirement makes the old evidence require review, while editing an unrelated note or requirement leaves the link current. Version 1 files created before this field was introduced still open safely, but their older links must be relinked before they count as current evidence. The browser shows the linked requirement, whether the check is required or advisory, and why the evidence is current, stale, absent or failing. Empty arrays mean no checks.
+
+New checks also record `evidenceKind`. Choose `behavior` when the requirement describes an outcome and link one named case. Choose `command` only when success of that exact command is the requirement. A passing lint, build, or unrelated suite cannot certify a behavioral requirement. When a newer matching case fails, follow-up instructions use that failure’s command, summary, expected result, observed result and assertion instead of directing the agent back to an older pass.
 
 Structural progress and required behavior evidence are reported separately. A matching route can therefore be structurally complete while the overall evidence verdict remains conflicting because its required test failed. Follow-up prompts retain that requirement and its route context until the required check passes, so an agent can repair behavior without undoing the architecture. Advisory checks remain visible without becoming a completion gate.
 

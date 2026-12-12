@@ -10,6 +10,7 @@ import {
   designEditorModel,
   designEndpointOptions,
   designProjection,
+  preflightDesignReferenceSelection,
   designReconciliationHtml,
   designReferenceInspector,
   designReportHtml,
@@ -286,6 +287,26 @@ const catalog = {
   rules: [],
 };
 
+test('reference selection preflight reserves room for the change form before opening it', () => {
+  const roomy = newDesign(catalog, 'Roomy design');
+  assert.doesNotThrow(() => preflightDesignReferenceSelection(roomy, catalog, [submit.id], { parallel: true }));
+
+  const crowded = newDesign(catalog, 'Crowded design');
+  crowded.modules = Array.from({ length: 80 }, (_, index) => ({
+    id: `proposed:reserved-space-${index}`,
+    name: `Reserved space ${index}`,
+    responsibility: 'x'.repeat(20_000),
+    notes: '',
+  }));
+  assert.doesNotThrow(() => validateDesign(crowded), 'the current portable design still fits');
+  assert.throws(
+    () => preflightDesignReferenceSelection(crowded, catalog, [submit.id], { parallel: true }),
+    /room for the architectural change details/i,
+  );
+  assert.equal(crowded.baseline.refs[submit.id], undefined,
+    'preflight never mutates the open design');
+});
+
 test('endpoint choices distinguish duplicate names with the shortest useful path', () => {
   const nodes = [
     { id: 'file:root-scanner', kind: 'file', name: 'scanner.js', path: 'src/scanner.js' },
@@ -391,6 +412,9 @@ test('contract and verification citations expose readable source links', () => {
   assert.equal((report.match(/data-design-source="file:checkout"/g) ?? []).length, 2);
   assert.match(report, /Evidence verdict · Verified/);
   assert.match(report, /Receipt behavior remains unchanged/);
+  assert.match(report, /Evidence should prove/);
+  assert.match(report, /value="behavior">A named behavior/);
+  assert.match(report, /value="command">This command succeeds/);
   assert.match(report, /receipt retrieval · Passed/);
   assert.match(report, /<optgroup label="Current evidence">/);
   assert.match(report, /Checkout receipt checks/);
@@ -1156,6 +1180,33 @@ test('connection reference selection is deliberate for large bundles and survive
   assert.match(chosen, /Dependency plan/);
   assert.match(chosen, /Current route/);
   assert.match(chosen, /Proposed route/);
+});
+
+test('large connection pages render a bounded set while preserving off-page choices', () => {
+  const refs = Array.from({ length: 95 }, (_, index) => ({
+    id: 'edge:paged-' + index, sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders/' + String(index).padStart(2, '0'),
+    sourcePath: 'src/checkout-' + index + '.js',
+  }));
+  const subject = { ...catalog, refs };
+  const item = {
+    id: 'bundle:paged', state: 'unchanged', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', refIds: refs.map(ref => ref.id), changes: [],
+  };
+  const selected = new Set([refs[0].id, refs[94].id]);
+  const page = designReferenceInspector(item, subject, newDesign(subject), selected, null,
+    { page: 2, query: '' });
+  assert.equal((page.match(/data-reference-search=/g) ?? []).length, 15);
+  assert.match(page, /81–95 of 95 matching · 95 total/);
+  assert.match(page, /2 of 95 selected/);
+  assert.match(page, /edge:paged-94[^>]* checked/);
+  assert.doesNotMatch(page, /edge:paged-0"[^>]* checked/,
+    'an off-page selection stays in state without being rendered');
+
+  const filtered = designReferenceInspector(item, subject, newDesign(subject), selected, null,
+    { query: 'checkout-94', page: 0 });
+  assert.equal((filtered.match(/data-reference-search=/g) ?? []).length, 1);
+  assert.match(filtered, /1–1 of 1 matching · 95 total/);
 });
 
 test('redirect route validation rejects sentinel and explicit versions of the original route', () => {

@@ -10,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkspace } from './workspace.js';
 import { analysisCapabilities, pageRuleEvaluation } from './query.js';
 import { browserDetail, compactBrowserState } from './browser-state.js';
+import { openingRoutes } from './browser-overview.js';
+import { packEdges } from '../browser-transfer.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { confirmPotetoRevision, deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
 import { buildAdoptionPlan } from './poteto-adoption.js';
@@ -36,7 +38,7 @@ const concurrentReads = new Set([
   '/api/source', '/api/search', '/api/preview', '/api/poteto-delivery',
   '/api/poteto-adoption-preview', '/api/poteto-maintenance', '/api/poteto-rule-patch',
   '/api/context', '/api/scan-preview', '/api/search-area', '/api/analysis-transfer',
-  '/api/query', '/api/verifications',
+  '/api/query', '/api/verifications', '/api/declaration-files', '/api/browser-edges',
 ]);
 const snapshotOnlyConcurrentReads = new Set(['/api/source', '/api/search', '/api/scan-preview']);
 
@@ -100,6 +102,15 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
   }
   const server = http.createServer(async (request, response) => {
     const send = async (status, value) => {
+      if (request.headers['x-cthru-viewer'] === '1' && value?.browser?.staged &&
+          value.snapshot?.edges.length > 1500) {
+        if (request.url === '/api/browser-state?overview=1') {
+          value = {...value, snapshot:openingRoutes(value.snapshot, value.agentAnalysis)};
+        } else {
+          const {edges, ...snapshot} = value.snapshot;
+          value = {...value, snapshot:{...snapshot, edgeRows:packEdges(snapshot.files, edges)}};
+        }
+      }
       const json = JSON.stringify(value);
       const headers = {
         'Content-Type': 'application/json; charset=utf-8',
@@ -176,6 +187,11 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
         return send(200, { status: 'stopping', pid: process.pid });
       }
       if (lifecycle.initializing && url.pathname.startsWith('/api/')) {
+        const saved = workspace.openingSnapshot?.();
+        if (saved && request.method === 'GET' && url.pathname === '/api/browser-state' &&
+            request.headers['x-cthru-viewer'] === '1') {
+          return send(200, {...compactBrowserState({snapshot:saved}), initializing:true});
+        }
         if (request.method === 'GET' && ['/api/meta', '/api/browser-state'].includes(url.pathname))
           return send(200, { snapshot: null, initializing: true, scanProgress: workspace.progress?.() ?? { phase: 'inventory' } });
         return send(503, { error: 'Opening repository. Wait for the initial scan to finish.', code: 'SCAN_IN_PROGRESS' });
@@ -218,7 +234,8 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
                 });
                 if (!report.reconciliation.compatible)
                   throw designCheckoutError(report.reconciliation);
-              } : null
+              } : null,
+              data.reviewBudget === true
             );
             initialError = '';
             lifecycle.error = '';
@@ -279,7 +296,14 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               return designAction(data.design, await designCatalog(data),
                 url.pathname === '/api/design-prompt' ? data.purpose || 'implementation' : null,
                 data.filename,
-                { confirmRepository: data.confirmRepository === true, browser: data.browser === true });
+                { confirmRepository: data.confirmRepository === true, browser: data.browser === true,
+                  viewer: { cliPath:path.join(project,'src','cli.js'), root:workspace.metadata().root } });
+            }
+            case '/api/browser-edges': {
+              if (!data.stateRevision || !data.inventoryRevision || !data.scannedAt)
+                throw new Error('Reload the map before opening dependencies.');
+              const { snapshot } = compactBrowserState(workspace.state({summary:true}));
+              return packEdges(snapshot.files, snapshot.edges);
             }
             case '/api/browser-detail':
               return browserDetail(workspace.state(), {
@@ -287,6 +311,15 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
                 id: data.id,
                 revision: data.revision,
               });
+            case '/api/declaration-files': {
+              const query = String(data.query ?? '').trim().toLowerCase();
+              if (!query || query.length > 1000) throw new Error('Enter up to 1,000 characters.');
+              // Indexes refer to the pinned inventory, never a new scan.
+              const {snapshot} = workspace.state({summary:true});
+              return {inventoryRevision:snapshot.inventoryRevision,
+                indexes:snapshot.files.flatMap((file,index) => file.symbols?.some(symbol =>
+                  (symbol.qualifiedName || symbol.name).toLowerCase().includes(query)) ? [index] : [])};
+            }
             case '/api/refresh': {
               const refreshed = await workspace.refresh();
               initialError = '';
@@ -334,6 +367,28 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               return result(
                 await workspace.saveRule(data.raw, data.name, data.previousRaw, data.stateRevision)
               );
+            case '/api/rule-archive-preview': {
+              const { patch: _patch, ...preview } = workspace.previewRuleArchive(data.ruleId);
+              return preview;
+            }
+            case '/api/rule-archive': {
+              if (data.action === 'prepare-project-patch') {
+                // Re-read project rules at the moment the user downloads the
+                // patch. A preview is impact information, not authorization to
+                // act on content that may since have changed on disk.
+                await workspace.reloadRules();
+                workspace.guard(data);
+                const current = workspace.previewRuleArchive(data.ruleId);
+                if (current.source !== 'project' || current.action !== 'prepare-project-patch')
+                  throw new Error('This rule no longer belongs to the mapped project. Preview retirement again.');
+                if (current.stateRevision !== data.stateRevision ||
+                    current.fileFingerprint !== data.fileFingerprint)
+                  throw new Error('The project rule changed. Preview retirement again.');
+                return { patch: current.patch, ruleId: current.ruleId,
+                  stateRevision: current.stateRevision, fileFingerprint: current.fileFingerprint };
+              }
+              return result(await workspace.archiveRule(data));
+            }
             case '/api/context':
               return workspace.context(data.selection);
             case '/api/scan-preview':

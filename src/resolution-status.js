@@ -1,6 +1,7 @@
 /** Use the same scope and resolution wording in the viewer and bounded CLI metadata.
  * @param {{analysisComplete?:boolean, literalResolutionComplete?:boolean, warnings?:{code:string,path?:string}[], coverage?:{
  *   unresolvedInternal?:number, unresolvedConfig?:number, unresolvedWorkspace?:number, uncertainConditionalReferences?:number,
+ *   incompleteConfigReferences?:number, lockedAncestorPackageReferences?:number, unsupportedAssetReferences?:number,
  *   uncertainModuleLoads?:number, computedReferences?:number, inventoryTruncated?:boolean,
  *   partialParsedFiles?:number, skippedByLimit?:number, skippedByError?:number, excludedFiles?:number
  * }}} snapshot
@@ -16,6 +17,14 @@ export function resolutionSummary(snapshot) {
     : snapshot.literalResolutionComplete === false
       ? 'Literal dependency resolution is incomplete'
       : 'All scanned literal references resolved internally or were classified as external'];
+  if (coverage.lockedAncestorPackageReferences) {
+    const count = coverage.lockedAncestorPackageReferences;
+    summary.push(`${count} locked ancestor-package ${count === 1 ? 'reference has' : 'references have'} incomplete compiler-project context`);
+  }
+  if (coverage.unsupportedAssetReferences) {
+    const count = coverage.unsupportedAssetReferences;
+    summary.push(`${count} existing asset ${count === 1 ? 'reference needs' : 'references need'} bundler support confirmation`);
+  }
   if (coverage.uncertainConditionalReferences) {
     const count = coverage.uncertainConditionalReferences;
     summary.push(`${count} conditional ${count === 1 ? 'reference has' : 'references have'} an uncertain importing environment`);

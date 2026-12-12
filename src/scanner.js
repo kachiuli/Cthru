@@ -100,8 +100,14 @@ export async function scan(requestedRoot, options = {}) {
   const configuredConditions = normalizeCustomConditions(options.conditions);
   const parseCache = options.parseCache instanceof Map ? options.parseCache : null;
   const parseCacheLimit = positiveLimit(options.parseCacheLimit, 20_000);
+  const previousFacts = parseCache?.size ? null : previousParsedFacts(options.previousSnapshot);
   const inScope = picomatch(options.scope ?? ["**"], { dot: true });
   const { root, warnings, discovered, collection, inventoryState } = await inventory(requestedRoot, options);
+  if (options.reviewBudget && inventoryState.eligibleAnalyzedBytes > maxTotalAnalyzedBytes) {
+    const suggested = Math.ceil(inventoryState.eligibleAnalyzedBytes / 1048576);
+    throw Object.assign(new Error(`Eligible source needs ${suggested} MiB. This budget would skip files.`),
+      {code:'SCAN_BUDGET_REVIEW', status:409, details:[suggested]});
+  }
 
   const packageDirectories = await findPackageDirectories(discovered, warnings);
   const inventoryPaths = new Set(discovered.map((entry) => entry.absolute));
@@ -122,6 +128,7 @@ export async function scan(requestedRoot, options = {}) {
     const selected = inScope(entry.relative);
     if (supportedType && selected && !withinBudget) budgetSkippedPaths.push(entry.relative);
     const compilerContext = compilerContextForFile(entry.relative, config);
+    const parseContextFingerprint = parseContextIdentity(compilerContext);
     const bytes = supportedType && selected && withinBudget ? await readFile(entry.absolute) : null;
     const hash = bytes ? "sha256:" + createHash("sha256").update(bytes).digest("hex") : await hashFile(entry.absolute);
     const file = {
@@ -141,6 +148,7 @@ export async function scan(requestedRoot, options = {}) {
       parseDiagnostics: [],
       dependenciesConfigComplete: true,
       configContext: serializableConfigContext(compilerContext),
+      parseContextFingerprint,
     };
 
     if (bytes) {
@@ -157,14 +165,13 @@ export async function scan(requestedRoot, options = {}) {
               : "Skipped structural analysis because the file contains dense NUL bytes",
           });
         } else {
-          const cacheKey = parseCache && JSON.stringify([
-            SCANNER_VERSION, entry.relative, hash, supportedType[1], {
-              ...serializableConfigContext(compilerContext),
-              options: compilerContext.config.options,
-              moduleResolutionProvenance: compilerContext.config.moduleResolutionProvenance,
-            },
-          ]);
-          const cached = cacheKey ? parseCache.get(cacheKey) : null;
+          const cacheKey = JSON.stringify([entry.relative, hash, supportedType[1], parseContextFingerprint]);
+          const prior = previousFacts?.get(entry.relative);
+          const cached = parseCache?.get(cacheKey) ?? (
+            prior?.hash === hash && prior.parseContextFingerprint === parseContextFingerprint
+              ? prior.facts
+              : null
+          );
           if (cached) reusedParsedFiles++;
           const sourceFile = cached ? null : ts.createSourceFile(
             entry.relative, source, ts.ScriptTarget.Latest, true, supportedType[1],
@@ -188,7 +195,7 @@ export async function scan(requestedRoot, options = {}) {
             file.analysisComplete = file.parseDiagnostics.length === 0;
             file.analysisStatus = file.analysisComplete ? "parsed" : "partial";
             referencesByFile.set(entry.relative, facts.references);
-            if (!cached && cacheKey) rememberParsedFacts(parseCache, cacheKey, facts, parseCacheLimit);
+            if (parseCache && !parseCache.has(cacheKey)) rememberParsedFacts(parseCache, cacheKey, facts, parseCacheLimit);
             for (const diagnostic of file.parseDiagnostics) {
               warnings.push({
                 code: "parse-diagnostic",
@@ -256,13 +263,16 @@ export async function scan(requestedRoot, options = {}) {
           reference.moduleLoad,
         );
       if (resolution.reason === "relative-target-missing") {
-        const base = path.posix.join(path.posix.dirname(filePath), reference.specifier).toLowerCase();
+        const expectedBase = path.posix.join(path.posix.dirname(filePath), reference.specifier);
+        const base = expectedBase.toLowerCase();
         const similar = resolveKnownBaseDetails(base, pathsByCaseFold,
           importerConfig.config.options.moduleSuffixes?.map(suffix => suffix.toLowerCase()),
           reference.moduleLoad !== "erased");
-        if (similar) {
+        const candidatePaths = similar ? pathsByCaseFold.get(similar.path) : null;
+        if (candidatePaths?.length && !resolveKnownBaseDetails(expectedBase, knownFiles,
+          importerConfig.config.options.moduleSuffixes, reference.moduleLoad !== "erased")) {
           resolution.reason = "relative-path-case-mismatch";
-          resolution.association = { kind: "case-mismatch", candidatePaths: pathsByCaseFold.get(similar.path) };
+          resolution.association = { kind: "case-mismatch", candidatePaths };
         }
       }
       const edgeKey = [
@@ -276,6 +286,7 @@ export async function scan(requestedRoot, options = {}) {
       const externalKind = 'externalKind' in resolution ? resolution.externalKind : null;
       edges.push({
         id: `edge:${shortHash(`${edgeKey}|${occurrence}`)}`,
+        ...(occurrence > 0 && { sourceOccurrence: occurrence }),
         from: filePath,
         to: resolution.to,
         specifier: reference.specifier,
@@ -294,6 +305,9 @@ export async function scan(requestedRoot, options = {}) {
         dependencyDeclaration: resolution.dependencyDeclaration ?? null,
         dependencyDeclarations: resolution.dependencyDeclarations ??
           (resolution.dependencyDeclaration ? [resolution.dependencyDeclaration] : []),
+        ...(resolution.dependencyDeclarationCandidates?.length &&
+          {dependencyDeclarationCandidates: resolution.dependencyDeclarationCandidates}),
+        ...(resolution.configurationContextIncomplete ? { configurationContextIncomplete: true } : {}),
         bindings: reference.bindings,
         moduleLoad: reference.moduleLoad,
         moduleLoadReason: reference.moduleLoadReason,
@@ -306,6 +320,7 @@ export async function scan(requestedRoot, options = {}) {
   const configurationIncompleteFiles = new Set(edges
     .filter((edge) => (
       ["config-incomplete", "missing-config"].includes(edge.resolutionKind)
+      || edge.configurationContextIncomplete
       || edge.conditionContext?.selectionCertain === false
     ))
     .map((edge) => edge.from));
@@ -353,6 +368,18 @@ export async function scan(requestedRoot, options = {}) {
     resolvedInternal: edges.filter(edge => edge.status === "resolved").length,
     unresolvedInternal: edges.filter(edge => knownInternalUnresolvedKinds.has(edge.resolutionKind)).length,
     unresolvedConfig: edges.filter(edge => ["config-incomplete", "missing-config"].includes(edge.resolutionKind)).length,
+    incompleteConfigReferences: edges.filter(edge => (
+      ["config-incomplete", "missing-config"].includes(edge.resolutionKind)
+      || edge.configurationContextIncomplete
+    )).length,
+    unresolvedConfigWithDeclarationCandidates: edges.filter(edge => (
+      ["config-incomplete", "missing-config"].includes(edge.resolutionKind)
+      && edge.dependencyDeclarationCandidates?.length
+    )).length,
+    lockedAncestorPackageReferences: edges.filter(edge => (
+      edge.resolutionKind === "ancestor-package-dependency"
+    )).length,
+    unsupportedAssetReferences: edges.filter(edge => edge.reason === "unsupported-asset-reference").length,
     unresolvedWorkspace: edges.filter(edge => ["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)).length,
     missingWorkspaceDeclarations: edges.filter(edge => edge.reason === "workspace-declaration-target-missing").length,
     uncertainConditionalReferences: edges.filter(edge => edge.conditionContext?.selectionCertain === false).length,
@@ -392,7 +419,7 @@ export async function scan(requestedRoot, options = {}) {
     ].includes(warning.code));
   const literalResolutionComplete = analysisComplete
     && coverage.unresolvedInternal === 0
-    && coverage.unresolvedConfig === 0
+    && coverage.incompleteConfigReferences === 0
     && coverage.uncertainConditionalReferences === 0
     && !warnings.some((warning) => [
       "config-error",
@@ -444,6 +471,87 @@ function extractedFileFacts(sourceFile, filePath, compilerContext) {
 function rememberParsedFacts(cache, key, facts, limit) {
   cache.set(key, facts);
   while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
+function parseContextIdentity(compilerContext) {
+  return "sha256:" + createHash("sha256").update(JSON.stringify({
+    scannerVersion: SCANNER_VERSION,
+    scriptOptions: compilerContext.config.options,
+    status: compilerContext.status,
+    path: compilerContext.path,
+    inheritedConfigPaths: compilerContext.inheritedConfigPaths,
+    moduleResolutionProvenance: compilerContext.config.moduleResolutionProvenance,
+  })).digest("hex");
+}
+
+// Check the persisted parse inputs before using them as a cache. Source hashes
+// alone cannot detect a damaged declaration or a lost edge in the snapshot.
+export function parseFactsFingerprint(files, edges) {
+  const digest = createHash("sha256");
+  // The large-workspace store restores the redundant exportRecords alias
+  // after parsing. Keep its property order out of the cache identity.
+  for (const {exportRecords, ...file} of files) digest.update(JSON.stringify(file));
+  for (const edge of edges) digest.update(JSON.stringify(edge));
+  return digest.digest("hex");
+}
+
+function previousParsedFacts(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.files) || !Array.isArray(snapshot.edges)) return new Map();
+  if (!snapshot.parseFactsFingerprint ||
+      snapshot.parseFactsFingerprint !== parseFactsFingerprint(snapshot.files, snapshot.edges)) return new Map();
+  const references = new Map();
+  for (const edge of snapshot.edges) {
+    if (typeof edge?.from !== "string" || typeof edge.specifier !== "string") continue;
+    const values = references.get(edge.from) ?? [];
+    values.push({
+      specifier: edge.specifier,
+      kind: edge.legacyKind ?? edge.kind,
+      occurrence: edge.sourceOccurrence ?? 0,
+      typeOnly: Boolean(edge.typeOnly),
+      computed: Boolean(edge.computed),
+      line: edge.line,
+      bindings: edge.bindings ?? [],
+      moduleLoad: edge.moduleLoad,
+      moduleLoadReason: edge.moduleLoadReason,
+      ...(edge.synthetic ? { synthetic: true } : {}),
+    });
+    references.set(edge.from, values);
+  }
+  for (const values of references.values()) values.sort((left, right) => (
+    (left.line ?? 0) - (right.line ?? 0) || left.occurrence - right.occurrence
+  ));
+  const result = new Map();
+  for (const file of snapshot.files) {
+    if (!file?.parseContextFingerprint || !["parsed", "partial"].includes(file.analysisStatus)) continue;
+    const symbolIds = new Map((file.symbols ?? []).map((symbol) => [
+      symbol.id,
+      symbol.legacyId ?? symbol.id,
+    ]));
+    // Normalized snapshots also encode aliases and overload IDs. Restore
+    // parser IDs once, just as we do for the parent, before normalizing again.
+    const original = id => id.startsWith('symbol:') ? decodeURIComponent(id.slice(7)) : id;
+    const symbols = (file.symbols ?? []).map((symbol) => ({
+      ...symbol,
+      id: symbol.legacyId ?? symbol.id,
+      ...(symbol.legacyId && symbol.aliases && {aliases:symbol.aliases.map(original)}),
+      ...(symbol.legacyId && symbol.overloads && {overloads:symbol.overloads.map(item =>
+        ({...item, legacyId:original(item.legacyId)}))}),
+      ...(symbol.parentId ? { parentId: symbolIds.get(symbol.parentId) ?? symbol.parentId } : {}),
+    }));
+    result.set(file.path, {
+      hash: file.hash,
+      parseContextFingerprint: file.parseContextFingerprint,
+      facts: {
+        lineCount: file.lineCount,
+        symbols,
+        exports: file.legacyExports ?? file.exports ?? [],
+        exportRecords: file.exports ?? [],
+        parseDiagnostics: file.parseDiagnostics ?? [],
+        references: references.get(file.path) ?? [],
+      },
+    });
+  }
+  return result;
 }
 
 /**
@@ -628,10 +736,10 @@ export async function workingTreeRevision(requestedRoot, options = {}) {
   // and publish inventoryRevision for inventory-sensitive consumers.
   const files = [];
   for (const entry of discovered) {
-    if (!revisionRelevantPath(entry.relative)) continue;
+    if (!options.verifyInventory && !revisionRelevantPath(entry.relative)) continue;
     files.push({ path: entry.relative, hash: await hashFile(entry.absolute) });
   }
-  return snapshotRevision(files, options, inventoryState);
+  return snapshotRevision(files, options, inventoryState, options.verifyInventory === true);
 }
 
 async function collectFiles(root, directory, files, warnings, maxFiles, state) {
@@ -760,6 +868,7 @@ function isInventoriedCthruFile(relative) {
 async function findPackageDirectories(entries, warnings) {
   const packages = new Map();
   const workspace = await readWorkspaceDeclaration(entries, warnings);
+  const lockfileImporters = await readPnpmLockImporters(entries, warnings);
   for (const entry of entries.filter((candidate) => path.posix.basename(candidate.relative) === "package.json")) {
     if (entry.size > MAX_SOURCE_BYTES) {
       warnings.push({ code: "package-json-error", path: entry.relative, message: "Package manifest exceeds the safe read limit" });
@@ -787,6 +896,7 @@ async function findPackageDirectories(entries, warnings) {
         publicExports: normalizePackageExports(parsed.exports),
         packageImports: normalizePackageImports(parsed.imports),
         dependencyDeclarations: collectDependencyDeclarations(parsed),
+        lockfileDeclarations: lockfileImporters.get(directory) ?? new Map(),
       });
     } catch (error) {
       warnings.push({
@@ -805,9 +915,48 @@ async function findPackageDirectories(entries, warnings) {
       publicExports: null,
       packageImports: null,
       dependencyDeclarations: new Map(),
+      lockfileDeclarations: lockfileImporters.get(".") ?? new Map(),
     });
   }
   return packages;
+}
+
+async function readPnpmLockImporters(entries, warnings) {
+  const entry = entries.find((candidate) => candidate.relative === "pnpm-lock.yaml");
+  if (!entry) return new Map();
+  if (entry.size > MAX_SOURCE_BYTES) {
+    warnings.push({ code: "lockfile-skipped", path: entry.relative, message: "pnpm lockfile exceeds the safe 2 MiB read limit" });
+    return new Map();
+  }
+  try {
+    const parsed = YAML.parse(await readFile(entry.absolute, "utf8"), { maxAliasCount: 0 });
+    const result = new Map();
+    for (const [importerPath, importer] of Object.entries(parsed?.importers ?? {})) {
+      if (!importer || typeof importer !== "object" || Array.isArray(importer)) continue;
+      const declarations = new Map();
+      for (const field of ["dependencies", "optionalDependencies", "devDependencies"]) {
+        for (const [name, value] of Object.entries(importer[field] ?? {})) {
+          const specifier = typeof value === "string" ? value : value?.specifier;
+          const version = typeof value === "string" ? null : value?.version;
+          if (typeof specifier !== "string") continue;
+          declarations.set(name, {
+            field,
+            specifier,
+            version: typeof version === "string" ? version : null,
+          });
+        }
+      }
+      result.set(importerPath.replace(/^\.\//, "") || ".", declarations);
+    }
+    return result;
+  } catch (error) {
+    warnings.push({
+      code: "lockfile-error",
+      path: entry.relative,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return new Map();
+  }
 }
 
 async function readWorkspaceDeclaration(entries, warnings) {
@@ -2281,23 +2430,51 @@ function resolveReference(
         reason: "node-esm-extension-required",
       };
     }
-    const target = resolveKnownFileDetails(
-      specifier,
-      fromFile,
-      knownFiles,
-      compilerContext.config.options.moduleSuffixes,
-      moduleLoad !== "erased",
-    );
+    const useConfiguredResolution = compilerContext.complete && moduleResolutionName(
+      compilerContext.config.options.moduleResolution,
+    ) === "bundler";
+    const configuredResolution = useConfiguredResolution
+      ? resolveConfiguredModule(
+        specifier,
+        fromFile,
+        root,
+        compilerContext,
+        knownFiles,
+        moduleLoad !== "erased",
+      )
+      : null;
+    const explicitRuntimeFallback = useConfiguredResolution
+      && moduleLoad !== "erased"
+      && /\.(?:[cm]?js|jsx)$/i.test(specifier)
+      ? resolveKnownFileDetails(
+        specifier,
+        fromFile,
+        knownFiles,
+        compilerContext.config.options.moduleSuffixes,
+        true,
+      )
+      : null;
+    const target = useConfiguredResolution
+      ? configuredResolution ?? explicitRuntimeFallback
+      : resolveKnownFileDetails(
+        specifier,
+        fromFile,
+        knownFiles,
+        compilerContext.config.options.moduleSuffixes,
+        moduleLoad !== "erased",
+      );
     if (target) {
       return {
         to: target.path,
         status: "resolved",
         resolutionKind: "relative",
         configContext,
-        association: moduleSuffixAssociation(target, compilerContext),
+        association: useConfiguredResolution && configuredResolution
+          ? typescriptResolutionAssociation(target, compilerContext, root)
+          : moduleSuffixAssociation(target, compilerContext),
       };
     }
-    const typescriptTarget = Array.isArray(compilerContext.config.options.rootDirs)
+    const typescriptTarget = !useConfiguredResolution && Array.isArray(compilerContext.config.options.rootDirs)
       ? resolveConfiguredModule(
         specifier,
         fromFile,
@@ -2325,6 +2502,18 @@ function resolveReference(
       packageDirectories,
       moduleLoad !== "erased",
     );
+    const exactRelativePath = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
+    const exactUnsupportedAsset = knownFiles.get(exactRelativePath);
+    if (!outputAssociation && exactUnsupportedAsset && !exactUnsupportedAsset.supported) {
+      return {
+        to: null,
+        status: "unresolved",
+        resolutionKind: "relative-unresolved",
+        configContext,
+        reason: "unsupported-asset-reference",
+        association: { kind: "unsupported-asset", sourcePath: exactRelativePath },
+      };
+    }
     return outputAssociation
       ? { to: outputAssociation.sourcePath, status: "resolved", resolutionKind: "source-output", configContext, association: outputAssociation }
       : { to: null, status: "unresolved", resolutionKind: "relative-unresolved", configContext, reason: "relative-target-missing" };
@@ -2431,6 +2620,12 @@ function resolveReference(
   const importer = packageDetailsForFile(fromFile, packageDirectories);
   const packageName = packageNameFromSpecifier(specifier);
   const declarations = declarationList(importer.details?.dependencyDeclarations?.get(packageName));
+  const declarationCandidates = ancestorDependencyDeclarationCandidates(
+    fromFile,
+    packageName,
+    packageDirectories,
+    importer.path,
+  );
   const declaration = preferredDependencyDeclaration(declarations);
   const workspaceResolution = resolveWorkspacePackage(
     specifier,
@@ -2492,6 +2687,25 @@ function resolveReference(
   if (aliases.matched) {
     return { to: null, status: "unresolved", resolutionKind: "tsconfig-path-unresolved", configContext, reason: "configured-path-target-missing" };
   }
+  const lockedAncestorDeclaration = declarationCandidates.find((candidate) => (
+    candidate.lockfileDeclaration?.specifier === candidate.specifier
+  ));
+  if (
+    compilerContext.status === "missing"
+    && specifier === packageName
+    && lockedAncestorDeclaration
+  ) {
+    return {
+      to: null,
+      status: "external",
+      resolutionKind: "ancestor-package-dependency",
+      externalKind: "locked-ancestor-package",
+      configContext,
+      reason: "no-importer-config",
+      dependencyDeclarationCandidates: declarationCandidates,
+      configurationContextIncomplete: true,
+    };
+  }
   if (!compilerContext.complete) {
     return {
       to: null,
@@ -2499,6 +2713,7 @@ function resolveReference(
       resolutionKind: compilerContext.status === "missing" ? "missing-config" : "config-incomplete",
       configContext,
       reason: compilerContext.status === "missing" ? "no-importer-config" : "importer-config-incomplete",
+      dependencyDeclarationCandidates: declarationCandidates,
     };
   }
   if (!["node10", "node16", "nodenext", "bundler"].includes(moduleResolution)) {
@@ -3092,6 +3307,33 @@ function associateLegacyEntryWithSource(
 function packageDetailsForFile(filePath, packageDirectories) {
   const packagePath = nearestPackage(filePath, packageDirectories);
   return { path: packagePath, details: packageDirectories.get(packagePath) };
+}
+
+function ancestorDependencyDeclarationCandidates(filePath, packageName, packageDirectories, importerPath) {
+  return [...packageDirectories]
+    .filter(([packagePath, details]) => (
+      packagePath !== importerPath
+      && (packagePath === "." || filePath.startsWith(`${packagePath}/`))
+      && details.dependencyDeclarations?.has(packageName)
+    ))
+    .sort(([left], [right]) => right.length - left.length)
+    .flatMap(([packagePath, details]) => declarationList(details.dependencyDeclarations.get(packageName))
+      .map((declaration) => {
+        const locked = details.lockfileDeclarations?.get(packageName);
+        return {
+          packageName,
+          packagePath,
+          manifestPath: details.manifestPath ?? null,
+          ...declaration,
+          ...(locked ? {
+            lockfileDeclaration: {
+              path: "pnpm-lock.yaml",
+              importerPath: packagePath,
+              ...locked,
+            },
+          } : {}),
+        };
+      }));
 }
 
 function packageNameFromSpecifier(specifier) {

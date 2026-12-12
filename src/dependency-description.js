@@ -184,6 +184,45 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
   return count ? `${count} dependencies` : dependencyTypeLabel(fallback);
 }
 
+/** Use one vocabulary for a bundled dependency everywhere it is shown.
+ * A scanner statement can contain several named bindings, while Design can
+ * edit each binding separately. Calling all three values "dependencies" made
+ * large routes appear to change size between Explore and Design.
+ * @param {DependencyReference[]} references */
+export function dependencyBundleCounts(references = []) {
+  const statements = new Set();
+  const members = new Set();
+  let editableOccurrences = 0;
+  for (const [index, reference] of references.entries()) {
+    statements.add(dependencySourceReferenceId(reference) || `reference:${index}`);
+    const bindings = reference.bindings?.length ? reference.bindings : reference.bindingNames ?? [];
+    if (bindings.length) {
+      editableOccurrences += bindings.length;
+      for (const binding of bindings) members.add(dependencyBindingIdentity(binding));
+    } else {
+      editableOccurrences++;
+      // Calls, requests and events normally carry an operation rather than an
+      // import binding. Count that named operation with the same vocabulary so
+      // a route does not misleadingly report zero distinct names.
+      const operation = dependencyOperation(reference);
+      if (operation) members.add(`operation:${operation}`);
+    }
+  }
+  return {
+    statements: statements.size,
+    distinctMembers: members.size,
+    editableOccurrences,
+  };
+}
+
+/** @param {DependencyReference[]} references */
+export function dependencyBundleCountLabel(references = []) {
+  const counts = dependencyBundleCounts(references);
+  return `${counts.statements} source statement${counts.statements === 1 ? '' : 's'} · ` +
+    `${counts.distinctMembers} distinct name${counts.distinctMembers === 1 ? '' : 's'} · ` +
+    `${counts.editableOccurrences} editable occurrence${counts.editableOccurrences === 1 ? '' : 's'}`;
+}
+
 /** @param {DependencyReference} reference @param {{source?: string, target?: string}} names */
 export function dependencySentence(reference = {}, names = {}) {
   const source = names.source ?? reference.sourcePath ?? reference.sourceId ?? 'The source';

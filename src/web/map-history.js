@@ -9,6 +9,7 @@ export const mapHistoryKey = 'cthruMap';
  * selection: MapSelection,
  * graphMode?: string,
  * allAreas?: boolean,
+ * purpose?: string,
  * includeExternal?: boolean,
  * neighborhoodId?: string,
  * graphNodeLimit?: number,
@@ -32,6 +33,7 @@ export function captureMapViewState(state) {
     selection: { kind: state.selection.kind, id: state.selection.id },
     graphMode: state.graphMode,
     allAreas: Boolean(state.allAreas),
+    ...(state.purpose && {purpose:state.purpose}),
     includeExternal: Boolean(state.includeExternal),
     neighborhoodId: state.neighborhoodId ?? '',
     graphNodeLimit: state.graphNodeLimit,
@@ -49,6 +51,7 @@ export function restoredMapSettings(map, { defaultGraphNodes, ruleIds = [] }) {
   return {
     graphMode: map.graphMode === 'semantic' ? 'semantic' : 'structural',
     allAreas: Boolean(map.allAreas),
+    ...(map.purpose && {purpose:map.purpose}),
     includeExternal: Boolean(map.includeExternal),
     neighborhoodId: map.neighborhoodId ?? '',
     graphNodeLimit: Math.max(

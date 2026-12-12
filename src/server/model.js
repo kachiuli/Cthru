@@ -1,5 +1,6 @@
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
-const DEFAULT_MODEL = "gpt-5-mini";
+import { DEFAULT_MODEL } from "./model-settings.js";
+export { modelSettings } from "./model-settings.js";
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_SOURCE_BUDGET = 30_000;
 const DEFAULT_READ_LINES = 180;
@@ -28,15 +29,6 @@ export class ModelProviderError extends Error {
     this.code = code;
     if (options.status) this.status = options.status;
   }
-}
-
-export function modelSettings(environment = process.env) {
-  const apiKey = cleanString(environment.OPENAI_API_KEY);
-  return {
-    configured: Boolean(apiKey),
-    model: cleanString(environment.OPENAI_MODEL) || DEFAULT_MODEL,
-    provider: "openai",
-  };
 }
 
 export async function interpret(snapshot, selection, options = {}) {

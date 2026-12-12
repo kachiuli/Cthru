@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
 import { scanRepository } from "../src/analysis/scanner.js";
+import { resolutionSummary } from "../src/resolution-status.js";
 
 async function write(root, relative, contents) {
   const filename = path.join(root, ...relative.split("/"));
@@ -158,6 +159,63 @@ test("extensionless TypeScript imports prefer TypeScript sources before JavaScri
   const edge = snapshot.edges.find((candidate) => candidate.specifier === "./dual");
   assert.equal(edge.to, "src/dual.ts");
   assert.equal(snapshot.literalResolutionComplete, true);
+});
+
+test("Bundler relative resolution treats dotted stems as filenames and rejects unsupported extensionless targets", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-bundler-relative-validity-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await write(root, "package.json", JSON.stringify({ name: "bundler-relative", type: "module" }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "ESNext", moduleResolution: "Bundler" },
+    include: ["src/**/*"],
+  }));
+  await write(root, "src/main.ts", [
+    "import { fixture } from './legacy-index.fixture';",
+    "import { testValue } from './legacy-index.test';",
+    "import { unsupported } from './unsupported';",
+    "export { fixture, testValue, unsupported };",
+  ].join("\n"));
+  await write(root, "src/legacy-index.fixture.ts", "export const fixture = true;\n");
+  await write(root, "src/legacy-index.test.ts", "export const testValue = true;\n");
+  await write(root, "src/unsupported.mts", "export const unsupported = true;\n");
+  await write(root, "src/runtime.mjs", "export const runtime = true;\n");
+  await write(root, "src/runtime.d.mts", "export declare const runtime: boolean;\n");
+  await write(root, "src/theme.css", "body { color: blue; }\n");
+  await write(root, "src/runtime-user.ts", [
+    "import { runtime } from './runtime.mjs';",
+    "import './theme.css';",
+    "export { runtime };",
+  ].join("\n"));
+
+  const configPath = path.join(root, "tsconfig.json");
+  const loaded = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, {}, configPath);
+  const expected = new Map([
+    ["./legacy-index.fixture", "src/legacy-index.fixture.ts"],
+    ["./legacy-index.test", "src/legacy-index.test.ts"],
+    ["./unsupported", null],
+  ]);
+  for (const [specifier, target] of expected) {
+    assert.equal(
+      resolveWithTypeScript(root, "src/main.ts", specifier, parsed.options, ts.ModuleKind.ESNext),
+      target,
+    );
+  }
+
+  const snapshot = await scanRepository(root);
+  const edge = (specifier) => snapshot.edges.find((candidate) => candidate.specifier === specifier);
+  for (const [specifier, target] of expected) assert.equal(edge(specifier).to, target);
+  assert.equal(edge("./unsupported").resolutionKind, "relative-unresolved");
+  assert.equal(edge("./runtime.mjs").to, "src/runtime.mjs",
+    "a declaration selected for type checking must not replace the executable runtime target");
+  assert.equal(edge("./theme.css").reason, "unsupported-asset-reference");
+  assert.deepEqual(edge("./theme.css").association, {
+    kind: "unsupported-asset", sourcePath: "src/theme.css",
+  });
+  assert.equal(snapshot.coverage.unsupportedAssetReferences, 1);
+  assert.match(resolutionSummary(snapshot), /1 existing asset reference needs bundler support confirmation/);
+  assert.equal(snapshot.literalResolutionComplete, false);
 });
 
 test("baseUrl resolution precedes workspace package resolution and still falls through", async (t) => {

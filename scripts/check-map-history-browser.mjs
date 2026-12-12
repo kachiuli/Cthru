@@ -31,6 +31,8 @@ await writeFile(
     '  run(value: string) { return helper(createHash("sha1").update(value).digest("hex")); }',
     '}',
     'export function start(value: string) { return new Service().run(value); }',
+    "import 'dependency-40';",
+    "import 'dependency-41';",
     ...Array.from({ length: 38 }, (_, i) => 'export function earlier' + i + '() {}'),
   ].join('\n'),
 );
@@ -403,6 +405,20 @@ try {
     'recent case details on opening Verification');
   await realClick('[data-kind^="cases-"][data-id="1"]');
   assert.match(await evaluate('document.querySelector(".poteto-named-cases").textContent'), /Example 40/);
+
+  // The filter stays in this tab. Back restores the actual investigation.
+  await realClick('[data-action=page][data-id="Static analysis"]');
+  await realClick('#lens-search');
+  await send('Input.insertText', {text:'dependency-'});
+  await realClick('[data-action=lens-page][data-kind=edges][data-id="1"]');
+  await realClick('[data-lens-list=edges] [data-action=locate]');
+  await waitFor(() => evaluate('!!document.querySelector(".graph-stage")'), 'inspect a filtered import');
+  assert.ok(!await evaluate('new URLSearchParams(location.hash.slice(1)).has("filter")'));
+  await evaluate('history.back()');
+  await waitFor(() => evaluate('document.querySelector("#lens-search")?.value === "dependency-"'),
+    'Back to the filtered second page');
+  assert.match(await evaluate('document.querySelector("[data-lens-list=edges]").textContent'), /41–42 of 42/);
+  console.log('Static analysis · Back restores the filtered second page without sharing the query');
 
   const staleUrl = new URLSearchParams({repository: workspace.state().repositoryId,
     selection: 'symbol:removed', focus: workspace.state().snapshot.files.find(f=>f.path==='src/app.ts').id});

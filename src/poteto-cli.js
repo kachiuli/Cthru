@@ -61,7 +61,7 @@ export async function runPotetoCli(argv) {
   if (values.snapshot !== undefined && values.snapshot !== context.snapshot.revision)
     throw Object.assign(new Error('The inventory snapshot changed. Restart pagination with poteto init --repo <path>.'), { code: 'SNAPSHOT_STALE', status: 409, exitCode: 3 });
   const result = await runPotetoOperation(command, context, options);
-  if (['init', 'check', 'review', 'baseline'].includes(command)) await confirmPotetoRevision(context);
+  if (['init', 'instructions', 'check', 'review', 'baseline'].includes(command)) await confirmPotetoRevision(context);
   process.exitCode = result.exitCode ?? 0;
   if (values.format === 'patch') {
     if (result.warnings?.length) usage('Review the JSON plan before applying a partial patch. ' + result.warnings.join(' '));

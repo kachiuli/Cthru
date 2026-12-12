@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, mkdir, readFile, realpath, readdir, writeFile, unlink, stat } from 'node:fs/promises';
+import { link, mkdir, readFile, realpath, readdir, writeFile, unlink, stat, lstat } from 'node:fs/promises';
 import { archiveDamagedAnalysis, atomicWrite, readAnalysis, writeAnalysis } from './analysis-store.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +13,7 @@ import {
 import { effectiveScanSettings, scanSettings, scannerOptions } from './scan-settings.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { parseRule, evaluateRule, isCurrentEvaluation, analyzeRuleRelationships, summarizeRuleRelationships, validateRuleSelectors } from './rules.js';
-import { interpret, modelSettings } from './model.js';
+import { modelSettings } from './model-settings.js';
 import { queryWorkspace, workspaceMetadata } from './query.js';
 import { pageSourceText, searchSourceText } from './source-navigation.js';
 import { loadPotetoProject, readProjectProfile, workspaceAuthorityReview } from './poteto-project.js';
@@ -22,7 +22,14 @@ import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { updateReviewMemory } from './review-memory.js';
 import { buildChangeReview } from './change-review.js';
 import { INITIAL_VERIFICATION_LIMIT } from './browser-state.js';
+import { executionEvidenceTime } from '../design/verification-presentation.js';
 import { repositorySourceContext } from './design-context.js';
+import {
+  previewRuleArchive as buildRuleArchivePreview,
+  projectRuleArchivePatch,
+  ruleFileFingerprint,
+  validateRuleArchiveRequest,
+} from './rule-archive.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -184,6 +191,7 @@ export function createWorkspace(
   let current;
   let dir;
   let scanProgress = null;
+  let openingSnapshot = null;
   let serverToken;
   // Parsed facts contain plain declarations and references only. Resolution is
   // recomputed for every scan so compiler and package configuration changes
@@ -271,18 +279,19 @@ export function createWorkspace(
     };
   }
 
-  async function scan(root, requestedSettings, repair = false, beforePublish = null) {
+  async function scan(root, requestedSettings, repair = false, beforePublish = null, reviewBudget = false) {
     const startedAt = Date.now();
     const update = (progress) => { scanProgress = { root, startedAt, ...progress }; };
     update({ phase: 'inventory' });
     try {
-      return await scanAndStore(root, requestedSettings, update, repair, beforePublish);
+      return await scanAndStore(root, requestedSettings, update, repair, beforePublish, reviewBudget);
     } finally {
       scanProgress = null;
+      openingSnapshot = null;
     }
   }
 
-  async function scanAndStore(root, requestedSettings, onProgress, repair = false, beforePublish = null) {
+  async function scanAndStore(root, requestedSettings, onProgress, repair, beforePublish, reviewBudget) {
     if (typeof root !== 'string' || !root.trim()) throw new Error('Enter a local repository directory.');
     const canonical = await realpath(path.resolve(root));
     // Check before creating storage, including when an ancestor of the workspace is selected.
@@ -307,6 +316,7 @@ export function createWorkspace(
     if (path.relative(ruleDir, await realpath(ruleDir)) !== '') throw new Error('Invalid rules directory.');
     const recovered = repair ? await archiveDamagedAnalysis(folder) : null;
     const previous = recovered?.state ?? await readAnalysis(folder);
+    if (!current && previous?.snapshot?.root === canonical) openingSnapshot = previous.snapshot;
     const header = await readProjectProfile(canonical);
     const invalidProfile = header.present && !header.profile;
     if (invalidProfile && (!previous?.potetoProject?.profile || requestedSettings || repair || beforePublish)) {
@@ -321,7 +331,8 @@ export function createWorkspace(
     // Keep the last matched inventory and policy together. readActiveRules
     // retains the authoritative project definitions and explicitly marks them stale.
     const snapshot = invalidProfile ? previous.snapshot : await scanRepository(canonical, {
-      ...scannerOptions(settings), onProgress, parseCache: parsedFactsCache, parseCacheLimit: 20_000,
+      ...scannerOptions(settings), onProgress, previousSnapshot: previous?.snapshot, reviewBudget,
+      parseCache: parsedFactsCache, parseCacheLimit: 20_000,
     });
     onProgress({ phase: 'saving' });
     if (!invalidProfile) {
@@ -408,7 +419,12 @@ export function createWorkspace(
   }
 
   function withVerificationValidity(record, ruleFingerprints, freeze = false) {
-    const validity = verificationRecordValidity(record, current.snapshot.revision, ruleFingerprints);
+    const validity = verificationRecordValidity(
+      record,
+      current.snapshot.revision,
+      ruleFingerprints,
+      record.scope?.membershipFingerprint ? verificationContext() : undefined
+    );
     if (freeze) {
       Object.freeze(validity.staleRuleIds);
       Object.freeze(validity.untrackedRuleIds);
@@ -425,9 +441,22 @@ export function createWorkspace(
       : current.verificationRuns.slice(Math.max(0, total - limit));
     const verificationRuns = records.map((record) =>
       withVerificationValidity(record, ruleFingerprints, true));
+    const latest = new Map();
+    if (limit !== null && current.rules.length) {
+      for (const run of current.verificationRuns) {
+        for (const id of run.scope?.ruleIds ?? []) {
+          if (!latest.has(id) || executionEvidenceTime(run) >= executionEvidenceTime(latest.get(id)))
+            latest.set(id, run);
+        }
+      }
+    }
     return {
       verificationRuns,
       ...(limit === null ? {} : {
+        latestRuleRuns: Object.fromEntries([...latest].map(([id, run]) => {
+          const { scope, testCases, ...summary } = withVerificationValidity(run, ruleFingerprints);
+          return [id, {...summary, scope:{kind:scope.kind, ruleIds:[id]}, testCases:[]}];
+        })),
         verificationHistory: {
           total,
           returned: verificationRuns.length,
@@ -686,6 +715,90 @@ export function createWorkspace(
     return state();
   }
 
+  function previewRuleArchive(ruleId) {
+    const entry = current.rules.find(item => item.rule.id === ruleId);
+    if (!entry) throw new Error('The rule is unavailable. Reload analysis and try again.');
+    const preview = buildRuleArchivePreview(entry, {
+      ...current,
+      ruleRelationships: summarizeRuleRelationships(current.snapshot, current.rules),
+    });
+    return entry.source === 'project'
+      ? { ...preview, patch: projectRuleArchivePatch(entry) }
+      : preview;
+  }
+
+  async function archiveRule(request) {
+    if (request?.stateRevision !== current.stateRevision)
+      throw new AgentAnalysisError('Workspace state changed. Preview the archive again.', 'STATE_STALE');
+    await assertRuleFilesCurrent(
+      'Rule files changed after this archive was previewed. Reload analysis and preview again.'
+    );
+    const entry = current.rules.find(item => item.rule.id === request?.ruleId);
+    if (!entry) throw new Error('The rule is unavailable. Reload analysis and try again.');
+    validateRuleArchiveRequest(entry, request, current.stateRevision);
+    const ruleDir = path.join(dir, 'rules');
+    const ruleDirReal = await realpath(ruleDir);
+    const filename = await realpath(entry.filename);
+    const sourceStat = await lstat(entry.filename);
+    if (!sourceStat.isFile() || sourceStat.isSymbolicLink() ||
+        filename !== path.resolve(entry.filename) ||
+        !inside(ruleDirReal, filename) || path.dirname(filename) !== ruleDirReal)
+      throw new Error('The rule file moved outside the active workspace rule directory.');
+    if (ruleFileFingerprint({ diskRaw: await readFile(filename, 'utf8') }) !== request.fileFingerprint)
+      throw new Error('The rule file changed. Preview the archive again.');
+    const archiveDir = path.join(dir, 'archived-rules');
+    await mkdir(archiveDir, { recursive: true });
+    const archiveDirReal = await realpath(archiveDir);
+    if ((await lstat(archiveDir)).isSymbolicLink() || !inside(dir, archiveDirReal))
+      throw new Error('The rule archive directory moved outside this workspace.');
+    const extension = path.extname(entry.name);
+    const base = path.basename(entry.name, extension);
+    const archiveName = `${base}-${Date.now()}${extension}`;
+    const archivedFilename = path.join(archiveDirReal, archiveName);
+    const rules = materializeRules(
+      current.rules.filter(item => item !== entry),
+      current.snapshot
+    );
+    const candidate = withCacheState({
+      ...current,
+      rules,
+      ruleErrors: (current.ruleErrors ?? []).filter(error => !error.startsWith(entry.name + ' — ')),
+      stateRevision: nextStateRevision(),
+    }, current.snapshot);
+    await link(filename, archivedFilename);
+    await unlink(filename);
+    try {
+      if ((await realpath(archivedFilename)) !== path.resolve(archivedFilename) ||
+          ruleFileFingerprint({ diskRaw: await readFile(archivedFilename, 'utf8') }) !== request.fileFingerprint)
+        throw new Error('The rule file changed while it was being archived.');
+      await hooks.afterRuleWrite?.({ filename, archivedFilename });
+      if (ruleFileFingerprint({ diskRaw: await readFile(archivedFilename, 'utf8') }) !== request.fileFingerprint)
+        throw new Error('The rule file changed while it was being archived.');
+      await assertRuleFilesMatch(
+        candidate.rules,
+        candidate.ruleErrors,
+        'Another rule file changed while this rule was being archived. Reload analysis and retry.'
+      );
+      await persist(candidate);
+    } catch (error) {
+      try {
+        if (await optionalText(filename) !== null || await optionalText(archivedFilename) === null)
+          throw new Error('The archived rule changed before it could be restored.');
+        await link(archivedFilename, filename);
+        await unlink(archivedFilename);
+      } catch (restoreError) {
+        throw new AgentAnalysisError(
+          'The rule was archived, but shared state could not be saved or restored. Reload and reconcile the rule files.',
+          'RULE_ARCHIVE_PARTIAL',
+          [error.message, restoreError.message]
+        );
+      }
+      throw error;
+    }
+    current = candidate;
+    return { ...state(), archivedRule: { id: entry.rule.id, name: archiveName } };
+  }
+
   async function explain(selection, force = false) {
     const key = JSON.stringify([selection.kind, selection.id]);
     const cached = current.explanations[key];
@@ -696,6 +809,7 @@ export function createWorkspace(
       .map((item) => item.rule);
     let result;
     try {
+      const { interpret } = await import('./model.js');
       result = await interpret(current.snapshot, selection, { rules });
     } catch (error) {
       const attempt = {
@@ -756,7 +870,10 @@ export function createWorkspace(
     return queryWorkspace(state, request);
   }
 
+  // One membership index per immutable state, shared across runs and rules.
+  const verificationContexts = new WeakMap();
   function verificationContext() {
+    if (verificationContexts.has(current)) return verificationContexts.get(current);
     const filesForNode = createFilesForNode(current.snapshot, current.agentAnalysis);
     const knownNodeIds = new Set(['repository']);
     for (const component of current.snapshot.components ?? []) knownNodeIds.add(component.id);
@@ -768,7 +885,7 @@ export function createWorkspace(
     for (const edge of current.snapshot.edges ?? []) knownNodeIds.add(edge.id);
     for (const group of current.agentAnalysis.groups ?? []) knownNodeIds.add(group.id);
     for (const relationship of current.agentAnalysis.relationships ?? []) knownNodeIds.add(relationship.id);
-    return {
+    const context = {
       repositoryId: current.repositoryId,
       snapshotRevision: current.snapshot.revision,
       stateRevision: current.stateRevision,
@@ -788,7 +905,10 @@ export function createWorkspace(
           return null;
         return fileIds;
       },
+      fingerprintFileIds: fileIds => 'sha256:' + digest([...new Set(fileIds)].sort()),
     };
+    verificationContexts.set(current, context);
+    return context;
   }
 
   async function importVerification(record) {
@@ -1126,6 +1246,8 @@ export function createWorkspace(
     initialize,
     guard,
     saveRule,
+    previewRuleArchive,
+    archiveRule,
     explain,
     context,
     metadata,
@@ -1138,6 +1260,7 @@ export function createWorkspace(
     acquireServerLock,
     ownsServerLock: token => Boolean(serverToken && token === serverToken),
     progress: () => scanProgress,
+    openingSnapshot: () => openingSnapshot,
     workspaceBase: basePath,
     refresh: () => scan(current.snapshot.root),
     source,

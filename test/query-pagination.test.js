@@ -98,6 +98,45 @@ test('rule evaluation pages nested finding changes without leaking the full delt
   assert.equal(page.findingChanges.unchanged, 7);
 });
 
+test('rule evaluation supports independent browser pages and keeps only compact graph scope', () => {
+  const files = Array.from({ length: 85 }, (_, index) => `file:${index}`);
+  const page = pageRuleEvaluation({
+    included: files,
+    excluded: [],
+    added: files,
+    removed: [],
+    components: [],
+    scope: files.map((fileId) => ({ fileId, status: 'applies', reason: `Rule applies to ${fileId}.` })),
+    evaluations: files.map((fileId) => ({ fileId, status: 'unresolved', reason: `Review ${fileId}.` })),
+    findings: files.map((fileId) => ({ fileId, status: 'unresolved', message: `Finding for ${fileId}.` })),
+    dependencyContext: [],
+    findingChanges: {
+      comparedWithSaved: true,
+      note: 'Same snapshot.',
+      added: files.map((fileId) => ({ fileId, kind: 'added', reason: `Added ${fileId}.` })),
+      removed: [],
+      changed: [],
+    },
+  }, {
+    limit: 40,
+    offsets: { scope: 80, findings: 40, 'findingChanges.added': 80 },
+  });
+
+  assert.equal(page.included.length, 40);
+  assert.deepEqual(page.scope.map(item => item.fileId), files.slice(80));
+  assert.deepEqual(page.findings.map(item => item.fileId), files.slice(40, 80));
+  assert.deepEqual(page.findingChanges.added.map(item => item.fileId), files.slice(80));
+  assert.equal(page.pages.scope.total, 85);
+  assert.equal(page.pages.scope.offset, 80);
+  assert.equal(page.pages.findings.offset, 40);
+  assert.equal(page.findingChanges.pages.added.offset, 80);
+  assert.deepEqual(page.graphScope.included, files);
+  assert.equal(page.graphScope.findings.length, 85);
+  assert.deepEqual(Object.keys(page.graphScope.findings[0]).sort(), ['fileId', 'status']);
+  assert.equal(page.summary.included, 85);
+  assert.equal(page.summary.unresolved, 85);
+});
+
 test('symbol context and query share an exact promoted continuation order and scoped semantics', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-symbol-pages-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));

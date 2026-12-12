@@ -2,6 +2,7 @@ import path from "node:path";
 export { MAX_TOTAL_ANALYZED_BYTES, workingTreeRevision } from "../scanner.js";
 import {
   isReadableSourcePath,
+  parseFactsFingerprint,
   MAX_SOURCE_BYTES,
   readSource as readSnapshotSource,
   scan,
@@ -210,6 +211,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
     name: legacySnapshot.name,
     revision: legacySnapshot.revision,
     inventoryRevision: legacySnapshot.inventoryRevision ?? legacySnapshot.revision,
+    parseFactsFingerprint: parseFactsFingerprint(files, edges),
     scannedAt: new Date().toISOString(),
     languageFamily: "JavaScript/TypeScript",
     compiler: legacySnapshot.compiler,

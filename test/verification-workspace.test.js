@@ -248,6 +248,31 @@ rationale: Keep the app verified.
   assert.equal(current.stale, false);
 });
 
+test('a 630-file service can record its exact execution across restart without including the web client', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-node-scope-'));
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const repository = path.join(root,'subject');
+  const api = path.join(repository,'api');
+  await mkdir(api,{recursive:true});
+  await writeFile(path.join(repository,'client.js'),'export {};');
+  for (let i = 0; i < 630; i += 30)
+    await Promise.all(Array.from({length:30},(_,n) => writeFile(path.join(api, (i+n)+'.js'),'export {};')));
+  const base = path.join(root,'state');
+  let workspace = createWorkspace(base);
+  const state = await workspace.scan(repository);
+  const { selection } = await workspace.context({kind:'directory',id:'directory:api'});
+  assert.equal(selection.verificationScope.memberCount,630);
+  await workspace.importVerification(record(state,{scope:selection.verificationScope}));
+  workspace = createWorkspace(base);
+  await workspace.initialize(repository);
+  const run = workspace.state({summary:true}).verificationRuns[0];
+  assert.equal(run.stale,false);
+  assert.equal(run.scope.memberCount,630);
+  await writeFile(path.join(api,'new.js'),'export {};');
+  await workspace.refresh();
+  assert.equal(workspace.state().verificationRuns[0].staleMembership,true);
+});
+
 test('browser summaries bound verification freshness work without losing history totals or detail pages', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-verification-summary-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
@@ -256,7 +281,9 @@ test('browser summaries bound verification freshness work without losing history
   await writeFile(path.join(repository, 'app.js'), 'export const value = 1;\n');
   const workspaceBase = path.join(temporary, 'workspace');
   let workspace = createWorkspace(workspaceBase);
-  const state = await workspace.scan(repository);
+  const initial = await workspace.scan(repository);
+  const state = await workspace.saveRule('id: archived-run\ntitle: Check history\nrequirement: Run app tests\ncategories: [Verification]\ninclude: [app.js]\nrationale: Record outcomes',
+    null,null,initial.stateRevision);
   const runs = Array.from({ length: 45 }, (_, index) => ({
     schemaVersion: 1,
     id: `verification:history-${index}`,
@@ -270,6 +297,7 @@ test('browser summaries bound verification freshness work without losing history
     importedAt: '2026-12-11T20:00:00.000Z',
     importedStateRevision: state.stateRevision,
   }));
+  runs[2].scope.ruleIds = ['archived-run'];
   const analysisPath = path.join(state.workspace, 'analysis.json');
   const saved = JSON.parse(await readFile(analysisPath, 'utf8'));
   saved.verificationRuns = runs;
@@ -280,6 +308,7 @@ test('browser summaries bound verification freshness work without losing history
   assert.equal(workspace.state().verificationRuns.length, 45);
 
   const summary = workspace.state({ summary: true });
+  assert.equal(summary.latestRuleRuns['archived-run'].id, runs[2].id);
   assert.deepEqual(summary.verificationRuns.map((run) => run.id),
     runs.slice(-20).map((run) => run.id));
   assert.equal(Object.isFrozen(summary.verificationRuns[0]), true);

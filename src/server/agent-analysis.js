@@ -513,12 +513,28 @@ function relationshipSemanticFingerprint(record) {
   );
 }
 
-function ruleFingerprint(entry) {
-  return hash([entry.rule, entry.evaluation.included, entry.evaluation.excluded,
+function ruleFingerprint(entry, partial = false) {
+  return hash([entry.rule, ...(partial ? [] : [entry.evaluation.included, entry.evaluation.excluded]),
     ...(entry.authorityReview?.length ? [entry.authorityReview] : [])]);
 }
 
-function normalizeAssessment(value, index, snapshot, rules) {
+function assessmentId(value) {
+  return value.scope === 'files'
+    ? 'partial:' + hash([value.ruleId.trim(), sort(unique(value.fileIds.map(id => id.trim())))])
+    : value.ruleId.trim();
+}
+
+export function assessedFiles(assessments, ruleId) {
+  return new Set(assessments.filter(item => item.ruleId === ruleId && !item.stale &&
+    ['violation-found', 'no-violation-found'].includes(item.assessment)).flatMap(item => item.fileIds));
+}
+
+export function selectedExclusion(entry, ids) {
+  const item = entry.evaluation.scope?.find(row => row.status === 'excluded' && ids.has(row.fileId));
+  return item && {fileId:item.fileId, reason:item.reason};
+}
+
+function normalizeAssessment(value, index, snapshot, rules, structure) {
   if (!isRecord(value)) throw new AgentAnalysisError(`assessments[${index}] must be an object.`);
   const ruleId = requiredString(value.ruleId, `assessments[${index}].ruleId`, 200);
   const entry = rules.find((candidate) => candidate.rule.id === ruleId);
@@ -529,7 +545,14 @@ function normalizeAssessment(value, index, snapshot, rules) {
     );
   }
   const fileIds = sort(unique(stringList(value.fileIds, `assessments[${index}].fileIds`, 20_000)));
-  if (JSON.stringify(fileIds) !== JSON.stringify(sort(entry.evaluation.included))) {
+  const partial = value.scope === 'files';
+  if (partial) {
+    const included = new Set(entry.evaluation.included);
+    if (!fileIds.length || !fileIds.every(id => included.has(id)))
+      throw new AgentAnalysisError('A partial assessment requires files inside the governed scope.');
+  } else if (value.scope !== undefined && !['rule','repository'].includes(value.scope)) {
+    throw new AgentAnalysisError('Assessment scope must be files, rule or repository.');
+  } else if (JSON.stringify(fileIds) !== JSON.stringify(sort(entry.evaluation.included))) {
     throw new AgentAnalysisError(
       `assessments[${index}].fileIds must exactly match the rule's resolved included scope.`
     );
@@ -545,6 +568,11 @@ function normalizeAssessment(value, index, snapshot, rules) {
     !['not-evaluated', 'unresolved'].includes(assessment)
   );
   return {
+    id: assessmentId({ruleId, fileIds, scope:value.scope}),
+    scope: value.scope ?? 'rule',
+    ...(value.scope !== 'repository' && {
+      assessmentFingerprint: structure.fingerprint(structuralDependencyIds({evidence}, fileIds)),
+    }),
     ruleId,
     fileIds,
     assessment,
@@ -552,7 +580,7 @@ function normalizeAssessment(value, index, snapshot, rules) {
     uncertainty: optionalString(value.uncertainty, `assessments[${index}].uncertainty`),
     evidence,
     sourceHashes: evidenceHashes(evidence, snapshot),
-    ruleFingerprint: ruleFingerprint(entry),
+    ruleFingerprint: ruleFingerprint(entry, partial),
     snapshotRevision: snapshot.revision,
     stale: false,
     staleReasons: [],
@@ -677,7 +705,7 @@ const REMOVAL_KEYS = {
   groups: 'id',
   roles: 'nodeId',
   relationships: 'id',
-  assessments: 'ruleId',
+  assessments: 'id',
   evidenceLinks: 'id',
 };
 
@@ -1009,6 +1037,7 @@ function createStructuralDependencyState(analysis, snapshot, legacy = false) {
     return fingerprint;
   };
   return {
+    fingerprint: ids => hash(unique(ids).sort().map(id => [id, filesById.get(id)?.hash, nodeFingerprint(id)])),
     stamp: (endpointIds) =>
       Object.fromEntries(
         unique(endpointIds)
@@ -1106,14 +1135,18 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
       throw new AgentAnalysisError(`${field} must be an array when supplied.`);
     }
   }
-  const removals = normalizeRemovals(update.remove, current);
+  // Original whole-rule assessments used ruleId as their storage key.
+  const stored = (current.assessments ?? []).map(item => item.id ? item : {...item, id:item.ruleId});
+  const removals = normalizeRemovals(update.remove, {...current, assessments:stored});
   const groups = update.groups?.map((item, index) => normalizeGroup(item, index, snapshot));
   const roles = update.roles?.map((item, index) => normalizeRole(item, index, snapshot));
   const relationships = update.relationships?.map((item, index) =>
     normalizeRelationship(item, index, snapshot)
   );
+  const structure = update.assessments?.some(item => item?.scope !== 'repository')
+    ? createStructuralDependencyState(current, snapshot) : null;
   const assessments = update.assessments?.map((item, index) =>
-    normalizeAssessment(item, index, snapshot, rules)
+    normalizeAssessment(item, index, snapshot, rules, structure)
   );
   const evidenceLinks = update.evidenceLinks?.map((item, index) =>
     normalizeEvidenceLink(item, index, snapshot, rules)
@@ -1154,9 +1187,9 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
       'id'
     ),
     assessments: mergeBy(
-      withoutRemoved(current.assessments, removals.assessments, 'ruleId'),
+      withoutRemoved(stored, removals.assessments, 'id'),
       assessments,
-      'ruleId'
+      'id'
     ),
     evidenceLinks: mergeBy(
       withoutRemoved(current.evidenceLinks ?? [], removals.evidenceLinks, 'id'),
@@ -1205,7 +1238,7 @@ export async function verifyAgentAnalysisEvidence(analysis, snapshot, source, up
           analysis.relationships.find((item) => item.id === record.id)
         ),
         ...(update.assessments ?? []).map((record) =>
-          analysis.assessments.find((item) => item.ruleId === record.ruleId)
+          analysis.assessments.find((item) => item.id === assessmentId(record))
         ),
         ...(update.evidenceLinks ?? []).map((record) =>
           analysis.evidenceLinks.find((item) => item.id === record.id)
@@ -1395,7 +1428,7 @@ export function markAgentAnalysisStale(
       (analysis.evidenceLinks?.length ?? 0) >
     0;
   const semanticState = hasEndpointRecords ? membershipDependencyState(currentAnalysis, snapshot) : null;
-  const structuralState = hasEndpointRecords
+  const structuralState = hasEndpointRecords || assessments.some(item => item.assessmentFingerprint)
     ? createStructuralDependencyState(currentAnalysis, snapshot)
     : null;
   let previousSemanticState;
@@ -1504,9 +1537,13 @@ export function markAgentAnalysisStale(
   const ruleMap = new Map(rules.map((entry) => [entry.rule.id, entry]));
   const refreshedAssessments = assessments.map((assessment) => {
     const entry = ruleMap.get(assessment.ruleId);
-    const ruleCurrent =
-      entry && !entry.stale && assessment.ruleFingerprint === ruleFingerprint(entry);
-    const snapshotCurrent = assessment.snapshotRevision === snapshot.revision;
+    const partial = assessment.scope === 'files';
+    const included = partial && entry && new Set(entry.evaluation.included);
+    const ruleCurrent = entry && !entry.stale && assessment.ruleFingerprint === ruleFingerprint(entry, partial)
+      && (!partial || assessment.fileIds.every(id => included.has(id)));
+    const snapshotCurrent = assessment.assessmentFingerprint
+      ? assessment.assessmentFingerprint === structuralState.fingerprint(structuralDependencyIds(assessment, assessment.fileIds))
+      : assessment.snapshotRevision === snapshot.revision;
     const sourceCurrent = hashesCurrent(assessment, snapshot);
     const reasons = staleReasons(assessment, [
       !ruleCurrent && STALE_REASON.rule,
@@ -1746,6 +1783,7 @@ function boundedStrings(values, maximumItems = 30, maximumCharacters = 20_000) {
 
 function publicAnalysisRecord(record) {
   const {
+    assessmentFingerprint,
     sourceHashes,
     ruleFingerprint,
     ruleFingerprints,
@@ -1809,6 +1847,12 @@ function publicAnalysisRecord(record) {
   return result;
 }
 
+export function verificationScope(nodeId, fileIds) {
+  const ids = sort(unique(fileIds));
+  if (nodeId === 'repository' || ids.length <= 500) return {};
+  return {verificationScope:{nodeId, memberCount:ids.length, membershipFingerprint:'sha256:' + hash(ids)}};
+}
+
 function compactSelection(selected, files) {
   const subjectFileIds = boundedStrings(files.subjectFileIds, 250, 40_000);
   const contextFileIds = boundedStrings(files.contextFileIds, 250, 40_000);
@@ -1818,6 +1862,7 @@ function compactSelection(selected, files) {
     title: String(selected.title ?? '').slice(0, 1_000),
     fileIds: subjectFileIds.items,
     fileCount: files.subjectFileIds.length,
+    ...verificationScope(selected.id, files.subjectFileIds),
     fileIdsTruncated: subjectFileIds.truncated,
     subjectFileIds: subjectFileIds.items,
     subjectFileCount: files.subjectFileIds.length,
@@ -1955,6 +2000,11 @@ export async function buildAgentContext({
       excerpts.push({ fileId, error: error.message });
     }
   }
+  const exceptions = rules.flatMap(entry => {
+    const match = selectedExclusion(entry, fileSet);
+    return match ? [{id:entry.rule.id, title:entry.rule.title, ...match}] : [];
+  });
+  const excludedRules = boundedRecords(exceptions, 100, 16_384);
   const applicableRules = rules
     .filter((entry) => entry.evaluation.included.some((fileId) => fileSet.has(fileId)))
     .map((entry) => {
@@ -2054,6 +2104,9 @@ export async function buildAgentContext({
     incidentEdgeCount: incidentEdges.length,
     incidentEdgesTruncated: boundedEdges.truncated,
     applicableRules: boundedRules.items,
+    excludedRules: excludedRules.items,
+    excludedRuleCount: exceptions.length,
+    excludedRulesTruncated: excludedRules.truncated,
     applicableRuleCount: applicableRules.length,
     applicableRulesTruncated: boundedRules.truncated,
     savedAnalysis: {
@@ -2111,6 +2164,7 @@ export async function buildAgentContext({
       boundedFiles.byteTruncated ||
       boundedEdges.byteTruncated ||
       boundedRules.byteTruncated ||
+      excludedRules.byteTruncated ||
       savedGroups.byteTruncated ||
       savedRoles.byteTruncated ||
       savedRelationships.byteTruncated ||

@@ -5,6 +5,7 @@ import { ancestry, buildIndex, memberIds } from '../src/web/items.js';
 import { edgePath } from '../src/web/map.ts';
 import {
   graphChildSummary,
+  edgeDisplayLabel,
   graphConnectionsForSelection,
   graphNodeAction,
   graphSelectionId,
@@ -1098,4 +1099,19 @@ test('projects workspace applications before ancillary directories and drills th
     new Set(scopedSemantic.nodes.map((node) => node.id)),
     new Set(['package:apps/web', ...semanticAnalysis.groups.map((group) => group.id)])
   );
+});
+
+test('application view hides a test-only import without hiding the investigated API contract', () => {
+  const subject = structuredClone(snapshot);
+  subject.files[0].path = 'src/web/app.test.ts';
+  const idx = buildIndex(subject, analysis);
+  const options = {snapshot:subject, analysis, idx, focus:idx.root};
+  const main = projectGraph({...options, purpose:'application'});
+  assert.ok(main.edges.some(edge => edge.origin === 'agent'));
+  assert.ok(!main.edges.some(edge => edge.members.includes('edge:web-api')));
+  const all = projectGraph({...options, purpose:'all'});
+  const tests = all.edges.find(edge => edge.members.includes('edge:web-api'));
+  assert.equal(tests.purposeCounts.tests,1);
+  assert.match(edgeDisplayLabel(tests), /tests only/i);
+  assert.equal(subject.edges.length,3);
 });

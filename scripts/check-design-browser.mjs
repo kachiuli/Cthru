@@ -192,6 +192,31 @@ async function submitCheckoutTrace(workspace) {
   await workspace.submitAnalysis({schemaVersion:1,repositoryId:state.repositoryId,stateRevision:state.stateRevision,
     snapshotRevision:state.snapshot.revision,relationships:steps});
 }
+async function submitLargeOperationBundle(workspace) {
+  const state = workspace.state();
+  const checkout = state.snapshot.files.find(item => item.path === 'checkout/checkout.js');
+  const storage = state.snapshot.files.find(item => item.path === 'storage/storage.js');
+  const relationships = Array.from({ length: 95 }, (_, index) => ({
+    id: 'relationship:paged-operation-' + index,
+    sourceId: checkout.id,
+    targetId: storage.id,
+    type: 'call',
+    operation: 'pagedOperation' + String(index).padStart(2, '0'),
+    description: 'Synthetic browser paging operation ' + index + '.',
+    basis: 'inferred',
+    evidence: [
+      { fileId: checkout.id, startLine: 4, endLine: 4 },
+      { fileId: storage.id, startLine: 3, endLine: 3 },
+    ],
+  }));
+  await workspace.submitAnalysis({
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    stateRevision: state.stateRevision,
+    snapshotRevision: state.snapshot.revision,
+    relationships,
+  });
+}
 async function exploreCheckout({ev, click}) {
   async function saveTrace(title) {
     await ev('(()=>{const f=document.querySelector("[data-save-trace]");f.closest("details").open=true;f.elements.title.value='+JSON.stringify(title)+';f.requestSubmit()})()');
@@ -366,12 +391,15 @@ try {
         await ev('(()=>{const input=document.querySelector("[data-design-reference-filter]");input.value="readReceipt";input.dispatchEvent(new Event("input",{bubbles:true}))})()');
         assert.equal(await ev('Array.from(document.querySelectorAll("[data-reference-search]"),row=>!row.hidden).filter(Boolean).length'), 1,
           'Underlying dependencies are searchable without changing the selection');
-        assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'), [orderRef]);
+        assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'), [],
+          'An off-page selection remains in editor state without keeping a hidden row in the DOM');
         assert.match(await ev('document.querySelector("[data-design-reference-selection]").textContent'), /1 hidden selected/);
         expectConfirmation(/selected reference is hidden/, false);
         await action('preserve-references');
         assert.equal(await ev('!!document.querySelector(".design-popover")'), false);
         await ev('(()=>{const input=document.querySelector("[data-design-reference-filter]");input.value="";input.dispatchEvent(new Event("input",{bubbles:true}))})()');
+        assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'), [orderRef],
+          'Clearing the search restores the off-page selection');
         assert.ok(await ev('document.querySelector(".design-sidebar").firstElementChild.classList.contains("design-selection-inspector")'),
           'The selected connection inspector is the first sidebar section');
         assert.ok(await ev('document.querySelector(".design-selection-inspector")===document.activeElement'),
@@ -398,14 +426,14 @@ try {
     assert.deepEqual(sourceRedirect.refIds,[orderRef]);
     assert.equal(sourceRedirect.sourceId,sourceTarget);
     await action('undo');
-    await ev('for(const x of document.querySelectorAll("input[name=design-ref]"))x.checked=x.value==='+JSON.stringify(receiptRef));
+    await ev('for(const x of document.querySelectorAll("input[name=design-ref]")){x.checked=x.value==='+JSON.stringify(receiptRef)+';x.dispatchEvent(new Event("change",{bubbles:true}))}');
     const targetNode=proposed;
     await drag('[data-design-endpoint="target"]','[data-design-node="'+CSSescape(targetNode)+'"] .design-node-main');
     const targetRedirect=await until(()=>ev('window.__cthruDesign().changes.find(c=>c.kind==="redirect")'),'target endpoint redirect');
     assert.deepEqual(targetRedirect.refIds,[receiptRef]);
     assert.equal(targetRedirect.targetId,targetNode);
     await action('undo');
-    await ev('for(const x of document.querySelectorAll("input[name=design-ref]"))x.checked=x.value==='+JSON.stringify(orderRef));
+    await ev('for(const x of document.querySelectorAll("input[name=design-ref]")){x.checked=x.value==='+JSON.stringify(orderRef)+';x.dispatchEvent(new Event("change",{bubbles:true}))}');
     assert.equal(await ev('document.querySelector("[data-design-endpoint=source]")?.getAttribute("aria-label")'),
       'Redirect source endpoint');
     assert.equal(await ev('document.querySelector("[data-design-endpoint=target]")?.getAttribute("aria-label")'),
@@ -533,6 +561,30 @@ try {
     assert.match(await ev('document.querySelector('+JSON.stringify('[data-design-binding="'+CSSescape(search)+'"]')+').innerText'), /submitOrder/,
       'A missing dependency can be relinked to a current reference outside the visible canvas');
   });
+  await session(async ({ev, click}) => {
+    await ev(`(() => { const input=document.querySelector('[data-design-edge-filter]');
+      input.value='pagedOperation94'; input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+    await until(() => ev('document.querySelectorAll("[data-design-browse-edge]").length===1'),
+      'large operation bundle search');
+    await click('[data-design-browse-edge]');
+    await until(() => ev('document.querySelector("[data-design-reference-selection]")?.textContent.includes("1–40 of 97")'),
+      'first dependency page');
+    assert.match(await ev('document.querySelector("[data-design-reference-count]").textContent'), /0 of 97 selected/,
+      'A large connection requires an explicit scope instead of selecting every operation by default');
+    assert.equal(await ev('document.querySelectorAll(".design-reference-row").length'), 40,
+      'Design renders one bounded operation page');
+    await click('[data-design-reference-page="next"]');
+    await until(() => ev('document.querySelector("[data-design-reference-selection]")?.textContent.includes("41–80 of 97")'),
+      'second dependency page');
+    await ev(`(() => { const input=document.querySelector('[data-design-reference-filter]');
+      input.value='pagedOperation94'; input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+    await until(() => ev('document.querySelectorAll(".design-reference-row").length===1'),
+      'filtered dependency page');
+    await click('.design-reference-row input[name="design-ref"]');
+    assert.match(await ev('document.querySelector("[data-design-reference-count]").textContent'), /1 of 97 selected/);
+    assert.ok(await ev('document.querySelector(".design-reference-counts").textContent.includes("97 editable occurrences")'));
+    console.log('Paged and searched a 95-operation connection while keeping a precise selection.');
+  }, { prepare: submitLargeOperationBundle });
   console.log('Saved a selectively redirected import. Restarting both the browser and the local service.');
   const originalCheckout = sharedCheckout.replace('submitOrder, readReceipt', 'readReceipt, submitOrder');
   await writeFile(checkoutPath, originalCheckout);
@@ -549,7 +601,7 @@ try {
       if (selectedReceipt) break;
     }
     assert.ok(selectedReceipt, 'Can keep receipt retrieval direct after reordering the named imports');
-    await ev('for(const x of document.querySelectorAll("input[name=design-ref]"))x.checked=x.value==='+JSON.stringify(selectedReceipt));
+    await ev('for(const x of document.querySelectorAll("input[name=design-ref]")){x.checked=x.value==='+JSON.stringify(selectedReceipt)+';x.dispatchEvent(new Event("change",{bubbles:true}))}');
     await action('preserve-references');
     await form('preserve', {});
     await click('[data-design-mode="proposed"]');
@@ -695,10 +747,12 @@ try {
     assert.match(acceptanceText, /IMPLEMENTED/);
     await click('[data-design-replace-check="acceptance:receipt-behavior"]');
     assert.equal(await ev('document.querySelector("[data-design-acceptance-submit]").textContent'), 'Replace linked evidence');
+    assert.equal(await ev('document.querySelector("form[data-design-form=acceptance] [name=evidenceKind]").value'), 'behavior');
     await ev('document.querySelector("form[data-design-form=acceptance]").requestSubmit()');
     await until(() => ev('document.querySelector(".design-acceptance")?.innerText.includes("IMPLEMENTED")'),
       'replacement acceptance evidence');
     const replacedAcceptance = await ev('window.__cthruDesign().acceptanceChecks.find(check=>check.id==="acceptance:receipt-behavior")');
+    assert.equal(replacedAcceptance.evidenceKind, 'behavior');
     assert.equal(replacedAcceptance.requirementFingerprint, receiptRequirementFingerprint,
       'Replacing evidence keeps the current requirement fingerprint');
     await action('review-changes');
@@ -895,6 +949,8 @@ try {
     const preview = await ev('document.querySelector("form[data-design-form=insert-module]").innerText');
     assert.match(preview, /Affected operations[\s\S]*submitOrder/);
     assert.match(preview, /Stays direct[\s\S]*readReceipt/);
+    assert.deepEqual(await ev('Array.from(document.querySelectorAll("form[data-design-form=insert-module] input[name=refId]:checked"), input => input.value)'),
+      [orderRef], 'The insertion form keeps the single operation selected on the connection');
     await form('insert-module', {
       name: 'Order Service', path: 'services/order-service.js',
       responsibility: 'Receive order submissions before they reach Storage.',

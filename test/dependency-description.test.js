@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   dependencyBindingLabel,
   dependencyBindingNames,
+  dependencyBundleCountLabel,
+  dependencyBundleCounts,
   dependencyBundleLabel,
   dependencyDetail,
   dependencyReferenceLabel,
@@ -60,4 +62,15 @@ test('One import of three names is counted differently from three imports', () =
     { type: 'runtime-import', bindings: ['submitOrder'] },
     { type: 'runtime-import', bindings: ['readReceipt'] },
   ]), '2 imports · submitOrder, readReceipt');
+  assert.deepEqual(dependencyBundleCounts(imports), {
+    statements: 2,
+    distinctMembers: 5,
+    editableOccurrences: 5,
+  });
+  assert.equal(dependencyBundleCountLabel(imports),
+    '2 source statements · 5 distinct names · 5 editable occurrences');
+  assert.deepEqual(dependencyBundleCounts([
+    { id: 'relationship:submit', type: 'api', operation: 'POST /orders' },
+    { id: 'relationship:receipt', type: 'api', operation: 'GET /receipts' },
+  ]), { statements: 2, distinctMembers: 2, editableOccurrences: 2 });
 });

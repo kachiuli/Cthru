@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readSource, scan } from "../src/scanner.js";
+import { readSource, scan, workingTreeRevision } from "../src/scanner.js";
+import { scanRepository } from "../src/analysis/scanner.js";
 
 async function repository(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-scanner-"));
@@ -103,6 +104,62 @@ test('narrowing scan scope keeps unchanged parse facts warm for a later full sca
   assert.equal(restored.coverage.parsedFiles, first.coverage.parsedFiles);
   assert.equal(restored.coverage.reusedParsedFiles, restored.coverage.parsedFiles,
     'scope tuning must not evict unchanged facts that still fit the bounded cache');
+});
+
+test('a serialized snapshot safely reuses parse facts after restart while configuration changes invalidate them', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-persisted-parse-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'persisted-parse', type: 'module' }));
+  await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler' },
+  }));
+  await mkdir(path.join(root, 'src'));
+  await writeFile(path.join(root, 'src', 'value.ts'), [
+    'export const value = 1;',
+    'export function parse(x: string): number;',
+    'export function parse(x: number): number;',
+    'export function parse(x: string | number) { return Number(x); }',
+  ].join('\n'));
+  await writeFile(path.join(root, 'src', 'app.ts'), [
+    "import { value } from './value'; import { parse } from './value';",
+    "import { value as number } from './value'; export { value, parse, number };",
+  ].join('\n'));
+
+  const first = await scanRepository(root);
+  const serialized = JSON.parse(JSON.stringify(first));
+  // Large persisted snapshots restore this alias after loading the blob.
+  for (const file of serialized.files) {
+    delete file.exportRecords;
+    file.exportRecords = file.exports;
+  }
+  const reopened = await scanRepository(root, { previousSnapshot: serialized });
+  assert.equal(reopened.coverage.reusedParsedFiles, reopened.coverage.parsedFiles);
+  assert.deepEqual(reopened.edges, first.edges);
+  assert.deepEqual(reopened.files.flatMap((file) => file.symbols), first.files.flatMap((file) => file.symbols));
+
+  await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' },
+  }));
+  const reconfigured = await scanRepository(root, { previousSnapshot: serialized });
+  assert.equal(reconfigured.coverage.reusedParsedFiles, 0);
+  assert.equal(reconfigured.edges.find((edge) => edge.specifier === './value').reason,
+    'node-esm-extension-required');
+});
+
+test('inventory verification includes unsupported files only when requested', async (t) => {
+  const root = await repository(t);
+  const asset = path.join(root, 'image.bin');
+  const lockfile = path.join(root, 'pnpm-lock.yaml');
+  await writeFile(asset, Buffer.from([1, 2, 3]));
+  await writeFile(lockfile, "lockfileVersion: '9.0'\nimporters: {}\n");
+  const sourceRevision = await workingTreeRevision(root);
+  const inventoryRevision = await workingTreeRevision(root, { verifyInventory: true });
+  await writeFile(asset, Buffer.from([4, 5, 6]));
+  assert.equal(await workingTreeRevision(root), sourceRevision);
+  assert.notEqual(await workingTreeRevision(root, { verifyInventory: true }), inventoryRevision);
+  await writeFile(lockfile, "lockfileVersion: '9.0'\nimporters:\n  .: {}\n");
+  assert.notEqual(await workingTreeRevision(root), sourceRevision,
+    'lockfile evidence changes the source revision used to validate dependency classifications');
 });
 
 test("resolves tsconfig aliases and labels external and unresolved references", async (t) => {

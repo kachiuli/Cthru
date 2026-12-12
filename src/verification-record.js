@@ -195,10 +195,15 @@ function scope(value, context) {
   const input = object(value, 'scope');
   const nodeId = optionalString(input.nodeId, 'scope.nodeId', 1_000);
   const repositoryScope = nodeId === 'repository';
-  const fileIds = repositoryScope
+  const resolvedNodeFiles = nodeId && !repositoryScope ? context.resolveNodeFileIds(nodeId) : null;
+  if (nodeId && !repositoryScope && !resolvedNodeFiles)
+    throw new VerificationRecordError(`scope.nodeId is not present in this snapshot: ${nodeId}`);
+  const actualNodeFiles = resolvedNodeFiles ? [...new Set(resolvedNodeFiles)].sort() : [];
+  const compactNodeScope = actualNodeFiles.length > 500;
+  const fileIds = repositoryScope || (compactNodeScope && input.fileIds === undefined)
     ? Object.freeze([])
     : stringList(input.fileIds, 'scope.fileIds', 500);
-  if (!repositoryScope && fileIds.length === 0)
+  if (!repositoryScope && !nodeId && fileIds.length === 0)
     throw new VerificationRecordError(
       'scope.fileIds must identify at least one inventoried file, or scope.nodeId must be repository.'
     );
@@ -226,13 +231,23 @@ function scope(value, context) {
       ruleFingerprints[ruleId] = fingerprint;
     }
   }
+  let membershipFingerprint;
+  let memberCount;
   if (nodeId && !repositoryScope) {
-    const resolved = context.resolveNodeFileIds(nodeId);
-    if (!resolved)
-      throw new VerificationRecordError(`scope.nodeId is not present in this snapshot: ${nodeId}`);
-    const actual = [...new Set(resolved)].sort();
-    if (JSON.stringify(actual) !== JSON.stringify(fileIds))
+    if (compactNodeScope) {
+      if (fileIds.length)
+        throw new VerificationRecordError('scope.fileIds must be omitted when compact node membership is used.');
+      membershipFingerprint = requiredString(input.membershipFingerprint, 'scope.membershipFingerprint', 100);
+      memberCount = integer(input.memberCount, 'scope.memberCount', 1_000_000_000);
+      const currentMembershipFingerprint = context.fingerprintFileIds?.(actualNodeFiles);
+      if (!currentMembershipFingerprint)
+        throw new VerificationRecordError('The active service cannot verify compact node membership.');
+      if (memberCount !== actualNodeFiles.length ||
+          membershipFingerprint !== currentMembershipFingerprint)
+        throw new VerificationRecordError('scope membership fingerprint does not match the selected node membership.');
+    } else if (JSON.stringify(actualNodeFiles) !== JSON.stringify(fileIds)) {
       throw new VerificationRecordError('scope.fileIds must exactly match the selected node membership.');
+    }
   }
   return Object.freeze({
     kind: /** @type {'repository'|'files'} */ (repositoryScope ? 'repository' : 'files'),
@@ -240,6 +255,7 @@ function scope(value, context) {
     ruleIds,
     ...(context.ruleFingerprints ? { ruleFingerprints: Object.freeze(ruleFingerprints) } : {}),
     nodeId,
+    ...(membershipFingerprint ? { membershipFingerprint, memberCount } : {}),
     label: optionalString(input.label, 'scope.label', 500),
   });
 }
@@ -301,7 +317,10 @@ function normalize(value, context) {
   const normalizedCases = testCases(input.testCases, context);
   const normalizedScope = scope(input.scope, context);
   for (const item of normalizedCases) {
-    if (normalizedScope.kind !== 'repository' && !normalizedScope.fileIds.includes(item.fileId))
+    const nodeMembers = normalizedScope.nodeId && normalizedScope.membershipFingerprint
+      ? context.resolveNodeFileIds(normalizedScope.nodeId) ?? []
+      : normalizedScope.fileIds;
+    if (normalizedScope.kind !== 'repository' && !nodeMembers.includes(item.fileId))
       throw new VerificationRecordError(
         `Test case ${item.id} is outside the recorded verification scope.`
       );
@@ -419,13 +438,18 @@ export function freezeVerificationRecords(records = []) {
   return Object.freeze(records.map((record) => freezeRecord(record)));
 }
 
-/** @param {VerificationRecord} record @param {string} snapshotRevision */
 /**
  * @param {VerificationRecord} record
  * @param {string} snapshotRevision
  * @param {ReadonlyMap<string,string>|Record<string,string>|undefined} [currentRuleFingerprints]
+ * @param {{resolveNodeFileIds(id:string):readonly string[]|null, fingerprintFileIds?(ids:readonly string[]):string}|undefined} [membershipContext]
  */
-export function verificationRecordValidity(record, snapshotRevision, currentRuleFingerprints = undefined) {
+export function verificationRecordValidity(
+  record,
+  snapshotRevision,
+  currentRuleFingerprints = undefined,
+  membershipContext = undefined
+) {
   const staleSnapshot = record.snapshotRevision !== snapshotRevision;
   const current = currentRuleFingerprints instanceof Map
     ? currentRuleFingerprints
@@ -440,11 +464,23 @@ export function verificationRecordValidity(record, snapshotRevision, currentRule
   const untrackedRuleIds = current
     ? linked.filter((ruleId) => !captured?.[ruleId])
     : [...(record.untrackedRuleIds ?? [])];
+  const compactScope = record.scope?.membershipFingerprint ? record.scope : null;
+  const currentMembers = compactScope?.nodeId && membershipContext
+    ? membershipContext.resolveNodeFileIds(compactScope.nodeId)
+    : null;
+  const staleMembership = compactScope
+    ? membershipContext
+      ? !currentMembers ||
+        compactScope.memberCount !== new Set(currentMembers).size ||
+        compactScope.membershipFingerprint !== membershipContext.fingerprintFileIds?.(currentMembers)
+      : Boolean(record.staleMembership)
+    : false;
   return {
     staleSnapshot,
     staleRuleIds,
     untrackedRuleIds,
-    stale: staleSnapshot || staleRuleIds.length > 0,
+    staleMembership,
+    stale: staleSnapshot || staleRuleIds.length > 0 || staleMembership,
   };
 }
 
@@ -467,7 +503,7 @@ export function verificationRecordIsStaleForRules(
   ruleIds,
   currentRuleFingerprints = undefined
 ) {
-  if (record.snapshotRevision !== snapshotRevision) return true;
+  if (record.snapshotRevision !== snapshotRevision || record.staleMembership) return true;
   const relevant = new Set(ruleIds ?? []);
   if (!relevant.size) return false;
   return verificationRecordValidity(record, snapshotRevision, currentRuleFingerprints)
@@ -478,11 +514,13 @@ export function verificationRecordIsStaleForRules(
  * @param {VerificationRecord} record
  * @param {ReadonlySet<string>} selectedFileIds
  * @param {boolean} [repositoryWide]
+ * @param {ReadonlySet<string>} [selectedNodeIds]
  */
-export function verificationRecordApplies(record, selectedFileIds, repositoryWide = false) {
+export function verificationRecordApplies(record, selectedFileIds, repositoryWide = false, selectedNodeIds = new Set()) {
   return (
     repositoryWide ||
     record.scope.kind === 'repository' ||
+    Boolean(record.scope.nodeId && selectedNodeIds.has(record.scope.nodeId)) ||
     record.scope.fileIds.some((fileId) => selectedFileIds.has(fileId))
   );
 }

@@ -89,6 +89,34 @@ test('the first verification answer carries the required failure summary and rer
   });
 });
 
+test('the first verification answer uses a superseding failed case', () => {
+  const lead = leadingAcceptanceFailure({ acceptanceChecks: [{
+    level: 'required',
+    status: 'requires-review',
+    title: 'Receipt behavior',
+    requirementId: 'change:keep-receipt',
+    reason: 'Newer receipt evidence failed.',
+    execution: { command: 'node old-pass.mjs', status: 'passed' },
+    conflictingExecution: {
+      id: 'verification:new',
+      command: 'node receipt.test.mjs',
+      status: 'failed',
+      summary: 'Receipt retrieval changed.',
+    },
+    conflictingTestCase: {
+      id: 'case:receipt',
+      title: 'receipt lookup',
+      status: 'failed',
+      expected: 'Direct storage lookup.',
+      observed: 'Order service lookup.',
+    },
+  }] });
+  assert.equal(lead.command, 'node receipt.test.mjs');
+  assert.equal(lead.summary, 'Receipt retrieval changed.');
+  assert.equal(lead.expected, 'Direct storage lookup.');
+  assert.equal(lead.observed, 'Order service lookup.');
+});
+
 test('a pinned old pass warns when a current run reports the same case failing', () => {
   const warning = newerConflictingEvidence({
     execution: { id: 'old', stale: true, completedAt: '2026-12-10T20:00:00Z' },

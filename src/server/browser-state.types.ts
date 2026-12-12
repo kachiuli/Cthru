@@ -34,6 +34,8 @@ export interface StructuralEdgeRecord extends DependencyReference {
   id: string;
   sourceId: string;
   resolution?: string;
+  configContext?: {path?: string};
+  dependencyDeclarationCandidates?: Array<{manifestPath?: string}>;
   moduleLoad?: 'runtime' | 'erased' | 'uncertain';
   reason?: string;
   [key: string]: unknown;
@@ -47,7 +49,7 @@ export interface StructuralSnapshot {
 }
 
 export interface AgentAnalysisRecords {
-  evidenceLinks?: Array<{ kind?: string; testCase?: string }>;
+  evidenceLinks?: Array<{ nodeId?: string; kind?: string; testCase?: string }>;
   roles?: Array<Record<string, unknown> & {
     nodeId?: string;
     dependencies?: string[];

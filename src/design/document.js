@@ -259,13 +259,15 @@ function changeRecord(value, path) {
 
 function acceptanceCheck(value, path) {
   exactObject(value, path,
-    ['id', 'requirementId', 'requirementFingerprint', 'title', 'level', 'executionId', 'testCaseId'],
+    ['id', 'requirementId', 'requirementFingerprint', 'title', 'level', 'evidenceKind', 'executionId', 'testCaseId'],
     ['id', 'requirementId', 'title', 'level']);
   identifier(value.id, `${path}.id`);
   identifier(value.requirementId, `${path}.requirementId`);
   text(value.requirementFingerprint, `${path}.requirementFingerprint`, { maximum: 1_000 });
   text(value.title, `${path}.title`, { required: true, maximum: 2_000 });
   if (!ACCEPTANCE_LEVELS.has(value.level)) fail(`${path}.level is not supported.`);
+  if (value.evidenceKind !== undefined && !['behavior', 'command'].includes(value.evidenceKind))
+    fail(`${path}.evidenceKind is not supported.`);
   for (const key of ['executionId', 'testCaseId']) text(value[key], `${path}.${key}`, { maximum: 1_000 });
   if (value.testCaseId && !value.executionId)
     fail(`${path}.executionId is required when a named test case is selected.`);

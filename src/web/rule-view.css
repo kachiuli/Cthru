@@ -344,6 +344,17 @@
   border-radius: 9px;
   background: #fff;
 }
+.rule-preview-pages {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rule-preview-pages span { margin-right: auto; }
 .table-scroll table {
   width: 100%;
   border-collapse: collapse;

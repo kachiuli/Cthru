@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderProjectMaintenance, renderRulePreview, renderRules, ruleCoverage } from '../src/web/rule-view.js';
+import { renderProjectMaintenance, renderRuleArchivePreview, renderRulePreview, renderRules, ruleCoverage } from '../src/web/rule-view.js';
+import { pageRuleEvaluation } from '../src/server/query.js';
 import { renderDeliveryResult } from '../src/web/poteto-delivery.js';
 import { instructionsForPath } from '../src/server/poteto-project.js';
 import { potetoCheck } from '../src/server/poteto-check.js';
@@ -125,6 +126,52 @@ test('rule detail shows authority review, examples, recipients, check and latest
   assert.match(html, /npm test/);
 });
 
+test('rule detail uses the latest completed execution and selected-rule freshness', () => {
+  const rule = parseRule(ruleText);
+  const other = { ...rule, id: 'other-rule' };
+  const view = {
+    snapshot, workspace: '/analysis/review',
+    verificationRuns: [
+      { id: 'run:older-failure', command: 'node old.mjs', status: 'failed',
+        completedAt: '2026-12-10T10:00:00Z', importedAt: '2026-12-12T10:00:00Z',
+        snapshotRevision: snapshot.revision, scope: { ruleIds: [rule.id] },
+        stale: false, staleRuleIds: [], untrackedRuleIds: [] },
+      { id: 'run:latest-pass', command: 'node current.mjs', status: 'passed',
+        completedAt: '2026-12-11T10:00:00Z', importedAt: '2026-12-11T11:00:00Z',
+        snapshotRevision: snapshot.revision, scope: { ruleIds: [rule.id, other.id] },
+        stale: true, staleRuleIds: [other.id], untrackedRuleIds: [] },
+    ],
+    rules: [{ name: 'boundary.yaml', rule, evaluation: evaluateRule(snapshot, rule) }],
+  };
+  const html = renderRules(view, rule.id);
+  assert.match(html, /node current\.mjs/);
+  assert.doesNotMatch(html, /node old\.mjs/);
+  assert.match(html, />Passed</);
+  assert.doesNotMatch(html, /Older evidence/);
+});
+
+test('unresolved evaluation is attempted but never shown as conclusively clean', () => {
+  const rule = parseRule(ruleText);
+  const evaluation = {
+    ...evaluateRule(snapshot, rule),
+    included: ['file:server'],
+    excluded: [],
+    scope: [{ fileId: 'file:server', status: 'applies', reason: 'Included.' }],
+    evaluations: [{ fileId: 'file:server', status: 'unresolved', reason: 'Alias target is unknown.' }],
+    findings: [{ fileId: 'file:server', status: 'unresolved', message: 'Alias target is unknown.' }],
+  };
+  const view = { snapshot, workspace: '/analysis/review',
+    rules: [{ name: 'boundary.yaml', rule, evaluation }] };
+  const [coverage] = ruleCoverage(view, evaluation);
+  assert.equal(coverage.attempted, 1);
+  assert.equal(coverage.conclusive, 0);
+  assert.equal(coverage.unknownFiles, 1);
+  const html = renderRules(view, rule.id);
+  assert.match(html, /1 attempted/);
+  assert.match(html, /1 unresolved/);
+  assert.doesNotMatch(html, /All governed files (?:checked|conclusively evaluated)/);
+});
+
 test('rule coverage separates governed scope, checked files, findings, and readable dependency routes', () => {
   const rule = parseRule(ruleText);
   const evaluation = {
@@ -147,8 +194,8 @@ test('rule coverage separates governed scope, checked files, findings, and reada
   assert.equal(server.clearFiles, 1);
   const html = renderRules(view, rule.id);
   assert.match(html, /Scope · 2 of 3 files governed/);
-  assert.match(html, /Check · 1 of 2 governed files checked · 1 not checked/);
-  assert.match(html, /Checked files<\/span><strong>1/);
+  assert.match(html, /Evaluation · 1 attempted · 1 conclusive · 1 not evaluated/);
+  assert.match(html, /Conclusive files<\/span><strong>1/);
   assert.match(html, /Not evaluated<\/span><strong>1/);
   assert.match(html, /1 clear file · 0 violating files · 0 unresolved files/);
   assert.match(html, /src\/server\/app\.js → src\/analysis\/scanner\.js/);
@@ -193,6 +240,78 @@ test('saved and draft rule dependency tables page to later source-backed referen
   assert.match(draftLater, /operation45/);
   assert.match(draftLater, /data-rule-preview-dependency-page="0"/);
   assert.match(draftLater, /Graph preview/);
+});
+
+test('large draft scope, evaluations, and findings remain reachable on later pages', () => {
+  const rule = parseRule(ruleText);
+  const files = Array.from({ length: 85 }, (_, index) => ({
+    id: `file:large-${index}`, path: `src/large/file-${String(index).padStart(2, '0')}.js`,
+    componentId: 'component:large', supported: true,
+  }));
+  const largeSnapshot = {
+    ...snapshot,
+    files,
+    components: [{ id: 'component:large', name: 'large', path: 'src/large',
+      fileIds: files.map(file => file.id) }],
+    edges: [],
+  };
+  const scope = files.map(file => ({ fileId: file.id, path: file.path, status: 'applies', reason: 'Included.' }));
+  const evaluations = files.map(file => ({ fileId: file.id, path: file.path,
+    status: 'unresolved', reason: 'Needs evidence.' }));
+  const findings = files.map((file, index) => ({ fileId: file.id, sourcePath: file.path,
+    status: 'unresolved', message: `Finding ${index}` }));
+  const evaluation = {
+    included: files.map(file => file.id), excluded: [], scope, evaluations, findings,
+    components: ['component:large'], comparedWithSaved: false, added: [], removed: [],
+    findingChanges: { comparedWithSaved: false }, dependencyContext: [],
+  };
+  const view = { snapshot: largeSnapshot };
+  const first = renderRulePreview(evaluation, view);
+  assert.match(first, /Showing 1–40 of 85 resolved subjects/);
+  assert.doesNotMatch(first, /file-84\.js/);
+  const later = renderRulePreview(evaluation, view, {
+    pages: { scope: 2, evaluations: 2, findings: 2 },
+  });
+  assert.match(later, /Showing 81–85 of 85 resolved subjects/);
+  assert.match(later, /Showing 81–85 of 85 evaluations/);
+  assert.match(later, /Showing 81–85 of 85 findings/);
+  assert.match(later, /file-84\.js/);
+  assert.match(later, /data-rule-preview-page="scope:1"/);
+});
+
+test('server-paged draft previews retain full totals, graph scope, and independent controls', () => {
+  const files = Array.from({ length: 85 }, (_, index) => ({
+    id: `file:paged-${index}`, path: `src/paged/file-${index}.js`,
+    componentId: 'component:paged', supported: true,
+  }));
+  const evaluation = {
+    included: files.map(file => file.id), excluded: [], added: files.map(file => file.id), removed: [],
+    components: ['component:paged'],
+    scope: files.map(file => ({ fileId: file.id, path: file.path, status: 'applies', reason: 'Included.' })),
+    evaluations: files.map(file => ({ fileId: file.id, path: file.path, status: 'unresolved', reason: 'Needs review.' })),
+    findings: files.map((file, index) => ({ fileId: file.id, sourcePath: file.path,
+      status: 'unresolved', message: `Finding ${index}` })),
+    findingChanges: { comparedWithSaved: true, note: 'Same snapshot.',
+      added: files.map((file, index) => ({ fileId: file.id, kind: 'added',
+        reason: `Added finding ${index}.`, after: { fileId: file.id, sourcePath: file.path, status: 'unresolved' } })),
+      removed: [], changed: [] },
+    dependencyContext: [], comparedWithSaved: true,
+  };
+  const page = pageRuleEvaluation(evaluation, {
+    limit: 40,
+    offsets: { scope: 80, evaluations: 80, findings: 80, 'findingChanges.added': 80 },
+  });
+  const html = renderRulePreview(page, {
+    snapshot: { files, components: [{ id: 'component:paged', path: 'src/paged', fileIds: files.map(file => file.id) }] },
+  });
+
+  assert.match(html, /Governed<\/dt><dd>85 files/);
+  assert.match(html, /Showing 81–85 of 85 resolved subjects/);
+  assert.match(html, /Showing 81–85 of 85 evaluations/);
+  assert.match(html, /Showing 81–85 of 85 findings/);
+  assert.match(html, /Showing 81–85 of 85 added finding changes/);
+  assert.match(html, /data-rule-preview-page="scope:1"/);
+  assert.match(html, /85 of 85 files governed/);
 });
 
 test('project maintenance separates reviewed debt, new findings, uncertainty, and profile delivery', () => {
@@ -304,6 +423,16 @@ test('empty repository-owned profile points to the project rule directory', () =
   }, '', { status: 'idle' });
   assert.match(html, /Add a reviewed YAML rule under \.poteto\/rules\//);
   assert.doesNotMatch(html, /add a YAML file to the workspace rules directory/);
+});
+
+test('rule retirement preview explains impact without implying evidence deletion', () => {
+  const html = renderRuleArchivePreview({
+    ruleId: 'keep-receipts', title: 'Keep receipts direct', source: 'workspace',
+    impact: { governedFiles: 12, findings: 2, assessments: 1, verificationRuns: 3, overlaps: 1, conflicts: 0 },
+  });
+  assert.match(html, /12/);
+  assert.match(html, /Existing source, recorded evidence, and coding-agent history remain unchanged/);
+  assert.match(html, /archived-rules/);
 });
 
 test('parses the compact rule schema and normalizes its fields', () => {
