@@ -1,5 +1,24 @@
 # Cthru verification
 
+## Operation selection and test evidence · December 11, 2026
+
+Started from `0735753c8da1512ab9256a787b1bc9a3ca83549d`. Tested the Windows working tree before committing the implementation as `92ac417a4b9b086870a0826dfe762e86a49eaa51`. The only subsequent source edit before that commit removed a trailing blank line. Node 24.18.1, scanner `workspace-scan-v20`. No dependency changes.
+
+`npm run check` passed the configured TypeScript check (21 of 82 production modules), production build, Node suite (563 passed, one skipped, zero failed) and both Chrome workflows. Windows skipped the symlink-creation test due to its privilege requirement. The first integrated run exposed an existing project-rule retention requirement. The correction keeps the last map, marks retained rules stale and tests profile repair and deletion.
+
+### What to repeat
+
+- **Protect work and evidence (review items 1–12).** Try a broken, oversized, unsupported or incompatible document. Chrome kept the checkout and selection. Exercise Stay and Keep recovery before switching. Scanner tests cover invalid YAML, a damaged recent-project pointer, multi-dot projects and generated-folder casing. A recorded zero-pass suite leaves a behavior requirement open. The report leads with the required failure. A selection from history stays pinned. Named cases, evidence dates, source comparisons, projection recovery and selective wire labels have focused tests.
+- **Explore and design (13–23).** Try the welcome actions and Checkout. Chrome checked mobile startup and desktop resize, tested the selected label and its pointer target, checked bounds after Fit and selected one name in a shared import. Insert Order Service only for order submission. Review both proposed legs, undo once and compare an alternative without replacing the draft. Chrome also exercised saving, restarting the viewer, reopening a draft, combining and deleting proposed modules and protecting an externally changed design.
+- **Rules, search and handoff (24–34).** A new rule on the Checkout connection governs the importer. Storage appears as context. Chrome tested typing in the middle of a lens filter and waiting for a delayed declaration search. A copied request can identify a saved answer or changed source. Verification distinguishes known test files, discovered candidates, design checks and Poteto links. The isolated implementation kept receipt retrieval direct. Restoring the order import produced drift. A separate broken receipt assertion appeared in the follow-up with the case and rerun command.
+- **Cost and maintainability (35–49).** Check pinned reads during a refresh, bounded history, stale results after switching projects and final content validation after submitting evidence. The dependency tests describe each business outcome, including separate manual and automatic matching. The Chrome harness checks real pointer targets alongside keyboard and accessible-name checks. `npm run check` requires Chrome by default. See [workspace safety](docs/workspace-safety.md) for the settings, recovery and paging rules.
+
+### Bounded measurements
+
+`node scripts/measure-evidence.mjs` renders the Verification lens with 4,000 files, 40 loaded runs and 200 cases per run. Searching for receipts reduced the case rows from 8,000 to 40 and generated HTML from 3,656,239 to 50,393 bytes. The review measured 154.69 ms for the seven-sample median. Two local runs after the change measured 16.43 and 7.21 ms. Row counts are checked automatically. Timing varies with machine load and excludes Chrome layout and network transfer.
+
+In the 1,000-run fixture, the initial payload fell from 3,171,862 to 63,842 bytes by loading the newest 20 runs first. Older records are available by page and the server evaluates explicit acceptance links against full history. Verification reports with many relevant runs can still be large. These figures describe the synthetic fixtures only. This pass did not run a fresh Shello scan or a timed user study.
+
 ## Guided exploration, comparison and named projects · December 11, 2026
 
 Started from `8fdce1d07ec01240ae46d3cd5b59d9f4a5cf6a49`. The Windows runs used the working tree committed as `8e150c1649b6d319127d79f1dc4084d212b01811`, including scanner commit `945638a` (`workspace-scan-v19`). Node 24.18.1, TypeScript 5.9.3. No dependency changes.

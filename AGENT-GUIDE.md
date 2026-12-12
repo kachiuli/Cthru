@@ -186,6 +186,10 @@ Start with `cthru template`. Use `cthru query symbols --selection <file-id>` to 
 
 ## Record an execution result
 
+Record what actually ran. Include the command, date, scope and any reported test counts. A successful command that reports zero passing tests leaves behavior unverified. A command-only check can still establish that the command succeeded. For failures include the relevant reported observation in `summary` and cite the named case. Remove secrets from imported output. A follow-up prompt quotes that observation as evidence.
+
+When comparing an old pass with a current failure, keep the original selection until you have reviewed both. The browser loads 20 recent runs at a time. Use **Load earlier runs** or follow the `nextOffset` from `cthru verifications --limit 10` with `--offset`. Design verification also resolves explicitly linked older runs.
+
 When the runner reports individual outcomes, add an optional `testCases` array to `cthru verification-import`. Each entry has a stable `case:<slug>` ID, the reported `title`, the inventoried test `fileId`, and `status` (`passed`, `failed`, `skipped` or `todo`). Use `evidenceLinkId` to associate an exact assertion, particularly when case names repeat. For example:
 
 ```json
