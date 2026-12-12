@@ -154,12 +154,12 @@ function sourceButton(catalog, citation, label = '') {
     icon('arrow-up-right', 12) + '</button>';
 }
 
-export function designContractDetails(ref, catalog) {
+export function designContractDetails(ref, catalog, showEvidence = true) {
   const rows = [['Purpose', ref.description], ['Inputs', ref.inputs], ['Outputs', ref.outputs],
     ['Effects', ref.effects], ['Errors', ref.errors], ['Constraints', ref.constraints], ['Preserve', ref.preserve]]
     .filter(([, value]) => value?.length)
     .map(([label, value]) => '<dt>' + label + '</dt><dd>' + esc(Array.isArray(value) ? value.join(', ') : value) + '</dd>');
-  const citations = (ref.evidence ?? []).map(citation => '<li>' + sourceButton(catalog, citation) + '</li>');
+  const citations = (showEvidence ? ref.evidence ?? [] : []).map(citation => '<li>' + sourceButton(catalog, citation) + '</li>');
   if (!rows.length && !citations.length && !ref.stale) return '';
   return '<details class="design-contract-detail"><summary>Contract details' +
     (ref.basis ? ' · ' + esc(words(ref.basis)) : '') + (ref.stale ? ' · Stale evidence' : '') +
@@ -194,12 +194,16 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
   });
   const comparison = renderDependencyComparison(comparisonRows, {
     caption: 'Dependency plan',
+    searchText: row => [row.detail, row.current, row.proposed, row.reference.specifier,
+      row.reference.sourcePath, row.reference.targetPath, row.operation].filter(Boolean).join(' '),
+    evidenceHtml: ({ reference }) => evidenceReference(reference, catalog, design, true)
+      + designContractDetails(reference, catalog, false),
     showVerification: Boolean(comparisonReport),
     actionAttributes: row => ({ 'data-plan-id': item.state === 'unchanged'
       ? row.reference.id : row.id }),
     selectionControl: row => {
       const value = item.state === 'unchanged' ? row.reference.id : row.id;
-      return '<label class="dependency-choice"><input type="checkbox" name="design-plan-ref" value="' +
+      return '<label class="dependency-choice"><input type="checkbox" name="design-ref" value="' +
         esc(value) + '"' + (selected.has(value) ? ' checked' : '') +
         '><span class="visually-hidden">Select ' + esc(row.operation) + '</span></label>';
     },
@@ -215,9 +219,7 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
     esc(title(item.targetId)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
     esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
     (item.state === 'affected' || item.boundaryState === 'affected' ? '<p>A planned module change affects this connection. The references below show the original endpoints. Select specific references to redirect or remove.</p>' : '') +
-    comparison + (refs.length ? '<details class="design-reference-details"><summary>Source and contract details · ' +
-      values.length + ' operation' + (values.length === 1 ? '' : 's') +
-      '</summary><fieldset class="design-reference-list"><legend>Underlying references · <span data-design-reference-count aria-live="polite">' +
+    (refs.length ? '<fieldset class="design-reference-list"><legend>Operations · <span data-design-reference-count aria-live="polite">' +
       selectedCount + ' of ' + values.length + ' selected</span></legend>' +
       '<div class="design-reference-controls"><button type="button" class="subtle-button" data-design-action="select-all-references">Select all</button>' +
       '<button type="button" class="subtle-button" data-design-action="clear-references">Clear selection</button>' +
@@ -225,20 +227,7 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
       '<input type="search" data-design-reference-filter placeholder="Find an operation or file" aria-label="Filter underlying references"></div>' +
       '<p class="design-reference-selection" data-design-reference-selection aria-live="polite">' + selectedCount +
       ' selected · all ' + values.length + ' shown</p>' +
-      refs.map(({ ref, selectionId }) => {
-        const title = dependencyReferenceLabel(ref);
-        const route = dependencyRoute(ref, {
-          source: nodeTitle(catalog, ref.sourceId, design),
-          target: nodeTitle(catalog, ref.targetId, design) || ref.specifier,
-        });
-        const detail = route;
-        const value = item.state === 'unchanged' ? ref.id : selectionId;
-        return '<div class="design-reference-row" data-reference-search="' + esc([title, detail, ref.specifier, ref.operation]
-          .filter(Boolean).join(' ').toLowerCase()) + '"><label><input type="checkbox" name="design-ref" value="' + esc(value) +
-        '"' + (selected.has(value) ? ' checked' : '') + '><span><strong>' + esc(title) +
-        '</strong><small>' + esc(detail) +
-        '</small></span></label>' + evidenceReference(ref, catalog, design) + designContractDetails(ref, catalog) + '</div>';
-      }).join('') + '</fieldset></details>' : '<p class="design-help">Proposed connection</p>') +
+      comparison + '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
     (item.changes ?? []).map(change => designContractDetails(change, catalog)).join('') + observedContext +
     '<div class="design-actions">' + (refs.length
       ? '<button type="button" class="button" data-design-action="redirect"' + (selectedCount ? '' : ' disabled') + '>Redirect selected</button>' +
@@ -307,20 +296,20 @@ function requirementLabel(item, design, catalog) {
   return `${words(change.kind)} ${operation} · ${route}`;
 }
 
-function evidenceReference(ref, catalog, design) {
+function evidenceReference(ref, catalog, design, compact = false) {
   const route = dependencyRoute(ref, {
     source: ref.sourcePath ?? nodeTitle(catalog, ref.sourceId, design),
     target: (ref.targetPath ?? nodeTitle(catalog, ref.targetId, design)) || ref.specifier,
   });
   const fileId = sourceFileId(catalog, ref.sourceId);
-  const label = `${dependencyReferenceLabel(ref)} · ${route}`;
+  const label = compact ? '' : `${dependencyReferenceLabel(ref)} · ${route}`;
   const citations = [...(ref.evidence ?? []), ...(ref.contractSides?.source?.evidence ?? []),
     ...(ref.contractSides?.target?.evidence ?? [])];
   if (citations.length) {
     const unique = new Map(citations.map(citation => [
       JSON.stringify([citation.fileId, citation.startLine, citation.endLine]), citation,
     ]));
-    return '<div class="design-evidence-label">' + esc(label) + '</div>' +
+    return (label ? '<div class="design-evidence-label">' + esc(label) + '</div>' : '') +
       evidenceCitations([...unique.values()], catalog).join('');
   }
   const line = ref.line ?? ref.source?.startLine;
@@ -330,7 +319,7 @@ function evidenceReference(ref, catalog, design) {
       startLine: line,
       endLine: ref.endLine ?? ref.source?.endLine ?? line,
     }, label)
-    : '<span class="design-evidence-label">' + esc(label) + '</span>';
+    : label ? '<span class="design-evidence-label">' + esc(label) + '</span>' : '';
 }
 
 function evidenceCitations(citations, catalog) {
@@ -361,6 +350,46 @@ function verificationTitle(report) {
     conflicting: 'Verification blocked', outstanding: 'Implementation still outstanding',
     partial: 'Implementation is partial', 'partially-implemented': 'Implementation is partial',
   })[report.evidenceVerdict?.status] ?? 'Verification needs review';
+}
+
+function sentence(text) {
+  const value = String(text ?? '').trim();
+  return value && !/[.!?]$/.test(value) ? value + '.' : value;
+}
+
+function leadingFailureStructure(leadingFailure, report, design, catalog) {
+  const requirementId = leadingFailure?.requirementId;
+  if (!requirementId) return '';
+  const intactDirectImport = (report.results ?? []).some(result => {
+    if (result.status !== 'implemented') return false;
+    if (result.id !== requirementId) return false;
+    const change = (design.changes ?? []).find(candidate => candidate.id === result.id);
+    if (change?.kind !== 'preserve') return false;
+    const refs = (change.refIds ?? []).map(id => originalRef(catalog, design, id)).filter(Boolean);
+    return refs.length > 0 && refs.length === change.refIds.length &&
+      refs.every(ref => ref.kind === 'import' || /(?:^|-)import$/.test(ref.type));
+  });
+  if (intactDirectImport) return 'The direct import is intact.';
+  return (report.results ?? []).some(result =>
+    result.id === requirementId && result.status === 'implemented')
+    ? 'The linked structural requirement is intact.'
+    : '';
+}
+
+function leadingFailureEvidence(leadingFailure) {
+  const rows = [
+    ['Expected outcome', leadingFailure.expected],
+    ['Observed outcome', leadingFailure.observed],
+    ['Reported assertion', leadingFailure.assertion],
+  ].filter(([, value]) => value);
+  const rowValues = new Set(rows.map(([, value]) => value));
+  const summary = leadingFailure.summary && !rowValues.has(leadingFailure.summary)
+    ? '<p>' + esc(leadingFailure.summary) + '</p>'
+    : '';
+  const fallback = !summary && !rows.length ? '<p>' + esc(leadingFailure.reason) + '</p>' : '';
+  return '<div class="design-failure-evidence"><strong>Latest evidence</strong>' + summary + fallback +
+    (rows.length ? '<dl>' + rows.map(([label, value]) =>
+      '<dt>' + label + '</dt><dd>' + esc(value) + '</dd>').join('') + '</dl>' : '') + '</div>';
 }
 
 export function designReportHtml(report, design, catalog) {
@@ -466,6 +495,11 @@ export function designReportHtml(report, design, catalog) {
     : 'Behavior untested · no required behavior check is linked';
   const verdictTitle = verificationTitle(report);
   const leadingFailure = leadingAcceptanceFailure(report);
+  const leadingFailureStructureNote = leadingFailure
+    ? leadingFailureStructure(leadingFailure, report, design, catalog) : '';
+  const leadingFailureHeadline = leadingFailure
+    ? sentence(leadingFailure.title) + (leadingFailureStructureNote ? ' ' + leadingFailureStructureNote : '')
+    : '';
   const requirementOptions = (report.results ?? []).map(item => '<option value="' + esc(item.id) + '" data-requirement-fingerprint="' +
     esc(item.requirementFingerprint ?? '') + '">' +
     esc(requirementLabel(item, design, catalog)) + '</option>').join('');
@@ -514,8 +548,8 @@ export function designReportHtml(report, design, catalog) {
       .filter(([, value]) => value !== undefined && value !== '').map(([label, value]) =>
         '<dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd>').join('') + '</dl></details>' : '';
   return '<section class="design-report" tabindex="-1"><h3>' + esc(verdictTitle) + '</h3>' +
-    (leadingFailure ? '<aside class="design-warning" role="alert"><strong>' + esc(leadingFailure.title) +
-      '</strong><p>' + esc(leadingFailure.summary || leadingFailure.reason) + '</p>' +
+    (leadingFailure ? '<aside class="design-warning" role="alert"><strong>' + esc(leadingFailureHeadline) +
+      '</strong>' + leadingFailureEvidence(leadingFailure) +
       (leadingFailure.command ? '<p>Rerun <code>' + esc(leadingFailure.command) + '</code></p>' : '') +
       (leadingFailure.source ? sourceButton(catalog, leadingFailure.source) : '') + '</aside>' : '') +
     '<p class="design-verification-summary"><strong>Structure · ' +
@@ -915,7 +949,7 @@ export async function mountDesignEditor(host, options) {
       : checked.length + ' selected · all ' + rows.length + ' shown';
     const visibleOnly = fieldset.querySelector('[data-design-action="use-visible-references"]');
     if (visibleOnly) visibleOnly.hidden = !filtered;
-    for (const button of host.querySelectorAll('[data-design-action="redirect"], [data-design-action="preserve-references"], [data-design-action="remove-references"]'))
+    for (const button of host.querySelectorAll('[data-design-action="redirect"], [data-design-action="insert-module"], [data-design-action="preserve-references"], [data-design-action="remove-references"]'))
       button.disabled = !checked.length;
   }
   const addChange = value => mutate(design => {
@@ -1819,14 +1853,7 @@ export async function mountDesignEditor(host, options) {
       const boxes = [...host.querySelectorAll('input[name="design-ref"]')];
       const selected = boxes.find(box => box.value === operation.dataset.planId);
       if (!selected) return;
-      const filter = host.querySelector('[data-design-reference-filter]');
-      if (selected.closest('.design-reference-row').hidden) {
-        filter.value = '';
-        filter.dispatchEvent(new Event('input', { bubbles: true }));
-      }
       for (const box of boxes) box.checked = box === selected;
-      for (const box of host.querySelectorAll('input[name="design-plan-ref"]'))
-        box.checked = box.value === operation.dataset.planId;
       selected.dispatchEvent(new Event('change', { bubbles: true }));
       selected.focus();
       return;
@@ -2289,16 +2316,7 @@ export async function mountDesignEditor(host, options) {
   };
 
   const onChange = async event => {
-    if (event.target.matches('input[name="design-plan-ref"]')) {
-      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
-      if (item) {
-        const selected = referenceSelectionFor(item);
-        if (event.target.checked) selected.add(event.target.value);
-        else selected.delete(event.target.value);
-        render();
-        revealSelectionInspector();
-      }
-    } else if (event.target.matches('input[name="design-ref"]')) {
+    if (event.target.matches('input[name="design-ref"]')) {
       const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
       if (item) referenceSelections.set(item.id, new Set(checkedRefs()));
       updateReferenceSelectionControls(event.target.closest('fieldset'));

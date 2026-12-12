@@ -40,18 +40,28 @@ test('the first verification answer carries the required failure summary and rer
     level: 'required',
     status: 'conflicting',
     title: 'Receipt behavior',
+    requirementId: 'change:keep-receipt',
     reason: 'The named case failed.',
-    testCase: { title: 'receipt lookup' },
+    testCase: {
+      title: 'receipt lookup',
+      expected: 'The saved order object.',
+      observed: 'Only the numeric total.',
+      assertion: 'assert.deepEqual(receipt, savedOrder)',
+    },
     execution: {
       summary: 'Expected the saved order and received only its total.',
       command: 'node check.mjs',
     },
   }] });
   assert.deepEqual(lead, {
-    title: 'receipt lookup failed',
+    title: 'Receipt lookup failed',
+    requirementId: 'change:keep-receipt',
     reason: 'The named case failed.',
     summary: 'Expected the saved order and received only its total.',
     command: 'node check.mjs',
+    expected: 'The saved order object.',
+    observed: 'Only the numeric total.',
+    assertion: 'assert.deepEqual(receipt, savedOrder)',
   });
 });
 

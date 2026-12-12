@@ -134,8 +134,9 @@
 .dependency-choice input { width:16px; height:16px; }
 .dependency-row-actions { display:flex; gap:4px; margin-top:5px; }
 .dependency-row-actions button { padding:3px 6px; border:1px solid var(--line); border-radius:5px; background:#fff; color:#58449d; font-size:11px; }
-.design-reference-details { margin:8px 0; }
-.design-reference-details>summary { cursor:pointer; color:#58449d; font-size:12px; font-weight:650; }
+.dependency-comparison tr.design-reference-row[hidden] { display:none; }
+.design-reference-list:has(.dependency-comparison) { min-width:0; max-height:none; }
+.design-reference-list .dependency-comparison-wrap { max-height:clamp(300px,50vh,650px); overflow:auto; }
 .dependency-comparison td { padding:6px 8px 8px; overflow-wrap:anywhere; }
 .dependency-comparison td::before { content:attr(data-route); display:block; margin-bottom:2px; color:var(--muted); font-size:11px; font-weight:600; }
 .dependency-comparison .design-change-state { display:inline-block; width:auto; max-width:100%; text-transform:none; font-size:12px; }

@@ -182,6 +182,9 @@ function testCases(value, context) {
           ? undefined
           : integer(input.durationMs, `testCases[${index}].durationMs`, 31_536_000_000),
       evidenceLinkId,
+      expected: optionalString(input.expected, `testCases[${index}].expected`, 2_000),
+      observed: optionalString(input.observed, `testCases[${index}].observed`, 2_000),
+      assertion: optionalString(input.assertion, `testCases[${index}].assertion`, 2_000),
     });
   });
   return Object.freeze(cases);

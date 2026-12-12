@@ -1,5 +1,5 @@
 /** @typedef {{id: string, requirementId: string, requirementFingerprint?: string, title: string, level: string, executionId?: string, testCaseId?: string}} AcceptanceCheck */
-/** @typedef {{id: string, status: string, title: string, fileId?:string, startLine?:number, endLine?:number}} NamedCase */
+/** @typedef {{id: string, status: string, title: string, fileId?:string, startLine?:number, endLine?:number, expected?:string, observed?:string, assertion?:string}} NamedCase */
 /** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, command?: string, summary?:string, completedAt?:string, importedAt?:string, counts?:{total:number,passed:number,failed:number,skipped:number,todo:number}, testCases?: NamedCase[]}} Execution */
 /** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase}} AcceptanceResult */
 
@@ -88,6 +88,12 @@ export function describeAcceptanceResult(check) {
   const run = check.execution;
   const testCase = check.testCase;
   const summary = run?.summary ? ' Recorded result: “' + run.summary.slice(0, 600) + '”' : '';
+  const expected = testCase?.expected
+    ? ' Expected outcome: “' + testCase.expected.slice(0, 600) + '”' : '';
+  const observed = testCase?.observed
+    ? ' Observed outcome: “' + testCase.observed.slice(0, 600) + '”' : '';
+  const assertion = testCase?.assertion
+    ? ' Reported assertion: “' + testCase.assertion.slice(0, 600) + '”' : '';
   const source = testCase?.fileId
     ? ' Test source: ' + testCase.fileId + (testCase.startLine ? ':' + testCase.startLine +
       (testCase.endLine && testCase.endLine !== testCase.startLine ? '–' + testCase.endLine : '') : '') + '.'
@@ -95,5 +101,6 @@ export function describeAcceptanceResult(check) {
   const command = run?.command ? ' Rerun: ' + run.command + '.' : '';
   const reference = [check.id, check.testCaseId, run?.id].filter(Boolean).join(' · ');
   return check.title + ' — ' + check.status + '. ' + check.reason +
-    (reference ? ' Reference: ' + reference + '.' : '') + summary + source + command;
+    (reference ? ' Reference: ' + reference + '.' : '') + summary + expected + observed + assertion +
+    source + command;
 }

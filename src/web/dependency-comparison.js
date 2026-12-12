@@ -224,6 +224,7 @@ export function dependencyComparisonRows(entries, {
  *   caption?: string,
  *   actionAttributes?: (row:DependencyComparisonRow) => Record<string, unknown> | null,
  *   evidenceHtml?: (row:DependencyComparisonRow) => string,
+ *   searchText?: (row:DependencyComparisonRow) => string,
  *   selectionControl?: (row:DependencyComparisonRow) => string,
  *   planAction?: (row:DependencyComparisonRow) => string,
  *   showVerification?: boolean,
@@ -233,6 +234,7 @@ export function renderDependencyComparison(rows, {
   caption = 'Dependency comparison',
   actionAttributes = () => null,
   evidenceHtml = () => '',
+  searchText,
   selectionControl = () => '',
   planAction = () => '',
   showVerification = false,
@@ -251,8 +253,11 @@ export function renderDependencyComparison(rows, {
       ? '<div class="dependency-verification"><span class="design-change-state ' + esc(row.verification.status) + '">' +
         esc(row.verification.label) + '</span>' + (row.verification.reason ? '<small>' + esc(row.verification.reason) + '</small>' : '') + '</div>'
       : '';
-    return '<tr data-dependency-id="' + esc(row.id) + '"><th scope="row">' + selectionControl(row) + operation +
-      '<small>' + esc(row.detail) + '</small></th><td data-route="Current"><span>' + esc(row.current) +
+    const search = searchText ? ' class="design-reference-row" data-reference-search="' +
+      esc(searchText(row).toLowerCase()) + '"' : '';
+    const detail = row.detail.startsWith(row.operation + ' · ') ? row.detail.slice(row.operation.length + 3) : row.detail;
+    return '<tr data-dependency-id="' + esc(row.id) + '"' + search + '><th scope="row">' + selectionControl(row) + operation +
+      (detail === row.operation ? '' : '<small>' + esc(detail) + '</small>') + '</th><td data-route="Current"><span>' + esc(row.current) +
       '</span>' + evidenceHtml(row) + '</td><td data-route="Proposed"><span class="design-change-state ' + esc(row.status) + '">' +
       esc(row.proposed) + '</span>' + planAction(row) + (row.preserve ? '<small>' + esc(row.preserve) + '</small>' : '') +
       verification + '</td></tr>';

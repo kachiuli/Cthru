@@ -121,6 +121,32 @@ test('lenses retain deferred declaration totals and the names of both functions 
   assert.match(rendered, /receipt \(src\/client\/000.ts\) → readReceipt \(src\/client\/001.ts\)/);
 });
 
+test('A method shared by a handler and adapter names both files in the inspector and lens heading', () => {
+  const { view, rel } = fixture();
+  const [handler, adapter] = view.snapshot.files;
+  for (const file of [handler, adapter]) {
+    file.symbols = [{ id: 'symbol:' + file.id, kind: 'function', name: 'getReceipt', startLine: 1, endLine: 1 }];
+  }
+  Object.assign(rel, { type: 'call', sourceId: handler.symbols[0].id, targetId: adapter.symbols[0].id });
+  const idx = buildIndex(view.snapshot, view.agentAnalysis);
+  const selection = idx.getAny(rel.id);
+  for (const html of [inspector(view, selection, idx), renderLens(view, 'Static analysis', selection, idx)]) {
+    assert.match(html, /getReceipt in 000\.ts calls getReceipt in 001\.ts/);
+    assert.doesNotMatch(html, /getReceipt calls getReceipt/);
+  }
+});
+
+test('Filtering by a test command retains failed case details and searching by case ID finds the run', () => {
+  const { view, idx } = fixture();
+  view.verificationRuns = [{ id: 'check', status: 'failed', command: 'npm run checkout',
+    scope: { kind: 'repository', fileIds: [], ruleIds: [] },
+    testCases: [{ id: 'case:lookup', title: 'Retrieve receipt', status: 'failed', fileId: view.snapshot.files[0].id }] }];
+  for (const filter of ['npm run checkout', 'case:lookup']) {
+    const html = renderLens(view, 'Verification', idx.root, idx, { filter });
+    assert.match(html, /Retrieve receipt/);
+  }
+});
+
 test('agent and browser describe a computed reference even when all literal references resolve', () => {
   const { view, idx } = fixture();
   Object.assign(view.snapshot, {

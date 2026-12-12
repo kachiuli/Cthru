@@ -29,6 +29,9 @@ export interface VerificationCase {
   endLine?: number;
   durationMs?: number;
   evidenceLinkId?: string;
+  expected?: string;
+  observed?: string;
+  assertion?: string;
 }
 
 export interface VerificationRecord {

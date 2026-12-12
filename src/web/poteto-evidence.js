@@ -3,10 +3,25 @@ export { matchingCaseResults };
 import { verificationRecordIsStaleForRules } from '../verification-record.js';
 import { action, badge, esc, icon, words } from './items.js';
 
-function sourceButton(ref, view, label, historical = false, sourceCommit = '') {
+function sourceButton(ref, view, label, historical = false, sourceCommit = '', sourceUrl = '') {
   if (!ref) return '';
   const file = view.snapshot.files.find((candidate) => candidate.id === ref.fileId);
   const path = file?.path ?? ref.fileId;
+  // Only a recorded GitHub Actions URL establishes a repository for this link.
+  // A local checkout or a commit hash alone gives us no remote location.
+  if (historical && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceCommit)) {
+    const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/\d+(?:[/?#]|$)/i.exec(sourceUrl)?.[1];
+    let original = file?.path;
+    if (!original && ref.fileId?.startsWith('file:')) {
+      try { original = decodeURIComponent(ref.fileId.slice(5)); } catch { /* Legacy file identifier. */ }
+    }
+    if (repo && original && ![...repo.split('/'), ...original.split('/')].some(part => !part || part === '.' || part === '..')) {
+      const url = 'https://github.com/' + repo + '/blob/' + sourceCommit + '/' +
+        original.split('/').map(encodeURIComponent).join('/') + '#L' + ref.startLine + '-L' + ref.endLine;
+      return `<a class="source-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open recorded source at ${esc(sourceCommit.slice(0, 12))} · ${esc(original)}:${esc(ref.startLine)}–${esc(ref.endLine)}</a>`;
+    }
+  }
+  if (!file) return `<small>Source no longer available in this snapshot · ${esc(path)}:${esc(ref.startLine)}</small>`;
   const text = historical
     ? sourceCommit
       ? 'Compare current file · evidence was recorded at commit ' + sourceCommit.slice(0, 12)
@@ -19,6 +34,18 @@ function caseTone(status) {
   if (status === 'passed') return 'teal';
   if (status === 'skipped' || status === 'todo') return 'slate';
   return 'amber';
+}
+
+function caseDetails(testCase) {
+  const rows = [
+    ['Expected outcome', testCase.expected],
+    ['Observed outcome', testCase.observed],
+    ['Reported assertion', testCase.assertion],
+  ].filter(([, value]) => value);
+  return rows.length
+    ? '<dl class="poteto-case-details">' + rows.map(([label, value]) =>
+      '<dt>' + label + '</dt><dd>' + esc(value) + '</dd>').join('') + '</dl>'
+    : '';
 }
 
 function runFreshnessBadge(run, view, ruleIds) {
@@ -42,7 +69,7 @@ export function renderTestAssertionCard(link, runs, view, allLinks = view.agentA
   });
   const currentResults = results.filter(item => item.run.snapshotRevision === view.snapshot.revision);
   const historicResults = results.filter(item => item.run.snapshotRevision !== view.snapshot.revision);
-  const resultRows = values => values.map(({ run, testCase }) => `<div><span>${badge(words(testCase.status), caseTone(testCase.status))}${runFreshnessBadge(run, view, link.ruleIds ?? [])}${link.stale ? badge('Association needs review', 'amber') : ''}</span><strong>${esc(run.scope.label || run.command)}</strong><small>${esc(run.completedAt || run.importedAt)} · ${esc(run.command)}</small></div>`).join('');
+  const resultRows = values => values.map(({ run, testCase }) => `<div><span>${badge(words(testCase.status), caseTone(testCase.status))}${runFreshnessBadge(run, view, link.ruleIds ?? [])}${link.stale ? badge('Association needs review', 'amber') : ''}</span><strong>${esc(run.scope.label || run.command)}</strong><small>${esc(run.completedAt || run.importedAt)} · ${esc(run.command)}</small>${caseDetails(testCase)}</div>`).join('');
   const outcome = results.length
     ? `<div class="poteto-case-results">${resultRows(currentResults.slice(0, 10))}${historicResults.length
       ? `<details><summary>History · ${historicResults.length} older outcome${historicResults.length === 1 ? '' : 's'}</summary>${resultRows(historicResults.slice(0, 10))}</details>` : ''}${results.length > 20 ? `<p class="quiet">${results.length - 20} more outcomes remain available in Recorded execution results.</p>` : ''}</div>`
@@ -69,10 +96,10 @@ export function renderNamedCaseResults(cases, view, options = {}) {
       view.snapshot.files.find((candidate) => candidate.id === item.fileId);
     const source = item.startLine
       ? sourceButton({ fileId: item.fileId, startLine: item.startLine, endLine: item.endLine }, view,
-        'Test case source', !current, options.sourceCommit)
+        'Test case source', !current, options.sourceCommit, options.sourceUrl)
       : `<p class="quiet">${esc(file?.path ?? item.fileId)} · Exact case location was not recorded.</p>`;
     const required = options.requiredCaseIds?.has(item.id);
-    return `<article><header>${badge(words(item.status), caseTone(item.status))}${required ? badge('Required by this design', 'violet') : ''}${item.evidenceLinkId ? badge('Poteto assertion linked', 'violet') : badge('No Poteto assertion link', 'slate')}<strong>${esc(item.title)}</strong></header>${source}</article>`;
+    return `<article><header>${badge(words(item.status), caseTone(item.status))}${required ? badge('Required by this design', 'violet') : ''}${item.evidenceLinkId ? badge('Poteto assertion linked', 'violet') : badge('No Poteto assertion link', 'slate')}<strong>${esc(item.title)}</strong></header>${caseDetails(item)}${source}</article>`;
   }).join('')}</div></details>`;
 }
 

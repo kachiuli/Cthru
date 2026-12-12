@@ -325,7 +325,10 @@ test('follow-up distinguishes a failed or missing required receipt check from a 
   observed.executions = [{
     id:'verification:checkout', scope:{kind:'repository', fileIds:[], ruleIds:[]},
     command:'node check.mjs', status:'failed', snapshotRevision:observed.snapshotRevision,
-    testCases:[{id:'case:receipt', title:'receipt retrieval', fileId:'file:check', status:'failed'}],
+    summary:'The receipt assertion returned only the total.',
+    testCases:[{id:'case:receipt', title:'receipt retrieval', fileId:'file:check',
+      startLine:6, endLine:6, status:'failed', expected:'The saved order object.',
+      observed:'Only the numeric total.', assertion:'assert.deepEqual(receipt, savedOrder)'}],
   }];
   const report = designAction(doc, observed);
   assert.equal(report.summary.percent, 100);
@@ -333,6 +336,11 @@ test('follow-up distinguishes a failed or missing required receipt check from a 
   const failed = designAction(doc, observed, 'follow-up');
   assert.match(failed.prompt, /0 of 1/);
   assert.match(failed.prompt, /receipt retrieval.*failed.*case:receipt.*node check.mjs/i);
+  assert.match(failed.prompt, /Recorded result: “The receipt assertion returned only the total\.”/);
+  assert.match(failed.prompt, /Expected outcome: “The saved order object\.”/);
+  assert.match(failed.prompt, /Observed outcome: “Only the numeric total\.”/);
+  assert.match(failed.prompt, /Reported assertion: “assert\.deepEqual\(receipt, savedOrder\)”/);
+  assert.match(failed.prompt, /Test source: file:check:6/);
   assert.match(failed.prompt, /Keep these direct dependencies[\s\S]*getReceipt/);
   assert.doesNotMatch(failed.prompt, /no applicable changes remain/i);
   observed.executions = [];
