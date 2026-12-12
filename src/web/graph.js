@@ -457,6 +457,22 @@ function mainAreaIds(base) {
   return new Set((chosen.length ? chosen : base).map(node => node.id));
 }
 
+// Only the presentation limit uses pinId. Selecting an already visible item
+// on an unpinned overview cannot change which nodes win the remaining slots.
+export function projectViewport(options, previous) {
+  if (previous && Object.keys(previous.options).length === Object.keys(options).length &&
+      Object.keys(options).every(key => key === 'pinId' || options[key] === previous.options[key])) {
+    const { graph, options: prior } = previous;
+    const id = options.pinId;
+    if (id === prior.pinId || !graph.hiddenNodes) return previous;
+    if (!prior.pinId || prior.pinId === 'repository') {
+      if (graph.nodes.some(node => node.id === id) ||
+          graph.edges.some(edge => edge.id === id || edge.members.includes(id))) return previous;
+    }
+  }
+  return { options, graph: projectGraph(options) };
+}
+
 export function projectGraph({
   snapshot,
   analysis = { groups: [], relationships: [] },
@@ -1628,6 +1644,7 @@ export function mountArchitectureGraph(host, model, options = {}) {
     viewport.addEventListener(
       'wheel',
       (event) => {
+        if (event.ctrlKey || event.metaKey) return;
         event.preventDefault();
         const box = viewportBox();
         zoom(event.deltaY < 0 ? 1.1 : 0.9, {
@@ -1657,7 +1674,12 @@ export function mountArchitectureGraph(host, model, options = {}) {
     };
     viewport.addEventListener('pointerup', endDrag);
     viewport.addEventListener('pointercancel', endDrag);
+    viewport.addEventListener('focusin', event => {
+      const node = event.target.closest?.('[data-node-id]');
+      if (node && event.target.matches(':focus-visible')) revealSelection(node.dataset.nodeId);
+    });
     viewport.addEventListener('keydown', (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest?.('details')) return;
       const actions = {
         ArrowLeft: () => pan(36, 0),
         ArrowRight: () => pan(-36, 0),

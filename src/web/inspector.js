@@ -24,6 +24,7 @@ import {
   dependencyTypeLabel,
   dependencyVerb,
 } from "../dependency-description.js";
+import { dependencyComparisonRows, renderDependencyComparison } from "./dependency-comparison.js";
 import { potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 
 const section = (label, body, className = "") =>
@@ -75,6 +76,54 @@ function linkedNodeList(values, idx) {
 
 function lookupItem(idx, id) {
   return idx.getAny(id) ?? null;
+}
+
+function dependencyComparison(item, idx, comparisonPlan) {
+  let references = [];
+  if (item.kind === "edge" || item.kind === "relationship") references = [item];
+  else if (item.kind === "connection") references = (item.record.members ?? [])
+    .map(id => idx.get("edge", id) ?? idx.get("relationship", id)).filter(Boolean);
+  if (!references.length) return "";
+  const entries = references.map(reference => ({
+    selectionId: reference.id,
+    reference: reference.record,
+  }));
+  const titleOf = (id, fallback) => {
+    const endpoint = id ? idx.getAny(id) : null;
+    return endpoint?.file?.path ?? endpoint?.record?.path ?? endpoint?.title ?? fallback ?? id;
+  };
+  const design = comparisonPlan?.design ?? {};
+  const report = comparisonPlan?.comparisonReport;
+  const rows = dependencyComparisonRows(entries, {
+    design,
+    titleOf,
+    verificationResults: report?.results ?? [],
+    reconciliation: report?.reconciliation,
+    noDecisionLabel: design.id ? "No change planned" : "Open Design to plan a change",
+  });
+  return renderDependencyComparison(rows, {
+    caption: design.id ? "Dependency plan" : "Dependency comparison",
+    showVerification: Boolean(design.id),
+    actionAttributes: row => {
+      const target = idx.get("edge", row.id) ?? idx.get("relationship", row.id);
+      return target ? {
+        "data-action": "select",
+        "data-id": target.id,
+        "data-kind": target.kind,
+      } : null;
+    },
+    evidenceHtml: row => {
+      if (row.reference.evidence?.length)
+        return '<div class="dependency-source">' + evidenceList(row.reference.evidence, idx) + '</div>';
+      const source = idx.get("file", row.reference.sourceId);
+      if (!source || !Number.isInteger(row.reference.line)) return "";
+      return '<div class="dependency-source">' + sourceButton({
+        fileId: source.id,
+        startLine: row.reference.line,
+        endLine: row.reference.endLine ?? row.reference.line,
+      }, idx, "View source") + '</div>';
+    },
+  });
 }
 
 function dependencyPartitions(edges, ids) {
@@ -807,7 +856,7 @@ function ruleContent(view, fileIds, idx) {
 }
 
 /** Render extracted facts and source-backed coding-agent interpretation without requiring a provider key. */
-export function inspector(view, item, idx) {
+export function inspector(view, item, idx, comparisonPlan = null) {
   const { subjectFileIds: fileIds } = selectionFiles(item, idx.filesForNode, view.snapshot, view.agentAnalysis);
   const links = selectionEvidence(view, item, idx, fileIds);
   const { role, groups, relationships } = relevantAgentRecords(
@@ -819,6 +868,7 @@ export function inspector(view, item, idx) {
   const facts = structuralFacts(item, idx, view, fileIds);
   const contracts = renderContracts(view, item, idx, fileIds);
   const relatedOperations = relatedInvestigatedOperations(view, item, idx);
+  const comparison = dependencyComparison(item, idx, comparisonPlan);
   const primaryAnalysis = item.kind === "relationship"
       ? agentRelationship(item.record, idx)
       : item.kind === "connection" && item.record.origin === "agent"
@@ -847,8 +897,8 @@ export function inspector(view, item, idx) {
   const mainContent = unexplainedDeclaration
     ? `<div class="fact-label"><span></span> Known declaration</div>${facts}${primaryAnalysis}${contracts.hasContracts ? contracts.html : ""}`
     : structureFirst
-    ? `<div class="fact-label"><span></span> Dependency evidence</div>${facts}${relatedOperations}${primaryAnalysis}${contracts.html}`
-    : `${primaryAnalysis}${contracts.hasContracts ? contracts.html : ""}` +
+    ? `<div class="fact-label"><span></span> Dependency evidence</div>${comparison}${facts}${relatedOperations}${primaryAnalysis}${contracts.html}`
+    : `${primaryAnalysis}${comparison}${contracts.hasContracts ? contracts.html : ""}` +
       `<div class="fact-label"><span></span> Extracted structure</div>${facts || `<p>${item.kind === "relationship" ? "This submitted relationship remains separate from extracted import facts." : "No extracted structural detail is available for this item."}</p>`}` +
       (contracts.hasContracts ? "" : contracts.html);
 

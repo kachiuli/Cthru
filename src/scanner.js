@@ -928,10 +928,10 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
     moduleResolution: ts.ModuleResolutionKind.NodeNext,
   };
   const candidates = [...inventoryPaths]
-    .filter((candidate) => ["tsconfig.json", "jsconfig.json"].includes(path.basename(candidate).toLowerCase()))
+    .filter((candidate) => compilerProjectConfigName(path.basename(candidate)))
     .sort((left, right) => left.localeCompare(right));
   const cache = new Map();
-  const configs = [];
+  const loadedConfigs = [];
   const queued = new Set(candidates);
   const referenced = new Set();
   for (let index = 0; index < candidates.length; index++) {
@@ -963,7 +963,7 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
       }
       referenced.add(referencedPath);
     }
-    configs.push(loaded
+    loadedConfigs.push(loaded
       ? {
         ...loaded,
         options: effectiveCompilerOptions(loaded.options),
@@ -989,6 +989,18 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
         inheritedConfigPaths: [],
       });
   }
+  const configs = loadedConfigs.filter((config) => {
+    const conventionalName = ["tsconfig.json", "jsconfig.json"]
+      .includes(path.posix.basename(config.configPath).toLowerCase());
+    const explicitlyReferenced = referenced.has(path.resolve(root, ...config.configPath.split("/")));
+    // Named projects such as tsconfig.tests.json are commonly selected with
+    // `tsc -p`. A compiler-options-only base file is inheritance input, not a
+    // project that should claim every source file below its directory. Keep
+    // referenced projects regardless of queue order, including invalid ones
+    // whose uncertainty needs to remain visible.
+    return conventionalName || explicitlyReferenced ||
+      (config.status !== "invalid" && (config.fileSelectionDeclared || config.references?.length));
+  });
   for (const config of configs) {
     config.projectReferenced = referenced.has(path.resolve(root, ...config.configPath.split("/")));
   }
@@ -998,6 +1010,10 @@ async function readCompilerOptions(root, warnings, inventoryPaths) {
     hasProjectReferences: referenced.size > 0 || configs.some((config) => (config.references?.length ?? 0) > 0),
     contextCache: new Map(),
   };
+}
+
+function compilerProjectConfigName(name) {
+  return /^(?:tsconfig|jsconfig)(?:\.[^/\\]+)?\.json$/i.test(name);
 }
 
 function effectiveCompilerOptions(options) {
@@ -1044,7 +1060,17 @@ async function loadCompilerConfig(root, configPath, warnings, inventoryPaths, vi
   }
 
   const text = await readFile(configPath, "utf8");
-  const parsed = ts.parseConfigFileTextToJson(configPath, text);
+  let parsed;
+  try {
+    parsed = ts.parseConfigFileTextToJson(configPath, text);
+  } catch {
+    warnings.push({
+      code: "config-error",
+      path: relativePath,
+      message: "Configuration could not be parsed by TypeScript",
+    });
+    return null;
+  }
   if (parsed.error) {
     warnings.push({
       code: "config-error",

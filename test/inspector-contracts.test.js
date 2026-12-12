@@ -453,13 +453,54 @@ test('an extracted aggregate leads with named members before contract or technic
   const connection = { id: 'connection:checkout-storage', kind: 'connection', title: 'Checkout to Storage',
     icon: 'git-pull-request', color: 'violet', record: { origin: 'extracted',
       source: checkout.id, target: storage.id, members: edges.map(item => item.id), count: 2, type: 'runtime import' } };
-  const html = inspector({ snapshot, agentAnalysis: analysis, rules: [] }, connection, idx);
+  const html = inspector({ snapshot, agentAnalysis: analysis, rules: [] }, connection, idx, {
+    design: { id: 'design:checkout', bindings: {}, modules: [
+      { id: 'proposed:order-service', name: 'Order Service' },
+    ], changes: [
+      { id: 'change:order', kind: 'redirect', refIds: ['edge:submit'], targetId: 'proposed:order-service' },
+      { id: 'change:receipt', kind: 'preserve', refIds: ['edge:receipt'],
+        description: 'Keep receipt retrieval direct.' },
+    ] },
+    comparisonReport: { results: [{ id: 'change:receipt', status: 'implemented',
+      reason: 'The direct receipt import remains.', evidence: { referenceIds: ['edge:receipt'] } }] },
+  });
   assert.match(html, /checkout\.js imports from storage\.js/);
   assert.match(html, /2 imports · submitOrder, readReceipt/);
   assert.match(html, /checkout\/checkout\.js → storage\/storage\.js · Runtime import · submitOrder · line 1/);
   assert.ok(html.indexOf('submitOrder') < html.indexOf('No contract attached to this dependency'));
   assert.ok(html.indexOf('submitOrder') < html.indexOf('Technical dependency details'));
+  assert.match(html, /Dependency plan/);
+  assert.match(html, /Checkout to Storage/);
+  assert.match(html, /Order Service/);
+  assert.doesNotMatch(html, /proposed:order-service/);
+  assert.match(html, /Keep receipt retrieval direct/);
+  assert.match(html, /The direct receipt import remains/);
+  assert.match(html, /data-action="select" data-id="edge:receipt" data-kind="edge"/);
   assert.doesNotMatch(html, /aggregated at this architectural level/);
+});
+
+test('Explore never presents a saved verification checkpoint as a current comparison', () => {
+  const file = (id, path) => ({ id, path, language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] });
+  const checkout = file('file:checkout-stale', 'checkout/checkout.js');
+  const storage = file('file:storage-stale', 'storage/storage.js');
+  const edge = { id: 'edge:receipt-stale', sourceId: checkout.id, targetId: storage.id,
+    kind: 'import', specifier: '../storage/storage.js', line: 1, resolution: 'internal',
+    moduleLoad: 'runtime', bindings: [{ name: 'readReceipt' }] };
+  const snapshot = { name: 'stale-checkpoint', revision: 'snapshot:current', files: [checkout, storage],
+    components: [], packages: [], edges: [edge] };
+  const idx = buildIndex(snapshot, { groups: [], roles: [], relationships: [], assessments: [] });
+  const html = inspector({ snapshot, agentAnalysis: {}, rules: [] }, idx.get('edge', edge.id), idx, {
+    design: {
+      id: 'design:receipt', bindings: {}, modules: [],
+      changes: [{ id: 'change:receipt', kind: 'preserve', refIds: [edge.id] }],
+      verification: { verifiedAt: '2026-12-01T10:00:00Z',
+        results: [{ id: 'change:receipt', status: 'implemented', reason: 'Old checkpoint.' }] },
+    },
+    comparisonReport: null,
+  });
+  assert.match(html, /Not evaluated/);
+  assert.doesNotMatch(html, /Old checkpoint/);
 });
 
 test('an extracted import shows source-backed investigated operations on the same route without claiming causality', () => {

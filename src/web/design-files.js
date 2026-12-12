@@ -8,7 +8,14 @@ import {
 
 const fileTypes = [{ description: 'Cthru architecture design', accept: { 'application/json': ['.json'] } }];
 const maxBytes = MAX_DESIGN_BYTES;
-const suggestedName = name => (name || 'Architecture').replace(/[^\w .-]/g, '-').slice(0, 90) + '.cthru.json';
+const suggestedName = name => {
+  let safe = String(name || 'Architecture').normalize('NFC')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/[ .]+$/g, '')
+    .trim() || 'Architecture';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe)) safe = '_' + safe;
+  return Array.from(safe).slice(0, 90).join('') + '.cthru.json';
+};
 const fork = (doc, status = 'draft') => {
   const now = new Date().toISOString();
   const parentDesignId = doc.id, parentRevision = doc.revision;
@@ -26,16 +33,31 @@ function download(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-function upload() {
+function upload(env) {
   return new Promise(resolve => {
-    const input = document.createElement('input');
+    const input = env.document.createElement('input');
     input.type = 'file';
     input.accept = '.cthru.json,.json';
     input.hidden = true;
-    document.body.append(input);
-    const finish = value => { input.remove(); resolve(value); };
+    env.document.body.append(input);
+    let completed = false;
+    const finish = value => {
+      if (completed) return;
+      completed = true;
+      env.removeEventListener?.('focus', returnedFromPicker);
+      input.remove();
+      resolve(value);
+    };
+    // `cancel` on file inputs is newer than the input itself. Older browsers
+    // return focus to the page without firing either `change` or `cancel`.
+    // Yield once because Chromium dispatches focus before change when a file
+    // was selected.
+    const returnedFromPicker = () => setTimeout(() => {
+      if (!input.files?.length) finish(null);
+    }, 0);
     input.onchange = () => finish(input.files[0] || null);
     input.oncancel = () => finish(null);
+    env.addEventListener?.('focus', returnedFromPicker);
     input.click();
   });
 }
@@ -125,12 +147,12 @@ export function createDesignFiles(repositoryKey, options = {}) {
     corruptKey = null;
     return true;
   }
-  async function open(native) {
-    let nextHandle, file;
+  async function open(native, file) {
+    let nextHandle;
     if (native && env.showOpenFilePicker) {
       [nextHandle] = await env.showOpenFilePicker({ types: fileTypes });
       file = await nextHandle.getFile();
-    } else file = await upload();
+    } else if (!file) file = await upload(env);
     if (!file) return false;
     if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
     const raw = await file.text();
@@ -324,7 +346,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
     },
     undo() { if (!backward.length) return false; lastEditGroup = null; forward.push(doc); doc = backward.pop(); dirty = true; recoverable(); return true; },
     redo() { if (!forward.length) return false; lastEditGroup = null; backward.push(doc); doc = forward.pop(); dirty = true; recoverable(); return true; },
-    open: () => fileOperation(() => open(true)), importFile: () => fileOperation(() => open(false)),
+    open: () => fileOperation(() => open(true)), importFile: file => fileOperation(() => open(false, file)),
     save: (asNew = false) => fileOperation(() => save(asNew)),
     duplicate() {
       if (!doc || !permitSwitch()) return false;

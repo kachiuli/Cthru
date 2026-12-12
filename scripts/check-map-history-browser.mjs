@@ -84,8 +84,7 @@ await writeFile(
 );
 
 const workspace = createWorkspace(path.join(temporaryRoot, 'analysis'));
-await workspace.scan(emptyRoot,{budgetMiB:85,scope:['checkout/**']});
-await workspace.scan(subjectRoot);
+await createWorkspace(path.join(temporaryRoot, 'analysis')).scan(emptyRoot, {budgetMiB:85,scope:['checkout/**']});
 const server = createApp(workspace);
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -124,6 +123,10 @@ try {
   const pending = new Map();
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
+    if (message.method === 'Page.javascriptDialogOpening') {
+      // The isolated fixture reloads with its other checkout's recoverable draft.
+      send('Page.handleJavaScriptDialog', { accept: message.params.type === 'beforeunload' }).catch(() => {});
+    }
     const resolve = pending.get(message.id);
     if (resolve) {
       pending.delete(message.id);
@@ -157,6 +160,7 @@ try {
   const camera = () =>
     evaluate('document.querySelector("#map-window .graph-stage").style.transform');
 
+  await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', {
     width: 1440,
     height: 940,
@@ -166,6 +170,38 @@ try {
   await send('Page.navigate', {
     url: `http://127.0.0.1:${server.address().port}`,
   });
+  async function key(key, modifiers = 0) {
+    const code = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40 }[key] ?? key.charCodeAt(0);
+    for (const type of ['keyDown', 'keyUp'])
+      await send('Input.dispatchKeyEvent', { type, key, modifiers, windowsVirtualKeyCode: code,
+        text: type === 'keyDown' && key === 'Enter' ? '\r' : '' });
+    await pause(40);
+  }
+  const focused = selector => evaluate(`document.activeElement.matches(${JSON.stringify(selector)})`);
+  const enter = async selector => {
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+    await key('Enter');
+  };
+  async function checkControls(screen) {
+    const { nodes } = await send('Accessibility.getFullAXTree');
+    const controls = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio']);
+    const unnamed = nodes.filter(node => !node.ignored && controls.has(node.role?.value) && !node.name?.value);
+    assert.deepEqual(unnamed.map(node => node.backendDOMNodeId), [], screen + ' has unnamed controls');
+    assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), screen + ' overflows the page');
+  }
+  await waitFor(() => evaluate('!!document.querySelector(".welcome")'), 'first visit');
+  await checkControls('Welcome');
+  await send('Page.bringToFront');
+  await key('Tab');
+  assert.ok(await focused('.skip-content'), 'First Tab offers a route past navigation');
+  await key('Enter');
+  assert.ok(await focused('main h1'));
+  await key('Tab');
+  assert.ok(await focused('.page-actions [data-action=open]'));
+  await key('Enter');
+  assert.ok(await focused('#open-form input[name=path]'));
+  await send('Input.insertText', { text: subjectRoot });
+  await key('Enter');
   try {
     await waitFor(
       () => evaluate('!!document.querySelector(".arch-node.can-open")'),
@@ -180,6 +216,21 @@ try {
   const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', {
     width, height, deviceScaleFactor: 1, mobile: false,
   });
+  await resize(640,400);
+  await checkControls('Narrow overview');
+  assert.ok(await evaluate(`document.querySelector('.graph-viewport').dispatchEvent(
+    new KeyboardEvent('keydown', { ctrlKey:true, key:'+', cancelable:true, bubbles:true }))`), 'Preserve browser zoom shortcuts');
+  assert.ok(await evaluate(`document.querySelector('.graph-viewport').dispatchEvent(
+    new WheelEvent('wheel', { ctrlKey:true, cancelable:true, bubbles:true }))`), 'Preserve pinch zoom');
+  await enter('[data-action=first-task]');
+  await key('Escape');
+  assert.ok(await focused('[data-action=first-task]'), 'Return to the opener');
+  await enter('.mobile-menu');
+  assert.ok(await focused('.nav-close'));
+  await key('Tab', 8);
+  assert.ok(await focused('.side-bottom button'), 'Backwards Tab stays in the navigation drawer');
+  await key('Escape');
+  assert.ok(await focused('.mobile-menu'));
   await resize(390,844);
   await waitFor(() => evaluate(`Array.from(document.querySelectorAll('.arch-node')).some(el => {
     const r=el.getBoundingClientRect();return r.top>=0 && r.bottom<innerHeight && r.left>=0 && r.right<innerWidth;
@@ -296,8 +347,9 @@ try {
     () => evaluate(`!!document.querySelector('#search-results [data-kind=symbol]')`),
     'server-backed declaration search',
   );
-  await evaluate(`[...document.querySelectorAll('#search-results [data-kind=symbol]')]
-    .find(button => button.querySelector('strong')?.textContent === 'start').click()`);
+  await key('ArrowDown');
+  assert.ok(await focused('#search-results [data-kind=symbol]'));
+  await key('Enter');
   try {
     await waitFor(
       () => evaluate(`location.hash.includes('selection=symbol') &&
@@ -310,6 +362,7 @@ try {
     throw new Error(error.message + '\nDeclaration state: ' + JSON.stringify(state));
   }
 
+  await waitFor(() => focused('.inspector h2'), 'focus the selected declaration after closing search');
   const sourceButton = await evaluate(`!!document.querySelector('.inspector-body [data-action=source]')`);
   assert.equal(await evaluate(`[...document.querySelectorAll('.arch-node')].some(el =>
     el.dataset.nodeId === new URLSearchParams(location.hash.slice(1)).get('selection'))`), true,
@@ -442,7 +495,11 @@ try {
   await waitFor(() => evaluate('document.querySelector(".connections")?.textContent.includes("readReceipt")'), 'Checkout sample');
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const lens = name => click('[data-action=page][data-id="' + name + '"]');
-  await evaluate(`[...document.querySelectorAll('.edge-row-main')].find(el=>el.textContent.includes('readReceipt')).click()`);
+  await enter('[data-action=first-task]');
+  await enter('[data-start-tasks] [data-action=select-graph]');
+  await waitFor(() => evaluate('document.querySelectorAll(".inspector .dependency-comparison tbody tr").length === 2'),
+    'sample walkthrough opens both operations in Explore');
+  await checkControls('Dependency inspector');
   await lens('Static analysis');
   const link = await mapState();
   assert.equal(link.lens, 'Static analysis');
@@ -468,7 +525,16 @@ try {
     await waitFor(() => evaluate('!!document.querySelector("input[name=design-ref]:checked")'), 'selected import via ' + entry);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('input[name=design-ref]:checked')]
       .map(x=>x.parentElement.querySelector('strong').textContent)`), ['readReceipt · Runtime import · line 2 · ../storage/storage.js']);
-    if (entry === 'sidebar') await lens('Architecture map');
+    if (entry === 'sidebar') {
+      await checkControls('Design');
+      await resize(320,640);
+      await checkControls('Narrow design');
+      await resize(1440,940);
+      await enter('[data-design-mode=current]');
+      assert.ok(await focused('[data-design-mode=current]'), 'Switching views keeps keyboard focus');
+      await enter('[data-design-mode=proposed]');
+      await lens('Architecture map');
+    }
   }
   await evaluate(`[...document.querySelectorAll('[data-plan-id]')].find(button=>button.textContent.includes('readReceipt')).click()`);
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('input[name=design-ref]:checked')]
@@ -497,6 +563,20 @@ try {
   assert.equal(await evaluate('document.querySelector(".design-popover [name=description]").value'), 'keep receipt retrieval direct');
   await evaluate('document.querySelector(".design-popover").requestSubmit()');
   await waitFor(() => evaluate('!document.querySelector(".design-popover")'), 'saved direct receipt decision');
+  await lens('Architecture map');
+  await waitFor(() => evaluate('document.querySelector(".inspector .dependency-comparison")?.innerText.includes("keep receipt retrieval direct")'),
+    'the same direct receipt decision in Explore');
+  await enter('[data-action=drill-graph][data-id=repository]');
+  await enter('[data-action=open-design]');
+  const { root } = await send('DOM.getDocument');
+  const { nodeId: fileInput } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#open-form input[type=file]' });
+  await send('DOM.setFileInputFiles', { nodeId: fileInput, files: [path.resolve('examples/checkout/unfinished.cthru.json')] });
+  await evaluate('window.confirm = () => true');
+  await enter('#open-form button[type=submit]');
+  await waitFor(() => evaluate('document.querySelector(".design-name")?.value === "Checkout via Order Service"'),
+    'opening an independent .cthru.json directly from Explore');
+  await waitFor(() => evaluate('!!document.querySelector(".design-report")'), 'reopened design report');
+  await checkControls('Reopened design');
   await workspace.scan(emptyRoot);
   await evaluate("window.dispatchEvent(new Event('focus'))");
   await waitFor(() => evaluate('!!document.querySelector("#checkout-change:not([hidden])")'), 'another tab changed checkout');
@@ -504,6 +584,7 @@ try {
   await click('[data-action=refresh]');
   await waitFor(() => evaluate('!document.querySelector("[data-action=refresh]").disabled'), 'declined switch');
   assert.ok(await evaluate('!!document.querySelector(".design-workspace")'), 'Keep the design after declining another checkout');
+  console.log('Verified keyboard navigation, named controls, narrow layouts, the walkthrough and design import.');
   console.log('Verified lens deep links, connection rule subjects, both Design entry points, hidden selections and cancel protection.');
 
   console.log('Back and Forward restored map state. Search filters, source search, editor location, scan settings, hidden dependencies, and deferred declarations remained usable. An empty repository produced a proposed boundary, preservation note, and optional Poteto project patch preview.');

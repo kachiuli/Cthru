@@ -6,6 +6,7 @@ import {
   captureBaseline,
   repositoryCompatibility,
 } from '../design/document.js';
+import { keepKeyboardFocus } from './keyboard.js';
 import { verificationCheckpoint } from '../design/checkpoint.js';
 import { designGovernance, applyDesignGovernance } from './design-governance.js';
 import { ancestry, esc, icon, words } from './items.js';
@@ -20,6 +21,11 @@ import {
   dependencyRoute,
   dependencyTypeLabel,
 } from '../dependency-description.js';
+import {
+  dependencyComparisonRows,
+  dependencyVerificationReferenceIds,
+  renderDependencyComparison,
+} from './dependency-comparison.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
@@ -152,9 +158,10 @@ export function designContractDetails(ref, catalog) {
     '</summary><dl>' + rows.join('') + '</dl>' + (citations.length ? '<ul>' + citations.join('') + '</ul>' : '') + '</details>';
 }
 
-export function designReferenceInspector(item, catalog, design, selectedRefIds = null) {
+export function designReferenceInspector(item, catalog, design, selectedRefIds = null, comparisonReport = null) {
   const refs = (item.refIds ?? []).map(selectionId => ({
     selectionId,
+    baselineSelection: item.state !== 'unchanged',
     ref: item.state === 'unchanged'
       ? catalogIndex(catalog).refById.get(selectionId) ?? originalRef(catalog, design, selectionId)
       : originalRef(catalog, design, selectionId),
@@ -170,44 +177,19 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
         evidenceReference(ref, catalog, design) + designContractDetails(ref, catalog) + '</div>').join('') +
       '</details>'
     : '';
-  const plans = new Map();
-  for (const change of new Set([...(design?.changes ?? []), ...(item.changes ?? [])])) {
-    if (!['remove', 'preserve', 'redirect'].includes(change.kind)) continue;
-    for (const id of change.refIds ?? []) {
-      for (const key of new Set([id, design?.bindings?.[id] ?? id])) {
-        if (!plans.has(key)) plans.set(key, new Map());
-        plans.get(key).set(change.id ?? change, change);
-      }
-    }
-  }
-  const plannedRoute = ({ ref, selectionId }) => {
-    const decisions = plans.get(selectionId);
-    if (decisions?.size > 1) return { route: 'Conflicting decisions · review changes', status: 'conflicting' };
-    const change = decisions?.values().next().value;
-    if (!change) return { route: 'Unchanged', status: 'unchanged' };
-    if (change.kind === 'remove') return { route: 'Removed', status: 'removed' };
-    if (change.kind === 'preserve') return { route: 'Unchanged · kept direct', status: 'unchanged' };
-    const sourceId = hasOwn(change, 'sourceId') ? change.sourceId : ref.sourceId;
-    const targetId = hasOwn(change, 'targetId') ? change.targetId : ref.targetId;
-    return {
-      route: dependencyRoute({ ...ref, sourceId, targetId }, {
-        source: nodeTitle(catalog, sourceId, design), target: nodeTitle(catalog, targetId, design),
-      }),
-      status: change.kind === 'redirect' ? 'redirected' : 'added',
-    };
-  };
-  const comparison = refs.length ? '<div class="design-operation-table-wrap"><table class="design-operation-table"><caption>Dependency plan</caption>' +
-    '<thead><tr><th>Operation</th><th>Current route</th><th>Proposed route</th></tr></thead><tbody>' + refs.map(entry => {
-      const current = dependencyRoute(entry.ref, {
-        source: nodeTitle(catalog, entry.ref.sourceId, design),
-        target: nodeTitle(catalog, entry.ref.targetId, design) || entry.ref.specifier,
-      });
-      const planned = plannedRoute(entry);
-      const label = dependencyReferenceLabel(entry.ref);
-      return '<tr><th scope="row"><button type="button" class="text-link" data-plan-id="' + esc(item.state === 'unchanged' ? entry.ref.id : entry.selectionId) +
-        '" title="Select only ' + esc(label) + '">' + esc(label.split(' · ')[0]) + '</button></th><td data-route="Current">' + esc(current) +
-        '</td><td data-route="Proposed"><span class="design-change-state ' + esc(planned.status) + '">' + esc(planned.route) + '</span></td></tr>';
-    }).join('') + '</tbody></table></div>' : '';
+  const comparisonRows = dependencyComparisonRows(refs, {
+    design,
+    additionalChanges: item.changes ?? [],
+    titleOf: id => nodeTitle(catalog, id, design),
+    verificationResults: comparisonReport?.results ?? [],
+    reconciliation: comparisonReport?.reconciliation,
+  });
+  const comparison = renderDependencyComparison(comparisonRows, {
+    caption: 'Dependency plan',
+    showVerification: Boolean(comparisonReport),
+    actionAttributes: row => ({ 'data-plan-id': item.state === 'unchanged'
+      ? row.reference.id : row.id }),
+  });
   const title = id => id?.startsWith('design-impact:') ? 'Undecided boundary' : nodeTitle(catalog,id,design);
   return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(title(item.sourceId)) + ' → ' +
     esc(title(item.targetId)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
@@ -370,6 +352,76 @@ export function designReportHtml(report, design, catalog) {
         esc(item.id) + '">Remove this result</button></div>').join('') + '</details>'
     : '';
   const pendingFirst = (a, b) => Number(a.status === 'implemented') - Number(b.status === 'implemented');
+  const index = catalogIndex(catalog);
+  // An aggregate may cover thousands of references. Index each result once.
+  const resultById = new Map((report.results ?? []).map(item => [item.id, {
+    details: new Map((item.details ?? []).map(detail => [detail.refId, detail])),
+    evidenceIds: new Set(item.evidence?.referenceIds ?? []),
+  }]));
+  const dependencyChanges = (design.changes ?? [])
+    .filter(change => ['remove', 'preserve', 'redirect'].includes(change.kind));
+  const dependencyChangeIds = new Set(dependencyChanges.map(change => change.id));
+  const changeByReference = new Map(dependencyChanges.flatMap(change =>
+    (change.refIds ?? []).map(id => [id, change])));
+  const currentReferences = new Map();
+  const verifiedReferences = unique([
+    ...dependencyChanges.flatMap(change => change.refIds ?? []),
+    ...(report.results ?? []).flatMap(result => dependencyChangeIds.has(result.id)
+      ? [] : dependencyVerificationReferenceIds(result)),
+  ])
+    .map(id => {
+      const change = changeByReference.get(id);
+      const result = resultById.get(change?.id);
+      const detail = result?.details.get(id);
+      const reconciled = report.reconciliation?.refs?.[id];
+      const directIdentity = design.bindings?.[id] || reconciled ? null : id;
+      const currentIds = unique([
+        design.bindings?.[id],
+        reconciled?.status === 'matched' ? reconciled.id : null,
+        ...(detail?.originalIds ?? []),
+        ...(detail?.expectedIds ?? []),
+        directIdentity,
+      ]);
+      const loaded = currentIds.map(candidate => index.refById.get(candidate)).filter(Boolean);
+      currentReferences.set(id, loaded);
+      const current = loaded[0];
+      return {
+        selectionId: id,
+        reference: current ?? originalRef(catalog, design, id),
+        baselineSelection: true,
+        currentLabel: loaded.length > 1
+          ? `${loaded.length} current routes · inspect the source evidence below`
+          : current ? null : 'Not present in the current scan',
+      };
+    })
+    .filter(item => item.reference);
+  const dependencyVerification = renderDependencyComparison(dependencyComparisonRows(verifiedReferences, {
+    design,
+    titleOf: id => nodeTitle(catalog, id, design),
+    verificationResults: report.results ?? [],
+    reconciliation: report.reconciliation,
+  }), {
+    caption: 'Dependency verification',
+    showVerification: true,
+    actionAttributes: row => row.verification.resultId
+      ? { 'data-design-reference-result': row.verification.resultId } : null,
+    evidenceHtml: row => {
+      const references = currentReferences.get(row.id) ?? [];
+      if (!references.length)
+        return '<div class="dependency-source">Baseline only · no current source evidence.</div>';
+      const resultId = row.verification.resultId;
+      const evidenceIds = resultById.get(resultId)?.evidenceIds ?? new Set();
+      const linkedBelow = references.filter(ref => evidenceIds.has(ref.id));
+      const shownHere = references.filter(ref => !evidenceIds.has(ref.id));
+      return '<div class="dependency-source">' +
+        (references.length > 1
+          ? '<span class="design-evidence-label">' + references.length + ' current routes found:</span>' : '') +
+        (linkedBelow.length
+          ? '<button type="button" class="text-link" data-result-evidence="' + esc(resultId) + '">View ' +
+            (linkedBelow.length === 1 ? 'this route' : linkedBelow.length + ' routes') + ' in the evidence below</button>' : '') +
+        shownHere.map(ref => evidenceReference(ref, catalog, design)).join('') + '</div>';
+    },
+  });
   const results = (report.results ?? []).length
     ? '<ol class="design-result-list">' + [...report.results].sort(pendingFirst).map(item =>
       '<li><button type="button" class="design-result-main" data-design-result="' + esc(item.id) + '"><span class="design-change-state ' +
@@ -445,7 +497,7 @@ export function designReportHtml(report, design, catalog) {
       ? '<button type="button" class="button" data-design-action="confirm-repository">Review repository match</button>' : '') +
     (verdict.status !== 'verified' && report.reconciliation?.compatible !== false
       ? '<button type="button" class="button" data-design-action="follow-up">Generate follow-up prompt</button>' : '') +
-    results + acceptanceHtml + reproducibilityHtml + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
+    dependencyVerification + results + acceptanceHtml + reproducibilityHtml + assessments + (report.executions?.length ? '<details><summary>Recorded test executions (' +
       report.executions.length + ')</summary>' + report.executions.map(run => '<p><code>' + esc(run.command) +
       '</code> · ' + esc(words(run.status)) + ' · ' + esc(run.scope) + ' scope' +
       (run.staleRuleIds?.length ? ' · Rule evidence needs review: ' + esc(run.staleRuleIds.join(', ')) : '') +
@@ -490,10 +542,10 @@ export function designReconciliationHtml(report, catalog, visible) {
     '<p>Choose a conservative current match, then verify again.</p>' +
     unresolved.map(({ id, kind, item }) => '<label><span>' + esc(id) + '<small>' +
       esc(item.detail) + '</small></span><input type="search" data-design-reconciliation-search="' + esc(id) +
-      '" data-reconciliation-kind="' + esc(kind) + '" placeholder="Search the repository for a replacement">' +
+      '" aria-label="Find a replacement for ' + esc(id) + '" data-reconciliation-kind="' + esc(kind) + '" placeholder="Search the repository for a replacement">' +
       '<small data-design-reconciliation-status="' + esc(id) + '">' +
       (item.candidates?.length ? item.candidates.length + ' identified candidates are shown first.' : 'Loaded candidates are shown below.') + '</small>' +
-      '<select data-design-binding="' + esc(id) +
+      '<select aria-label="Choose ' + esc(kind) + ' to replace ' + esc(id) + '" data-design-binding="' + esc(id) +
       '"><option value="">Choose ' + kind + '</option>' + ordered(kind === 'node' ? nodeChoices : refChoices, item.candidates)
         .map(option => '<option value="' + esc(option.id) + '">' +
           (item.candidates?.includes(option.id) ? 'Suggested match · ' : '') + esc(option.label) + '</option>').join('') +
@@ -932,7 +984,7 @@ export async function mountDesignEditor(host, options) {
     const connectionBrowser = '<details class="design-connection-browser"' + (edgeQuery ? ' open' : '') +
       '><summary>Browse connections · ' + matchingEdges.length +
       (current.hiddenEdges ? ' (' + current.hiddenEdges + ' omitted from canvas)' : '') + '</summary>' +
-      '<label>' + icon('search', 13) + '<input data-design-edge-filter value="' + esc(edgeFilter) +
+      '<label>' + icon('search', 13) + '<input data-design-edge-filter aria-label="Find an operation or endpoint" value="' + esc(edgeFilter) +
       '" placeholder="Find an operation or endpoint"></label><ol>' + matchingEdges.slice(0, edgeLimit).map(item =>
         '<li><button type="button" data-design-browse-edge="' + esc(item.id) + '"><strong>' +
         esc(nodeTitle(catalog, item.sourceId, design)) + ' → ' + esc(nodeTitle(catalog, item.targetId, design)) +
@@ -960,7 +1012,7 @@ export async function mountDesignEditor(host, options) {
         ', but still needs decisions:</strong><ul>' + readiness.map(item => '<li>' + esc(item) + '</li>').join('') + '</ul></aside>'
       : '';
     const inspectorHtml = selectedNode ? nodeInspector(selectedNode, design, model().nodes) : selectedEdge
-      ? designReferenceInspector(selectedEdge, catalog, design, referenceSelectionFor(selectedEdge))
+      ? designReferenceInspector(selectedEdge, catalog, design, referenceSelectionFor(selectedEdge), report)
       : '<section class="design-inspector-block"><h3>Proposed changes</h3>' + changesList(design, catalog) + '</section>';
     const sidebarLead = selectedNode || selectedEdge ? inspectorHtml + intentHtml : intentHtml + inspectorHtml;
     const selectionLabel = selectedNode?.name || selectedNode?.path || selectedEdge?.operation || 'Design';
@@ -1004,7 +1056,7 @@ export async function mountDesignEditor(host, options) {
       '<button type="button" class="button" data-design-action="add-module">' + icon('box', 14) + 'Add module</button>' +
       '<button type="button" class="button" data-design-action="combine-modules">Combine modules</button>' +
       '<button type="button" class="button" data-design-action="add-dependency">' + icon('arrow-right', 14) + 'Add dependency</button>' +
-      '<label class="design-search">' + icon('search', 14) + '<input data-design-filter value="' + esc(filter) +
+      '<label class="design-search">' + icon('search', 14) + '<input data-design-filter aria-label="Find a module" value="' + esc(filter) +
       '" placeholder="Find a module" aria-describedby="design-search-help"></label><button type="button" class="button" data-design-action="rescan">' +
       icon('refresh-cw', 14) + 'Rescan & verify</button><button type="button" class="button" data-design-action="review-changes">' +
       icon('list-checks', 14) + 'Review changes</button><div class="design-handoff"><select aria-label="Prompt purpose" data-design-purpose>' +
@@ -1402,20 +1454,23 @@ export async function mountDesignEditor(host, options) {
       throw new Error('Add or cancel the open architectural change before saving, opening another design, or generating a prompt.');
   }
 
+  async function openDocument(native, file) {
+    requireClosedChangeForm();
+    const opened = await withCompatibilityCheck(() => native ? session.open() : session.importFile(file));
+    if (!opened) return;
+    restoreEditorState();
+    render();
+    await extendCatalog();
+    await verifyActiveDesign();
+  }
+
   async function action(name) {
     if (name === 'new') {
       requireClosedChangeForm();
       if (session.replace(newDesign(catalog, (catalog.repository?.name ?? 'Repository') + ' architecture'))) {
         restoreEditorState(); render();
       }
-    } else if (name === 'open') {
-      requireClosedChangeForm();
-      if (await withCompatibilityCheck(() => session.open())) { restoreEditorState(); await extendCatalog(); await verifyActiveDesign(); }
-    }
-    else if (name === 'import') {
-      requireClosedChangeForm();
-      if (await withCompatibilityCheck(() => session.importFile())) { restoreEditorState(); await extendCatalog(); await verifyActiveDesign(); }
-    }
+    } else if (name === 'open' || name === 'import') return openDocument(name === 'open');
     else if (name === 'save') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(false)) { prompt = ''; agentRequest = ''; render(); } }
     else if (name === 'save-as') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.save(true)) { clearDerived(); render(); } }
     else if (name === 'duplicate') { requireClosedChangeForm(); commitPendingEditorFields(); if (await session.duplicate()) { restoreEditorState(); render(); } }
@@ -1579,7 +1634,9 @@ export async function mountDesignEditor(host, options) {
     }
   }
 
-  const onClick = async event => {
+  const onClick = event => keepKeyboardFocus(event, host, () => activate(event))
+    .catch(error => options.onNotice?.(error.message));
+  const activate = async event => {
     selectionGeneration++;
     const operation = event.target.closest('[data-plan-id]');
     if (operation) {
@@ -1692,9 +1749,9 @@ export async function mountDesignEditor(host, options) {
       } else options.onNotice?.('No internal reference detail is available in this area yet.');
       return;
     }
-    const item = event.target.closest('[data-design-select-edge]');
+    const item = event.target.closest('[data-design-edge]');
     if (item) {
-      selectedEdgeId = item.dataset.designSelectEdge;
+      selectedEdgeId = item.dataset.designEdge;
       selectedNodeId = '';
       render();
       revealSelectionInspector();
@@ -1732,6 +1789,19 @@ export async function mountDesignEditor(host, options) {
     if (revert) mutate(design => {
       design.changes = design.changes.filter(change => change.id !== revert.dataset.designRevert);
     });
+    const evidenceLink = event.target.closest('[data-result-evidence]');
+    if (evidenceLink) {
+      const result = host.querySelector('[data-design-result="' + CSS.escape(evidenceLink.dataset.resultEvidence) + '"]');
+      const target = result?.closest('li')?.querySelector('[data-design-source]') ?? result;
+      target?.focus();
+      target?.scrollIntoView({ block: 'center' });
+      return;
+    }
+    const referenceResult = event.target.closest('[data-design-reference-result]');
+    if (referenceResult?.dataset.designReferenceResult) {
+      host.querySelector('[data-design-result="' + CSS.escape(referenceResult.dataset.designReferenceResult) + '"]')?.click();
+      return;
+    }
     const resultButton = event.target.closest('[data-design-result]');
     if (resultButton) {
       const id = resultButton.dataset.designResult;
@@ -2322,6 +2392,8 @@ export async function mountDesignEditor(host, options) {
     hasUnsavedChanges: () => session.dirty || popoverModified(),
     dismissForm: () => closePopover(false),
     getDesign: () => clone(session.doc),
+    importFile: file => openDocument(false, file),
+    getComparisonPlan: () => session.doc ? { design: session.doc, comparisonReport: report } : null,
     startModule(initial = {}) {
       if (!session.doc)
         session.replace(newDesign(catalog, (catalog.repository?.name ?? 'Repository') + ' architecture'), '', false);

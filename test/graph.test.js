@@ -10,6 +10,7 @@ import {
   graphSelectionId,
   layoutDirectedGraph,
   projectGraph,
+  projectViewport,
 } from '../src/web/graph.js';
 
 test('horizontal dependency curves retain rounded geometry, direction and parallel lanes', () => {
@@ -57,6 +58,26 @@ const analysis = {
 };
 const webNodeId = 'directory:src%2Fweb';
 const serverNodeId = 'directory:src%2Fserver';
+
+test('selection reuses the visible projection but still reaches omitted targets and fresh facts', () => {
+  const idx = buildIndex(snapshot, analysis);
+  const options = { snapshot, analysis, idx, focus: idx.root, mode: 'structural', maxNodes: 1, pinId: 'repository' };
+  const overview = projectViewport(options);
+  const visible = { ...options, pinId: overview.graph.nodes[0].id };
+  assert.equal(projectViewport(visible, overview), overview);
+  assert.deepEqual(projectGraph(visible), overview.graph);
+  const unseen = { ...options, pinId: overview.graph.omittedNodes[0].id };
+  const pinned = projectViewport(unseen, overview);
+  assert.equal(pinned.graph.nodes[0].id, unseen.pinId);
+  assert.deepEqual(projectViewport(options, pinned).graph, overview.graph);
+  assert.notEqual(projectViewport({ ...options, idx: buildIndex(snapshot, analysis) }, overview), overview);
+  const full = { ...options, maxNodes: 8 };
+  const connections = projectViewport(full);
+  const edge = connections.graph.edges[0];
+  for (const pinId of [edge.id, edge.members[0]]) {
+    assert.equal(projectViewport({ ...full, pinId }, connections), connections);
+  }
+});
 
 test('API expectations do not invent provider edges and aggregates retain mixed side coverage', () => {
   const base = analysis.relationships[0];

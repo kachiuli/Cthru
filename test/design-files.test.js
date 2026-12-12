@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { designFileText, newDesign } from '../src/design/document.js';
 import { createDesignFiles } from '../src/web/design-files.js';
@@ -12,6 +15,26 @@ function file(name, text = '') {
     },
   };
 }
+function diskFile(filename) {
+  const handle = {
+    name: path.basename(filename),
+    async getFile() {
+      const text = await readFile(filename, 'utf8').catch(error => error.code === 'ENOENT' ? '' : Promise.reject(error));
+      const info = await stat(filename).catch(error => error.code === 'ENOENT' ? { size: 0 } : Promise.reject(error));
+      return { name: this.name, size: info.size, text: async () => text };
+    },
+    async isSameEntry(other) { return other?.filename === filename; },
+    async createWritable() {
+      let next = '';
+      return {
+        write: async value => { next = String(value); },
+        close: async () => { await writeFile(filename, next); },
+      };
+    },
+    filename,
+  };
+  return handle;
+}
 function platform() {
   const storage = new Map();
   return {
@@ -23,6 +46,78 @@ function platform() {
   };
 }
 const catalog = { repository:{name:'Checkout', anchor:'fixture'}, snapshotRevision:'revision:one' };
+
+test('upload fallback resolves when a browser closes the chooser without a cancel event', async () => {
+  const browser = platform();
+  delete browser.showOpenFilePicker;
+  const listeners = new Map();
+  browser.addEventListener = (name, listener) => listeners.set(name, listener);
+  browser.removeEventListener = (name, listener) => {
+    if (listeners.get(name) === listener) listeners.delete(name);
+  };
+  const input = {
+    files: [],
+    click() { listeners.get('focus')?.(); },
+    remove() {},
+  };
+  browser.document = {
+    body: { append() {} },
+    createElement: () => input,
+  };
+  const session = createDesignFiles('cancelled-upload', { platform: browser });
+  const outcome = await Promise.race([
+    session.importFile(),
+    new Promise(resolve => setTimeout(() => resolve('hung'), 50)),
+  ]);
+  assert.equal(outcome, false);
+  session.dispose();
+});
+
+test('native handles round-trip on disk, detect external edits and preserve the current draft on cancel', async t => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-files-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const original = diskFile(path.join(folder, 'Checkout.cthru.json'));
+  const alternative = diskFile(path.join(folder, 'Checkout-alternative.cthru.json'));
+  const browser = platform();
+  browser.file = original;
+  const session = createDesignFiles('disk-backed', { platform: browser });
+  session.replace(newDesign(catalog, 'Checkout disk design'));
+  assert.equal(await session.save(), true);
+  assert.equal(JSON.parse(await readFile(original.filename, 'utf8')).name, 'Checkout disk design');
+
+  session.edit(design => { design.intent.notes = 'Keep the receipt path direct.'; });
+  await writeFile(original.filename, designFileText(newDesign(catalog, 'External edit')));
+  await assert.rejects(session.save(), /changed outside Cthru/);
+  assert.equal(session.doc.intent.notes, 'Keep the receipt path direct.');
+  assert.equal(session.dirty, true);
+
+  browser.showSaveFilePicker = async () => alternative;
+  assert.equal(await session.save(true), true);
+  assert.equal(JSON.parse(await readFile(alternative.filename, 'utf8')).intent.notes, 'Keep the receipt path direct.');
+  session.edit(design => { design.intent.questions = 'Who owns retries?'; });
+  browser.showSaveFilePicker = async () => { throw new DOMException('cancelled', 'AbortError'); };
+  assert.equal(await session.save(true), false);
+  assert.equal(session.doc.intent.questions, 'Who owns retries?');
+  assert.equal(session.dirty, true);
+  session.dispose();
+});
+
+test('suggested native filenames remain readable and valid on Windows', async () => {
+  const browser = platform();
+  browser.file = file('Selected.cthru.json');
+  const suggestions = [];
+  browser.showSaveFilePicker = async options => {
+    suggestions.push(options.suggestedName);
+    return browser.file;
+  };
+  const session = createDesignFiles('portable-name', { platform: browser });
+  session.replace(newDesign(catalog, 'CON'));
+  await session.save();
+  session.replace(newDesign(catalog, 'Shello 日本 <plan>'));
+  await session.save();
+  assert.deepEqual(suggestions, ['_CON.cthru.json', 'Shello 日本 -plan-.cthru.json']);
+  session.dispose();
+});
 
 test('drafts retain notes, choices and layout across restart, save-as and failed file operations', async () => {
   const browser = platform();

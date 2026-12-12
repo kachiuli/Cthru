@@ -1,5 +1,38 @@
 # Cthru verification
 
+## Guided exploration, comparison and named projects · December 11, 2026
+
+Started from `8fdce1d07ec01240ae46d3cd5b59d9f4a5cf6a49`. The Windows runs used the working tree committed as `8e150c1649b6d319127d79f1dc4084d212b01811`, including scanner commit `945638a` (`workspace-scan-v19`). Node 24.18.1, TypeScript 5.9.3. No dependency changes.
+
+- `npm test` built the production browser bundle and passed 519 of 520 tests on Windows. The symlink test was skipped for permissions. `npm run typecheck` for the configured subset, `npm ls --depth=0` and `git diff --check` passed.
+- In an isolated Linux copy under WSL, `npm ci`, build and typecheck succeeded and all 519 then-current tests passed, including the symlink test. After the last swapped-ID fix, `node --test test/dependency-comparison.test.js test/design-editor.test.js test/inspector-contracts.test.js` passed 86/86 on both Linux and Windows.
+- `node scripts/check-map-history-browser.mjs` and `node scripts/check-design-browser.mjs` passed in headless Chrome on Windows. The first exercised keyboard navigation from the welcome screen, focus after search and view changes, opening a design copy from the map, and controls at narrow widths. It inspected accessible names on six screens and checked that browser zoom shortcuts were available. The viewport tests emulate narrow screens. They do not measure assistive technology usability or physical device behaviour.
+- Checkout redirected only `submitOrder`, kept `readReceipt` direct, restored a saved draft after restart and verified both operations after implementation. Restoring the old order import caused drift. A separate failed receipt assertion appeared in the follow-up with its case and command even though the direct import remained. Chrome saved and reopened a real browser-managed file and protected external changes. The harness supplies the file handle in place of the operating system picker. It also exercises downloads and file input. The picker window, macOS and Linux browsers remain untested.
+
+### Corrections and performance
+
+A conflicting saved import could appear on an unrelated current row. With two operations exchanging scanner IDs, both rows could appear conflicting. Separate saved and live indexes now follow the matched operation. A redirect with both routes present offers evidence for each. Missing identities keep their original evidence separate from current sources. A fresh report can supply verification in the map. A stored checkpoint alone cannot.
+
+On a previously saved 4,157-file snapshot, compare eight visible selections on a structural overview with 14 visible nodes and 564 omitted. For each selection, `projectViewport` returned a graph deeply equal to a fresh `projectGraph` result. Seven timing samples gave a median of 167 ms to reconstruct all eight vs under 0.01 ms to reuse an existing projection (500 batches per lookup sample). This measures only graph preparation. It excludes initial projection, source loading, layout, painting and other interaction costs. An omitted selection, changed facts or different filters can require rebuilding. Relative to `8fdce1d`, this pass added 595 net source lines and 607 net test and browser-check lines by raw Git line count. These include whitespace and comments, unlike the earlier token counts. There is no project-wide 100× speedup or 50% reduction claim.
+
+### Read-only Shello scan
+
+The full local checkout at `bf1f67d462702e6178d5928a4e19798ceb494672` was clean before and after, 28 commits behind its local tracking branch. Use a fresh `CTHRU_WORKSPACE` outside the subject and an unused `CTHRU_PORT`, then run `node src/cli.js scan "<checkout>" --budget-mib 128 --scope "**"`. Scan time was 18,086 ms, with 19,159 ms elapsed for the command. No subject code, installs or tests ran.
+
+| Measure | Previous v18 run | v19 |
+|---|---:|---:|
+| Inventoried / parsed / inventory only | 4,157 / 2,292 / 1,865 | 4,157 / 2,292 / 1,865 |
+| Parsed bytes | 61,783,338 | 61,783,338 |
+| Excluded, partial, reused, skipped for limits or errors | 0 each | 0 each |
+| Resolved internal references | 13,046 | 13,044 |
+| Unresolved internal references, including workspace targets | 26 | 28 |
+| Missing configuration context | 550 | 247 |
+| Computed references | 84 | 84 |
+| External references | 3,941 | 4,244 |
+| Uncertain execution, overlapping other categories | 18 | 14 |
+
+Named TypeScript projects supply context for another 303 references. Two extensionless ESM references now show an unresolved target under their actual NodeNext test project. Of the other 26 unresolved internal references, 24 have no matching file in the inventory and two use unexported workspace subpaths. Some test files still lack a project, and a package-based configuration is unavailable. The map remains incomplete. These results describe the local checkout only.
+
 ## Browser workflow and evidence corrections · December 11, 2026
 
 Tested the working tree on `156fb8a` committed as `6afd453e4c6295ec00dc610cde43bdbf947a825c`. Windows, Node 24.18.1 and TypeScript 5.9.3. This pass uses `workspace-scan-v18`. Earlier performance figures below belong to the prior scanner.

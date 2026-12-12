@@ -34,7 +34,11 @@ For a remote coding environment, use an authorized port forward or run Cthru and
 
 ## A useful first session
 
-Choose **Try Checkout · Sample** in the repository picker to explore the bundled example. To start in Design, run `node src/cli.js viewer examples/checkout/subject --view design`. Open the [unfinished Checkout design](examples/checkout/unfinished.cthru.json), inspect the two Checkout → Storage imports and finish the route through Order Service. The [design walkthrough](docs/design-workflow.md) covers saving alternatives, handing a file to an agent and checking for drift.
+Choose **Try Checkout · Sample** in the repository picker. On the map, choose **Checkout walkthrough** → **Show the two imports**. Follow `readReceipt` to its source, then choose **Keep selected direct** in Design. Redirect only `submitOrder` through Order Service. Compare the current and proposed routes for each operation and check the evidence again after implementation.
+
+To resume a plan from the map, choose **Open design**, select the [unfinished Checkout design](examples/checkout/unfinished.cthru.json) and use the local `examples/checkout/subject` path. This opens a copy. Inside Design, **Open** can keep a connection to the file in supported browsers. The [design walkthrough](docs/design-workflow.md) covers alternatives, handoff and drift.
+
+On your own map, **Start here** offers three starting points for exploring, designing and verifying. Try this on Cthru itself.
 
 1. On Cthru’s own map, choose **Search repository** and enter `extractReferences`. Select the function in `src/scanner.js` to see its declaration and source.
 2. Open **Static analysis** to inspect dependencies for that selection. To explore another file, return to **Architecture map** and use the breadcrumbs or search.
