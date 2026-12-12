@@ -3,27 +3,9 @@
 /** @typedef {{id?: string, kind?: string, title?: string, record?: AgentSelectionRecord}} AgentSelection */
 /** @typedef {{root: string, name: string, revision?: string}} AgentSnapshot */
 
-/** @param {string} root */
-export const isWindowsRepository = root => /^[A-Za-z]:|^\\\\/.test(root);
+import { cliCommand, isWindowsRepository, quoted, shellLiteral } from '../agent-command.js';
 
-/** @param {unknown} value @param {boolean} windows */
-export function shellLiteral(value, windows) {
-  return "'" + String(value).replaceAll("'", windows ? "''" : "'\\''") + "'";
-}
-
-/** @param {unknown} value @param {boolean} windows */
-function quoted(value, windows) {
-  const text = String(value);
-  if (/^[\w.:/%@+~-]+$/.test(text)) return JSON.stringify(text);
-  return shellLiteral(text, windows);
-}
-
-/** @param {AgentViewer} viewer @param {boolean} windows */
-export function cliCommand(viewer, windows) {
-  return typeof viewer.cliPath === 'string' && viewer.cliPath
-    ? `node ${shellLiteral(viewer.cliPath, windows)}`
-    : 'cthru';
-}
+export { cliCommand, isWindowsRepository, shellLiteral } from '../agent-command.js';
 
 /** @param {readonly unknown[] | null | undefined} values */
 const uniqueIds = (values) => [
@@ -103,7 +85,7 @@ export function prepareAgentRequest(item, snapshot, viewer = {}, goal = 'explana
   }
   const investigatingConnection = ['edge', 'connection', 'relationship', 'external', 'unresolved'].includes(kind);
   const task = goal === 'contract' || investigatingConnection
-    ? 'Trace one communication operation in this selection. Establish what each endpoint actually sends, expects, handles or returns. Attribute each observation to its file or function. An import alone establishes a source dependency.'
+    ? 'Trace one communication operation in this selection. Establish what each endpoint actually sends, expects, handles or returns. Attribute each observation to its file or function. Distinguish tests and tooling from application paths. Identify unconfirmed hops. An import alone establishes a source dependency.'
     : kind === 'repository'
     ? 'Orient a newcomer. Explain the main applications and services, then trace one representative user action through its concrete handlers. Leave other areas for later investigation.'
     : kind === 'symbol'

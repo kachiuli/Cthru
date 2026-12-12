@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { scanRepository, workingTreeRevision } from '../analysis/scanner.js';
+import { parseFactsFingerprint } from '../scanner.js';
 import { markAgentAnalysisStale, repositoryId } from './agent-analysis.js';
 import { effectiveScanSettings, scannerOptions } from './scan-settings.js';
 import { checkoutDirectory, readSavedCheckout, readWorkspaceRules } from './workspace.js';
@@ -23,7 +24,14 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
   if (header.errors.length) throw invalid(header.errors.join('\n'));
   const { settings: selectedSettings, sources } = effectiveScanSettings(settings, header, saved?.snapshot?.scanSettings);
   const started = performance.now();
-  const snapshot = await scanRepository(root, scannerOptions(selectedSettings));
+  const options = scannerOptions(selectedSettings);
+  // Inventory fingerprints include scanner version, limits, scope and every file.
+  // Always reload policy from disk, even when we can reuse the syntax facts.
+  const reuse = operation === 'instructions' && saved?.snapshot?.inventoryRevision &&
+    saved.snapshot.parseFactsFingerprint &&
+    saved.snapshot.parseFactsFingerprint === parseFactsFingerprint(saved.snapshot.files,saved.snapshot.edges) &&
+    saved.snapshot.inventoryRevision === await workingTreeRevision(root, {...options, verifyInventory:true});
+  const snapshot = reuse ? saved.snapshot : await scanRepository(root, options);
   snapshot.scanSettings = selectedSettings;
   snapshot.scanSettingsSource = sources;
   snapshot.scanElapsedMs = Math.round(performance.now() - started);
@@ -49,7 +57,8 @@ export async function preparePotetoContext(operation, requestedRoot, settings = 
     ? markAgentAnalysisStale(saved.agentAnalysis, snapshot, rulesForFreshness, saved.snapshot)
     : undefined;
   const baseline = ['check','review'].includes(operation) ? await readSnapshotBaseline(snapshot) : null;
-  return { root, snapshot, project: portable.profile, rules: operation === 'design' ? rulesForFreshness : activeRules, localRules: local.rules, baseline,
+  return { root, snapshot, reusedSnapshot: Boolean(reuse), project: portable.profile, rules: operation === 'design' ? rulesForFreshness : activeRules, localRules: local.rules, baseline,
+    checkLocalRules: operation === 'instructions' && !portable.present && Boolean(saved),
     ...(operation === 'design' && { stateRevision: saved?.stateRevision ?? null, verificationRuns: saved?.verificationRuns ?? [] }),
     localErrors: local.ruleErrors, agentAnalysis,
     repositoryId: repositoryId(snapshot) };
@@ -70,7 +79,7 @@ export async function runPotetoOperation(operation, context, options = {}) {
     case 'instructions': {
       const paths = options.paths ?? [options.path];
       const results = instructionsForPaths(context.snapshot, context.rules, paths, options.task);
-      return { ...common, source: context.project ? 'project' : 'workspace-preview', authority: context.project?.authority ?? [],
+      return { ...common, reusedSnapshot:context.reusedSnapshot, source: context.project ? 'project' : 'workspace-preview', authority: context.project?.authority ?? [],
         workspaceWarnings: context.project ? [] : context.localErrors,
         ...(paths.length === 1 ? results[0] : { task: options.task, results }) };
     }
@@ -112,6 +121,14 @@ export async function confirmPotetoRevision(context) {
   const current = await workingTreeRevision(context.root, scannerOptions(context.snapshot.scanSettings));
   if (current !== context.snapshot.revision)
     throw Object.assign(new Error('Checkout changed during evaluation. Retry against the current files.'), {code:'SNAPSHOT_STALE',status:409});
+  if (context.checkLocalRules) {
+    const folder = path.join(checkoutDirectory(context.root), 'rules');
+    const next = await readWorkspaceRules(folder, context.snapshot, context.localRules, null);
+    const definitions = rules => rules.map(entry => [entry.name, entry.raw, entry.diskRaw, entry.stale]);
+    if (JSON.stringify([definitions(next.rules), next.ruleErrors]) !==
+        JSON.stringify([definitions(context.localRules), context.localErrors]))
+      throw Object.assign(new Error('Workspace rules changed. Request instructions again.'), {code:'RULES_STALE',status:409});
+  }
 }
 
 export async function projectMaintenance(state, options = {}) {

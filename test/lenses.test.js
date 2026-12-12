@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildIndex } from '../src/web/items.js';
-import { renderLens } from '../src/web/lenses.js';
+import { renderLens, gapReview } from '../src/web/lenses.js';
 import { inspector } from '../src/web/inspector.js';
 import { queryWorkspace, workspaceMetadata } from '../src/server/query.js';
 
@@ -57,6 +57,36 @@ test('reviewing gaps counts each import once, including workspace references and
   assert.doesNotMatch(config, /missing-0/);
   assert.match(lens({ resolution: 'config', filter: 'missing-0' }), /No matches in this selection/);
   assert.match(lens({ resolution: 'all', pages: { edges: 2 } }), /81–112 of 112 matched/);
+});
+
+test('reviewing a locked test dependency preserves uncertainty and reopens on changed evidence', t => {
+  const {view, idx} = fixture();
+  const storage = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(() => before ? Object.defineProperty(globalThis, 'localStorage', before) : delete globalThis.localStorage);
+  Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{
+    setItem:(id,v) => storage.set(id,v), getItem:id => storage.get(id), removeItem:id => storage.delete(id),
+  }});
+  const record = view.snapshot.edges[0];
+  const source = idx.files.get(record.sourceId);
+  source.reviewHash = 'first';
+  Object.assign(record, {resolution:'external', targetId:null, externalKind:'locked-ancestor-package',
+    configurationContextIncomplete:true, declaredIn:'package.json', reason:'no-importer-config'});
+  const get = () => gapReview(view,idx,[record]);
+  get().save('Checked the test manifest');
+  const html = renderLens(view,'Static analysis',idx.root,idx,{resolution:'config'});
+  assert.match(html,/Checked the test manifest/);
+  assert.match(html,/matched in pnpm-lock.yaml/);
+  assert.match(html,/Needs review · 1/);
+  view.stateRevision = 'later';
+  assert.equal(get().note,'Checked the test manifest');
+  source.reviewHash = 'updated';
+  assert.equal(get().note,undefined);
+  view.rules[0].evaluation.scope.push({fileId:source.id,status:'applies'});
+  view.verificationRuleFingerprints = {'handler-rule':'v1'};
+  get().save('Reviewed again');
+  view.verificationRuleFingerprints['handler-rule'] = 'v2';
+  assert.equal(get().note,undefined);
 });
 
 test('lens pages and searches cover every selected file and import', () => {
@@ -337,4 +367,29 @@ test('focused Verification freshness follows only the selected rule in a multi-r
 
   view.verificationRuns[0].staleRuleIds = ['verification-rule'];
   assert.match(render(), /Linked rule changed/);
+});
+
+test('Verification lens keeps a compact exact-node execution visible for a large area', () => {
+  const { view, idx, client } = fixture();
+  view.verificationRuns = [{
+    id: 'verification:large-client',
+    status: 'passed',
+    command: 'node client-check.mjs',
+    snapshotRevision: view.snapshot.revision,
+    importedAt: '2026-12-12T10:00:00Z',
+    scope: {
+      kind: 'files',
+      nodeId: client,
+      memberCount: 630,
+      membershipFingerprint: 'sha256:' + 'a'.repeat(64),
+      fileIds: [],
+      ruleIds: [],
+      label: 'Client application',
+    },
+    testCases: [],
+  }];
+  const html = renderLens(view, 'Verification', idx.getAny(client), idx);
+  assert.match(html, /node client-check\.mjs/);
+  assert.match(html, /Client application · 630 files/);
+  assert.match(html, /Exact node scope · 630 files/);
 });

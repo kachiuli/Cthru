@@ -177,6 +177,13 @@
   font-size: 12px;
   line-height: 1.45;
 }
+.inspector-dependency-controls { display:grid; gap:7px; margin:10px 0; }
+.inspector-dependency-controls>label { display:flex; align-items:center; gap:6px; padding:5px 7px; border:1px solid var(--line); border-radius:6px; }
+.inspector-dependency-controls input { width:100%; min-width:0; border:0; outline:0; background:transparent; font:inherit; }
+.inspector-dependency-controls>div { display:flex; align-items:center; justify-content:space-between; gap:7px; }
+.inspector-dependency-controls span { color:var(--muted); font-size:11px; text-align:center; }
+.dependency-purpose { display:block; margin-top:4px; color:var(--muted); font-size:11px; }
+.dependency-counts { margin:8px 0; color:#4d5060; font-size:11px; font-weight:650; }
 .agent-assessment {
   margin-top: 8px;
   padding: 11px 12px;

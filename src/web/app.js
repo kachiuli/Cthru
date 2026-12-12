@@ -10,6 +10,8 @@ import './user-guide.css';
 import './design-editor.css';
 import { selectionFragment } from '../viewer-link.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
+import { unpackEdges } from '../browser-transfer.js';
+import { sourcePurpose, purposeNames } from '../source-purpose.js';
 import {
   captureMapViewState,
   mapHistoryEntry,
@@ -33,8 +35,8 @@ import {
   applyBrowserDetail,
   prefersSemanticMode,
 } from './items.js';
-import { inspector } from './inspector.js';
-import { renderRules, openRuleEditor, ruleSelection } from './rule-view.js';
+import { inspector, moveInspectorDependencyPage, setInspectorDependencyFilter } from './inspector.js';
+import { renderRules, openRuleEditor, ruleSelection, renderRuleArchivePreview } from './rule-view.js';
 import { openDeliveryPreview } from './poteto-delivery.js';
 import { renderLens } from './lenses.js';
 import { prepareAgentRequest } from './agent-request.js';
@@ -45,7 +47,7 @@ import { checkoutConnection, firstTask, isCheckoutSample, welcome } from './gett
 import { renderUserGuide } from './user-guide.js';
 import { openWorkflowTrace } from './workflow-trace.js';
 import { openChangeReview } from './change-review.js';
-import { dependencySourceReferenceId } from '../dependency-description.js';
+import { dependencySourceReferenceId, dependencyBundleCountLabel, dependencyBindingNames } from '../dependency-description.js';
 import { openRepository } from './open-repository.js';
 import { releaseDesign, permitCheckoutChange, showDesignEditor, dismissDesignForm, activeDesignContext, designStatus } from './design-host.js';
 import {
@@ -75,6 +77,11 @@ const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
 let lensPages = {};
+let sourceFilter = 'application';
+let lensTimer;
+let gapGroup = '';
+const gapActions = new Map();
+let declarationMatch;
 let resolutionFilter = '';
 let ruleDependencyPages = {};
 let lensRuleId = '';
@@ -140,6 +147,7 @@ function captureMapState() {
     selection: selected,
     graphMode,
     allAreas,
+    purpose:sourceFilter,
     includeExternal,
     neighborhoodId,
     graphNodeLimit,
@@ -171,6 +179,13 @@ function replaceMapHistoryState(url = location.href) {
       session: mapHistorySession,
       depth: current?.depth ?? 0,
       map: captureMapState(),
+      lens: cats.includes(page) ? {
+        gapGroup,
+        page, repositoryId:view.repositoryId, revision:view.snapshot.revision,
+        filter, pages:lensPages, scroll:window.scrollY,
+        selectedId: document.activeElement?.dataset?.id,
+        resultsScroll: document.querySelector('.lens-results')?.scrollTop,
+      } : null,
     }),
     '',
     url
@@ -234,6 +249,7 @@ async function restoreMapHistory(map, generation) {
   });
   graphMode = settings.graphMode;
   allAreas = settings.allAreas;
+  sourceFilter = settings.purpose || 'application';
   includeExternal = settings.includeExternal;
   neighborhoodId = settings.neighborhoodId;
   graphNodeLimit = settings.graphNodeLimit;
@@ -268,10 +284,10 @@ async function request(endpoint, data) {
   const response = await fetch(
     '/api/' + endpoint,
     data === undefined
-      ? {}
+      ? {headers:{'X-Cthru-Viewer':'1'}}
       : {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Cthru-Viewer':'1' },
           body: JSON.stringify({
             root: view?.snapshot?.root,
             revision: view?.snapshot?.revision,
@@ -283,9 +299,14 @@ async function request(endpoint, data) {
         }
   );
   const result = await response.json();
+  if (result.snapshot?.edgeRows) {
+    result.snapshot.edges = unpackEdges(result.snapshot.files, result.snapshot.edgeRows);
+    delete result.snapshot.edgeRows;
+  }
   if (!response.ok)
     throw Object.assign(new Error(result.error || 'The request failed.'), {
       code: result.code || 'REQUEST_FAILED',
+      details:result.details,
       status: response.status,
     });
   return result;
@@ -295,6 +316,7 @@ async function workspaceUpdates() {
   const { repositoryId, snapshot, browser } = view;
   const next = await request('updates', { repositoryId, scannedAt: snapshot.scannedAt });
   if (Object.hasOwn(next, 'snapshot')) return next;
+  if (snapshot.openingRoutes && view.stateRevision !== next.stateRevision) return request('browser-state');
   return next.repositoryId === repositoryId && next.snapshotRevision === snapshot.revision
     ? { ...next, snapshot, browser }
     : request('browser-state');
@@ -377,6 +399,7 @@ async function accept(next, reset = false, fragment = '', revealVerification = f
     projectedSelectionId = '';
   }
   if (reset) {
+    gapGroup = '';
     switchedCheckout = '';
     brokenLink = null;
     page = mapPage;
@@ -392,6 +415,7 @@ async function accept(next, reset = false, fragment = '', revealVerification = f
     lensRuleId = '';
     graphMode = view.agentAnalysis?.groups?.length ? 'semantic' : 'structural';
     allAreas = false;
+    sourceFilter = 'application';
     includeExternal = false;
     neighborhoodId = '';
     graphNodeLimit = defaultGraphNodes;
@@ -492,6 +516,9 @@ function restoreMapLink(fragment) {
     ? linkedFocus : source ?? item ?? idx.root;
   selected = item ?? focus;
   allAreas = fields.get('areas') === 'all' || (!fields.has('areas') && Boolean(projectedSelectionId));
+  const purpose = fields.get('purpose');
+  sourceFilter = purpose === 'all' || Object.hasOwn(purposeNames, purpose)
+    ? purpose : projectedSelectionId || isEdge ? 'all' : 'application';
   revealOnDraw = true;
   includeExternal = fields.get('external') === '1' || item?.record?.resolution === 'external';
   graphNodeLimit = Math.max(defaultGraphNodes, Math.min(200, Number(fields.get('limit')) || defaultGraphNodes));
@@ -532,6 +559,7 @@ function syncMapLink() {
     focus: focus.id,
     mode: graphMode,
     areas: allAreas ? 'all' : 'main',
+    purpose: sourceFilter,
     external: includeExternal && '1',
     neighborhood: neighborhoodId,
     limit: graphNodeLimit > defaultGraphNodes && graphNodeLimit,
@@ -1060,6 +1088,10 @@ async function showPotetoAdoptionPreview(ruleId = '') {
 }
 function locate(item, drill, remember = page === mapPage) {
   if (!item) return;
+  if (cats.includes(page)) beginMapHistoryNavigation();
+  const path = item.file?.path ?? item.record?.path;
+  if (path && sourceFilter !== 'all' && sourcePurpose(path) !== sourceFilter)
+    sourceFilter = 'all';
   pendingMapFragment = '';
   brokenLink = null;
   lensRepositoryWide = false;
@@ -1131,10 +1163,37 @@ async function rescanActive(revealVerification = false) {
   }), false, '', revealVerification);
 }
 
+let loadingStatements;
+async function ensureStatements() {
+  const snapshot = view?.snapshot;
+  if (!snapshot?.openingRoutes) return;
+  if (loadingStatements?.snapshot === snapshot) return loadingStatements.promise;
+  const revision = view.stateRevision;
+  const promise = request('browser-edges', {scannedAt:snapshot.scannedAt}).then(table => {
+    if (snapshot !== view?.snapshot || revision !== view.stateRevision)
+      throw new Error('The map changed while opening dependencies. Select the area again.');
+    snapshot.edges = unpackEdges(snapshot.files, table);
+    delete snapshot.openingRoutes;
+    idx = buildIndex(snapshot, view.agentAnalysis);
+    selected = focus = idx.root;
+    lastProjection = null;
+    currentGraph = projectCurrentGraph();
+  }).finally(() => {
+    if (loadingStatements?.snapshot === snapshot) loadingStatements = null;
+  });
+  loadingStatements = {snapshot, promise};
+  return promise;
+}
+
 async function act(el) {
   const generation = ++actionGeneration;
   restoringMapHistory = false;
   const { action: a, id, kind } = el.dataset;
+  if (view?.snapshot?.openingRoutes && !['open','rescan','refresh','mobile','close','user-guide',
+    'graph-zoom-out','graph-zoom-in','graph-fit','graph-read','toggle-totals','expand-map'].includes(a)) {
+    await ensureStatements();
+    if (generation !== actionGeneration) return;
+  }
   if (['page', 'retry-link', 'locate', 'select'].includes(a) && !allowWorkspaceChange()) return;
   let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (!item && a === 'locate') item = await ensureIndexedItem(kind, id);
@@ -1189,6 +1248,22 @@ async function act(el) {
     return resumeTask(id);
   }
   if (a === 'scan-settings') return showScanSettings();
+  if (a === 'inspector-dependency-page') {
+    moveInspectorDependencyPage(id, kind);
+    render();
+    document.querySelector('[data-inspector-dependency-filter]')?.focus({preventScroll:true});
+    return;
+  }
+  if (a === 'scan-full') {
+    if (!allowWorkspaceChange()) return;
+    const {snapshot} = view;
+    const budgetMiB = snapshot.coverage.recommendedBudgetMiB;
+    el.disabled = true;
+    try {
+      await accept(await request('open', {path:snapshot.root, scanSettings:{...snapshot.scanSettings, budgetMiB}}));
+    } finally { el.disabled = false; }
+    return;
+  }
   if (a === 'start-understand') {
     const areas = currentGraph.nodes.map(node => {
       const incoming = currentGraph.edges.filter(edge => edge.target === node.id).length;
@@ -1451,6 +1526,14 @@ async function act(el) {
     case 'graph-fit':
       graphController?.fit();
       break;
+    case 'graph-read': {
+      const target = graphSelectionId(currentGraph, selected, idx);
+      const id = currentGraph.nodes.some(n => n.id === target) ||
+        currentGraph.edges.some(e => e.id === target || e.members.includes(target))
+        ? target : currentGraph.nodes[0]?.id;
+      graphController?.revealSelection(id, {force:true, readableScale:1});
+      break;
+    }
     case 'graph-zoom-in':
       graphController?.zoom(1.15);
       break;
@@ -1533,6 +1616,7 @@ async function act(el) {
       break;
     case 'resolution-filter':
       beginMapHistoryNavigation();
+      gapGroup = '';
       resolutionFilter = id;
       delete lensPages.edges;
       if (page !== 'Static analysis') {
@@ -1548,9 +1632,30 @@ async function act(el) {
         active?.scrollIntoView({ block: 'nearest' });
       }
       break;
+    case 'gap-group':
+      beginMapHistoryNavigation();
+      gapGroup = id;
+      delete lensPages.edges;
+      updateLensResults();
+      document.querySelector('[data-lens-list="edges"]')?.scrollIntoView({block:'nearest'});
+      break;
+    case 'gap-reviewed': {
+      const review = gapActions.get(id);
+      if (!review) break;
+      const reason = review.note ? '' : prompt('Why is this group expected? Cite the fixture, rule or source you checked. Saved in this browser only.')?.trim();
+      if (!review.note && !reason) break;
+      try { review.save(reason); }
+      catch { notice('Browser storage unavailable. The review was not saved.'); break; }
+      updateLensResults();
+      const section = document.querySelector('.gap-review');
+      if (section) section.open = true;
+      [...document.querySelectorAll('[data-action="gap-reviewed"]')].find(button => button.dataset.id === id)?.focus();
+      break;
+    }
     case 'lens-page':
       lensPages[kind] = Number(id);
       updateLensResults();
+      if (kind === 'causes') document.querySelector('.gap-review')?.setAttribute('open','');
       document.querySelector(`[data-lens-list="${kind}"]`)?.scrollIntoView({ block: 'start' });
       break;
     case 'rule-dependency-page': {
@@ -1615,6 +1720,43 @@ async function act(el) {
     case 'rule-delivery': {
       const entry = view.rules.find(rule => rule.rule.id === id);
       if (entry) await openDeliveryPreview({ view, entry, dialog, showDialog, request });
+      break;
+    }
+    case 'archive-rule': {
+      const preview = await request('rule-archive-preview', {ruleId:id});
+      if (generation !== actionGeneration) return;
+      const projectRule = preview.source === 'project';
+      showDialog('Review impact', `<div class="dialog-pad">${renderRuleArchivePreview(preview)}
+        <p role="alert"></p><div class="dialog-actions">${button('Cancel','close')}
+        <button type="button" class="button primary" data-retire>${projectRule ? 'Download patch' : 'Confirm archive'}</button></div></div>`);
+      const confirm = dialog.querySelector('[data-retire]');
+      confirm.onclick = async () => {
+        confirm.disabled = true;
+        try {
+          const {ruleId:target, stateRevision, fileFingerprint} = preview;
+          if (projectRule) {
+            const prepared = await request('rule-archive', {
+              ruleId:target, stateRevision, fileFingerprint, action:'prepare-project-patch',
+            });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([prepared.patch], {type:'text/plain'}));
+            link.download = id + '-retire.patch';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            notice('Downloaded a patch for the current project rule. Review it before applying.');
+            confirm.disabled = false;
+            return;
+          }
+          const next = await request('rule-archive', {ruleId:target, stateRevision, fileFingerprint});
+          if (confirm.isConnected) dialog.close();
+          activeRule = ruleId = lensRuleId = '';
+          await accept(next);
+          notice('Saved the rule in archived-rules in this workspace.');
+        } catch (error) {
+          if (confirm.isConnected) dialog.querySelector('[role="alert"]').textContent = error.message;
+          confirm.disabled = false;
+        }
+      };
       break;
     }
     case 'poteto-adoption-preview':
@@ -1715,12 +1857,34 @@ document.addEventListener('click', (event) => {
   keepKeyboardFocus(event, app, () => act(el)).catch(error => notice(error.message));
 });
 app.addEventListener('input', (event) => {
+  if (event.target.matches('[data-inspector-dependency-filter]')) {
+    const input = event.target;
+    setInspectorDependencyFilter(input.dataset.inspectorDependencyFilter, input.value);
+    const {selectionStart, selectionEnd} = input;
+    render();
+    const next = document.querySelector('[data-inspector-dependency-filter]');
+    next?.focus({preventScroll:true});
+    next?.setSelectionRange(selectionStart, selectionEnd);
+    return;
+  }
   if (event.target.id === 'lens-search') {
     filter = event.target.value;
     lensPages = {};
     offset = 0;
-    updateLensResults();
+    clearTimeout(lensTimer);
+    if (view.snapshot.edges.length > 1500) lensTimer = setTimeout(updateLensResults, 120);
+    else updateLensResults();
   }
+});
+app.addEventListener('change', event => {
+  if (event.target.id !== 'source-purpose') return;
+  beginMapHistoryNavigation();
+  sourceFilter = event.target.value;
+  if (['connection','edge','external','unresolved'].includes(selected.kind)) selected = focus;
+  neighborhoodId = '';
+  graphTransform = null;
+  render();
+  document.querySelector('#source-purpose')?.focus({preventScroll:true});
 });
 document.addEventListener('cthru:rule-preview', (event) => {
   if (!event.detail?.evaluation || !event.detail?.container) return;
@@ -1765,10 +1929,18 @@ dialog.addEventListener('close', () => {
   }
   dialog.removeAttribute('aria-labelledby');
 });
-async function restoreMapFragment(generation) {
+async function restoreMapFragment(generation, lens) {
   if (!view?.snapshot) return;
+  await ensureStatements();
   await restoreSelection(location.hash);
   if (generation !== actionGeneration) return;
+  const restoreLens = lens && lens.page === page && lens.repositoryId === view.repositoryId &&
+    lens.revision === view.snapshot.revision;
+  if (restoreLens) {
+    gapGroup = lens.gapGroup || '';
+    filter = lens.filter;
+    lensPages = lens.pages;
+  }
   const sourceIndex = idx;
   try {
     const detailed = await ensureItemDetails(selected);
@@ -1790,6 +1962,13 @@ async function restoreMapFragment(generation) {
       }
     } else {
       render();
+      if (restoreLens) {
+        const list = document.querySelector('.lens-results');
+        if (list) list.scrollTop = lens.resultsScroll ?? 0;
+        if (lens.selectedId)
+          list?.querySelector('[data-id="' + CSS.escape(lens.selectedId) + '"]')?.focus({preventScroll:true});
+        window.scrollTo(0, lens.scroll);
+      }
       if (reviewOpen) await openCurrentReview({ requestId: pendingReviewRequest });
     }
   } catch (error) {
@@ -1821,7 +2000,7 @@ window.addEventListener('popstate', (event) => {
     ? restoreMapHistory(map, generation).then((restored) =>
         restored || generation !== actionGeneration ? restored : restoreMapFragment(generation)
       )
-    : restoreMapFragment(generation);
+    : restoreMapFragment(generation, entry?.lens);
   pending
     .catch((error) => notice(error.message))
     .finally(() =>
@@ -1840,12 +2019,24 @@ window.addEventListener('hashchange', () => {
   restoreMapFragment(generation);
 });
 async function openingState() {
-  let data = await request('browser-state');
+  const endpoint = location.hash ? 'browser-state' : 'browser-state?overview=1';
+  let data = await request(endpoint);
   while (data.initializing) {
+    if (data.snapshot) {
+      const snapshot = data.snapshot;
+      const index = buildIndex(snapshot, {});
+      const { graph } = projectViewport({snapshot, idx:index, focus:index.root,
+        overview:'main', purpose:'application', maxNodes:defaultGraphNodes});
+      app.innerHTML = `<main class="opening-map"><h1>${esc(snapshot.name)} · Saved map</h1>
+        <p>Read only · Scanned ${esc(new Date(snapshot.scannedAt).toLocaleString())}. Checking for changes before editing or verifying.</p>
+        <p class="startup" role="status"></p><div id="map-window"></div></main>`;
+      mountArchitectureGraph(app.querySelector('#map-window'), graph, {interactive:false, navigable:true});
+    }
     const message = document.querySelector('#app .startup');
     if (message) message.textContent = scanProgressLabel(data.scanProgress) + '…';
     await new Promise(resolve => setTimeout(resolve, 750));
-    data = await request('browser-state');
+    const status = app.querySelector('.opening-map') && await request('meta');
+    data = status?.initializing ? status : await request(endpoint);
   }
   return data;
 }
@@ -1914,13 +2105,31 @@ function workspaceNotices(s) {
     ${stale}${warnings.length ? `<div class="dialog-actions">${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</div>` : ''}</div></details>`;
 }
 
+function matchingDeclarations() {
+  const query = filter.trim().toLowerCase();
+  if (page !== 'Codebase' || !query || !view.browser?.staged) return;
+  const snapshot = view.snapshot;
+  if (declarationMatch?.snapshot === snapshot && declarationMatch.query === query)
+    return declarationMatch.matches;
+  const entry = declarationMatch = {snapshot, query, matches:new Set()};
+  request('declaration-files', {query}).then(result => {
+    if (entry !== declarationMatch || snapshot !== view.snapshot ||
+      result.inventoryRevision !== snapshot.inventoryRevision) return;
+    entry.matches = new Set(result.indexes.map(i => snapshot.files[i].id));
+    if (page === 'Codebase' && query === filter.trim().toLowerCase()) updateLensResults();
+  }).catch(error => { if (declarationMatch === entry) notice(error.message); });
+  return entry.matches;
+}
+
 function lensMarkup() {
   if (page === 'Verification' && view.verificationRuns?.some(run => run.casesDeferred))
     return '<p id="loading-cases" role="status">Loading recorded test cases…</p>';
-  return renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, resolution: resolutionFilter, repositoryWide: lensRepositoryWide, ruleId: lensRuleId, design: activeDesignContext(view)?.design });
+  gapActions.clear();
+  return renderLens(view, page, lensRepositoryWide ? idx.root : selected, idx, { filter, pages: lensPages, gapGroup, gapActions, declarationMatches:matchingDeclarations(), resolution: resolutionFilter, repositoryWide: lensRepositoryWide, ruleId: lensRuleId, design: activeDesignContext(view)?.design });
 }
 
 function updateLensResults() {
+  clearTimeout(lensTimer);
   const results = document.querySelector('.lens-results');
   const sidebar = document.querySelector('.lens-rule-body');
   if (!results || !sidebar) return;
@@ -1937,6 +2146,7 @@ function updateLensResults() {
 }
 
 function render(revealVerification = false) {
+  clearTimeout(lensTimer);
   let editorReady;
   resize.disconnect();
   const s = view.snapshot;
@@ -1966,6 +2176,7 @@ function render(revealVerification = false) {
     ${page === 'Rules' ? '' : (view.ruleErrors || []).map((e) => `<div class="alert">Rule needs attention · ${esc(e)}</div>`).join('')}
     <div id="request-progress">${requestProgress(view, pendingQuestion)}</div>
     ${workspaceNotices(s)}
+    ${coverageNotice(s?.coverage)}
     ${s ? historyNotice(view) : ''}
     ${!s ? welcome() : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : lensMarkup()}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
@@ -2052,6 +2263,7 @@ function projectCurrentGraph() {
     idx,
     focus,
     overview: allAreas ? 'all' : 'main',
+    purpose:sourceFilter,
     mode: graphMode,
     includeExternal,
     neighborhoodId,
@@ -2061,6 +2273,26 @@ function projectCurrentGraph() {
   };
   lastProjection = projectViewport(options, lastProjection);
   return lastProjection.graph;
+}
+
+function coverageNotice(c) {
+  if (!c) return '';
+  const skipped = (c.skippedByLimit ?? 0) + (c.skippedByError ?? 0);
+  if (!skipped && !c.partialParsedFiles && !c.inventoryTruncated && !c.excludedFiles) return '';
+  const canExpand = c.additionalBudgetBytes > 0 && c.recommendedBudgetMiB <= 512;
+  return `<div class="alert" role="status"><strong>Limited scan</strong> · ${c.parsedFiles} parsed · ${skipped} skipped · ${c.partialParsedFiles || 0} partial · ${c.excludedFiles || 0} outside scope${c.inventoryTruncated ? ' · Inventory truncated' : ''}.
+    Missing imports may be outside coverage.
+    ${canExpand ? button('Rescan with ' + c.recommendedBudgetMiB + ' MiB', 'scan-full', 'scan-line') : button('Review scan settings','scan-settings','settings-2')}</div>`;
+}
+
+function purposePicker(graph, scope) {
+  const counts = graph.purposeCounts;
+  if (!counts?.all || (counts.all === counts.application && sourceFilter === 'application')) return '';
+  if (scope) return '<span class="quiet">Rule overlay includes all import sources.</span>';
+  return `<label class="purpose-picker" title="Inferred from importing paths. Counts include internal and hidden references. Agent relationships stay separate.">Imports from
+    <select id="source-purpose">${Object.entries({...purposeNames, all:'All files'}).map(([key,name]) =>
+      `<option value="${key}" ${key === sourceFilter ? 'selected' : ''}>${name} · ${counts[key] ?? 0}</option>`).join('')}</select>
+    <small>${counts.all - (counts[sourceFilter] || 0)} filtered by path</small></label>`;
 }
 
 function mapContent(s) {
@@ -2122,7 +2354,10 @@ function mapContent(s) {
   const startHere = focus?.kind === 'repository' && selected?.kind === 'repository'
     ? s.coverage?.parsedFiles
       ? `<section class="start-here quick-start">${button(isCheckoutSample(s) ? 'Checkout walkthrough' : 'Start here', 'first-task', 'compass', 'subtle-button')}
-          ${sampleRoute ? button('Show the two imports', 'select-graph', 'route', 'button primary', sampleRoute.id, 'connection') : ''}
+          ${sampleRoute ? button('Show the two imports', 'select-graph', 'route', 'button primary', sampleRoute.id, 'connection')
+            : !hasSemantic ? button('Ask agent to explain this map', 'agent-request', 'bot', 'button primary', 'repository','repository')
+              : view.hasReviewBaseline ? '' : button('Review dependency gaps', 'resolution-filter', 'list', 'subtle-button','gaps')}
+          ${!hasSemantic && !sampleRoute ? '<small>Imports are scanned. Features and API flows still need investigation.</small>' : ''}
           ${button('Overview', 'start-understand', 'boxes', 'subtle-button')}
           ${button('Trace a function', 'start-trace', 'route', 'subtle-button')}
           ${button(view.hasReviewBaseline ? 'Review my changes' : 'Set a baseline', 'review-change', 'list-checks', 'subtle-button')}
@@ -2135,13 +2370,21 @@ function mapContent(s) {
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
     <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><div class="map-location">${canGoBack ? `<button type="button" class="map-back" aria-label="Back to previous map view" title="Back to previous map view" ${action('map-back')}>${icon('arrow-left', 15)}<span>Back</span></button>` : ''}<nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav></div><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>
-    <div class="map-toolbar"><span class="map-hint">Source → dependency</span><div class="graph-tools">${button('Review selection', 'review-change', 'list-checks', 'subtle-button', selected?.id, selected?.kind)}<button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
+    <div class="map-toolbar"><span class="map-hint">Source → dependency</span>${purposePicker(currentGraph, scope)}<div class="graph-tools">${button('Review selection', 'review-change', 'list-checks', 'subtle-button', selected?.id, selected?.kind)}<button class="subtle-button ${includeExternal ? 'chosen' : ''}" aria-pressed="${includeExternal}" ${action('toggle-external')}>${icon('package-open')}${includeExternal ? 'Hide external' : 'Show external'}</button>${neighborhoodControl}</div></div>
     ${currentGraph.otherAreaCount ? `<div class="overview-filter"><span>${currentGraph.nodes.length} on map · ${allAreas ? 'All areas' : 'Main areas'}</span><button type="button" class="subtle-button" ${action('overview-areas')}>${allAreas ? 'Show main areas' : 'Show all areas (+' + currentGraph.otherAreaCount + ')'}</button></div>` : ''}
-    <div class="map-frame"><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}<button type="button" class="subtle-button" aria-pressed="false" ${action('expand-map')}>Expand</button></div>
+    <div class="map-frame"><div class="zoom">${button('', 'graph-zoom-out', 'minus', 'icon-button')}${button('Fit', 'graph-fit', null, 'subtle-button')}${button('Focus', 'graph-read', 'focus', 'subtle-button')}${button('', 'graph-zoom-in', 'plus', 'icon-button')}<button type="button" class="subtle-button" aria-pressed="false" ${action('expand-map')}>Expand</button></div>
     <div id="map-window" aria-label="Directed architecture graph"></div></div>
     <div class="map-foot"><span class="legend"><i class="dependency-line"></i>Extracted dependency <i class="agent-line"></i>Agent relationship ${scope ? '<b class="legend-node scope-key"></b>Rule coverage' : ''}</span></div></section>
     <div class="map-context-actions">${currentGraph.hiddenNodes ? button(`Browse hidden nodes (${currentGraph.hiddenNodes})`, 'inspect-omitted', 'list-tree', 'subtle-button') : ''}${currentGraph.hiddenNodes && graphNodeLimit < 200 ? button(`Show ${Math.min(200 - graphNodeLimit, defaultGraphNodes, currentGraph.hiddenNodes)} more`, 'show-omitted', 'plus', 'subtle-button') : ''}</div>
     ${summary ? `<details class="map-coverage"><summary>Map coverage and limits</summary><p>${esc(summary)}</p>${button('Change scan coverage', 'scan-settings', 'settings-2', 'subtle-button')}</details>` : ''}</div>${connections()}</div>${inspector(view, selected, idx, activeDesignContext(view))}</div>`;
+}
+
+function connectionLabel(edge) {
+  if (edge.origin !== 'extracted' || !edge.members.length || edge.count <= 1) return edgeDisplayLabel(edge);
+  const members = edge.members.map(id => idx.get('edge', id).record);
+  const names = members.length <= 3 ? [...new Set(members.flatMap(dependencyBindingNames))] : [];
+  return [names.length <= 3 && names.join(', '), words(edge.type), dependencyBundleCountLabel(members),
+    edge.purposeLabel].filter(Boolean).join(' · ');
 }
 
 function connections() {
@@ -2152,17 +2395,15 @@ function connections() {
       ? `<div class="edge-rows">${shown
           .map((edge) => {
             const chosen = selected.id === edge.id || edge.members?.includes(selected.id);
-            const operations = edge.origin === 'extracted' && edge.count === 1
-              ? idx.get('edge', edge.members[0])?.record?.bindings?.length : 0;
-            const unit = operations > 1 ? ' · 1 statement, ' + operations + ' imported names' : '';
-            return `<article class="edge-row ${chosen ? 'chosen' : ''}"><button class="edge-row-main" ${action('select-graph', edge.id, 'connection')}><span class="edge-sentence">${esc(edge.sourceLabel ?? edge.source)} <span class="edge-verb">${esc(edge.verb)}</span> ${esc(edge.targetLabel ?? edge.target)}</span><small>${esc(edgeDisplayLabel(edge))}${unit}</small></button><div class="edge-row-actions" aria-label="Actions for ${esc(edge.sourceLabel ?? edge.source)} to ${esc(edge.targetLabel ?? edge.target)}">${button('Inspect', 'select-graph', 'panel-right', 'subtle-button', edge.id, 'connection')}${button('Trace', 'trace-workflow', 'route', 'subtle-button', edge.id, 'connection')}${button('Review', 'review-change', 'list-checks', 'subtle-button', edge.id, 'connection')}${button('Design', 'design-connection', 'pencil-ruler', 'subtle-button', edge.id, 'connection')}</div></article>`;
+            const label = connectionLabel(edge);
+            return `<article class="edge-row ${chosen ? 'chosen' : ''}"><button class="edge-row-main" ${action('select-graph', edge.id, 'connection')}><span class="edge-sentence">${esc(edge.sourceLabel ?? edge.source)} <span class="edge-verb">${esc(edge.verb)}</span> ${esc(edge.targetLabel ?? edge.target)}</span><small>${esc(label)}</small></button><div class="edge-row-actions" aria-label="Actions for ${esc(edge.sourceLabel ?? edge.source)} to ${esc(edge.targetLabel ?? edge.target)}">${button('Inspect', 'select-graph', 'panel-right', 'subtle-button', edge.id, 'connection')}${button('Trace', 'trace-workflow', 'route', 'subtle-button', edge.id, 'connection')}${button('Review', 'review-change', 'list-checks', 'subtle-button', edge.id, 'connection')}${button('Design', 'design-connection', 'pencil-ruler', 'subtle-button', edge.id, 'connection')}</div></article>`;
           })
           .join('')}</div>`
       : selected.kind === 'symbol' && selected.file
         ? `<div class="empty">No investigated connections shown for this declaration. Imports belong to its file and do not prove calls.
             ${button('See file dependencies','locate','file-code-2','subtle-button',selected.file.id,'file')}
             ${button('Ask about this function','contract-request','bot','subtle-button',selected.id,'symbol')}</div>`
-        : '<p class="empty">No directed relationships at this level.</p>'
+        : '<p class="empty">No visible connections here. Check import filters or ask your agent to trace the selected area.</p>'
   }${related.length > connectionLimit ? button('Show more connections', 'more-edges', 'chevron-down', 'more') : ''}</section>`;
 }
 

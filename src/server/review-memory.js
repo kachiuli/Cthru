@@ -18,8 +18,9 @@ const invalid = (message) => {
 };
 const now = () => new Date().toISOString();
 const empty = { baseline: null, workflows: [], requests: [], endorsements: [] };
-export const reviewRecordId = (record) =>
-  record.id || (record.nodeId ? 'role:' + record.nodeId : 'assessment:' + record.ruleId);
+export const reviewRecordId = (record) => record.assessment
+  ? 'assessment:' + (record.id ?? record.ruleId)
+  : record.id || 'role:' + record.nodeId;
 const records = (state) => Object.values(state.agentAnalysis).flat();
 
 function label(value, name, max = 300) {

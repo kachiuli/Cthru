@@ -18,6 +18,7 @@ import { resolutionSummary } from "../resolution-status.js";
 import {
   dependencyBindingLabel,
   dependencyBindingNames,
+  dependencyBundleCountLabel,
   dependencyBundleLabel,
   dependencyDetail,
   dependencyOperation,
@@ -30,6 +31,22 @@ import {
 } from "../dependency-description.js";
 import { dependencyComparisonRows, renderDependencyComparison } from "./dependency-comparison.js";
 import { potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
+import { purposeNames, sourcePurpose } from "../source-purpose.js";
+
+const INSPECTOR_DEPENDENCY_PAGE_SIZE = 40;
+const dependencyPages = new Map();
+
+export function setInspectorDependencyFilter(itemId, value) {
+  dependencyPages.set(itemId, { query: String(value ?? ''), page: 0 });
+}
+
+export function moveInspectorDependencyPage(itemId, direction) {
+  const current = dependencyPages.get(itemId) ?? { query: '', page: 0 };
+  dependencyPages.set(itemId, {
+    ...current,
+    page: Math.max(0, (Number(current.page) || 0) + (direction === 'next' ? 1 : -1)),
+  });
+}
 
 const section = (label, body, className = "") =>
   `<section class="detail-section ${className}"><h4>${esc(label)}</h4>${body}</section>`;
@@ -105,7 +122,27 @@ function dependencyComparison(item, idx, comparisonPlan) {
     reconciliation: report?.reconciliation,
     noDecisionLabel: design.id ? "No change planned" : "",
   });
-  return renderDependencyComparison(rows, {
+  const state = dependencyPages.get(item.id) ?? { query: '', page: 0 };
+  const searchText = row => [row.operation, row.detail, row.current, row.proposed,
+    row.reference.sourcePath, row.reference.targetPath, row.reference.specifier]
+    .filter(Boolean).join(' ').toLowerCase();
+  const query = state.query.trim().toLowerCase();
+  const matched = query ? rows.filter(row => searchText(row).includes(query)) : rows;
+  const pages = Math.max(1, Math.ceil(matched.length / INSPECTOR_DEPENDENCY_PAGE_SIZE));
+  const page = Math.max(0, Math.min(Number(state.page) || 0, pages - 1));
+  const start = page * INSPECTOR_DEPENDENCY_PAGE_SIZE;
+  const shown = matched.slice(start, start + INSPECTOR_DEPENDENCY_PAGE_SIZE);
+  const first = matched.length ? start + 1 : 0;
+  const last = Math.min(start + INSPECTOR_DEPENDENCY_PAGE_SIZE, matched.length);
+  const summary = `${first}–${last} of ${matched.length} matching · ${rows.length} total`;
+  const purposes = Object.entries(entries.reduce((counts, reference) => {
+    const purpose = sourcePurpose(reference.sourcePath ?? reference.path);
+    counts[purpose] = (counts[purpose] ?? 0) + 1;
+    return counts;
+  }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()}`).join(' · ');
+  const counts = `<p class="dependency-counts">${esc(dependencyBundleCountLabel(entries) +
+    (purposes ? ` · ${purposes}` : ''))}</p>`;
+  const table = renderDependencyComparison(shown, {
     caption: design.id ? "Dependency plan" : "Dependency comparison",
     showVerification: Boolean(design.id),
     planAction: row => !design.id ? button("Plan this operation", "design-connection",
@@ -119,17 +156,27 @@ function dependencyComparison(item, idx, comparisonPlan) {
       } : null;
     },
     evidenceHtml: row => {
+      const purpose = purposeNames[sourcePurpose(row.reference.sourcePath ?? row.reference.path)];
+      const context = `<small class="dependency-purpose">${esc(purpose)} source</small>`;
       if (row.reference.evidence?.length)
-        return '<div class="dependency-source">' + evidenceList(row.reference.evidence, idx) + '</div>';
+        return context + '<div class="dependency-source">' + evidenceList(row.reference.evidence, idx) + '</div>';
       const source = idx.get("file", row.reference.sourceId);
-      if (!source || !Number.isInteger(row.reference.line)) return "";
-      return '<div class="dependency-source">' + sourceButton({
+      if (!source || !Number.isInteger(row.reference.line)) return context;
+      return context + '<div class="dependency-source">' + sourceButton({
         fileId: source.id,
         startLine: row.reference.line,
         endLine: row.reference.endLine ?? row.reference.line,
       }, idx, "View source") + '</div>';
     },
   });
+  if (rows.length <= INSPECTOR_DEPENDENCY_PAGE_SIZE && !query) return counts + table;
+  return counts + `<div class="inspector-dependency-controls"><label>${icon('search', 13)}<input type="search" ` +
+    `data-inspector-dependency-filter="${esc(item.id)}" value="${esc(state.query)}" ` +
+    `placeholder="Find an operation or file" aria-label="Filter dependency operations"></label>` +
+    `<div><button type="button" class="subtle-button" ${action('inspector-dependency-page', item.id, 'previous')} ` +
+    `${page === 0 ? 'disabled' : ''}>Previous</button><span role="status">${esc(summary)}</span>` +
+    `<button type="button" class="subtle-button" ${action('inspector-dependency-page', item.id, 'next')} ` +
+    `${page >= pages - 1 ? 'disabled' : ''}>Next</button></div></div>${table || '<p>No dependency operation matches this search.</p>'}`;
 }
 
 function dependencyPartitions(edges, ids) {
@@ -739,6 +786,14 @@ function structuralFacts(item, idx, view, subjects) {
         row("Suffix order", association.moduleSuffixes.map(suffix => suffix || "(no suffix)").join(" → ")) +
         row("Selected suffix", association.moduleSuffix || "(no suffix)"));
     }
+    for (const candidate of record.dependencyDeclarationCandidates ?? []) {
+      const locked = candidate.lockfileDeclaration;
+      html += section("Workspace declaration",
+        row("Manifest", candidate.manifestPath) +
+        row("Declared package", candidate.packageName + ' · ' + candidate.field + ' · ' + candidate.specifier) +
+        (locked ? row("Lock evidence", locked.path + ' · ' + locked.importerPath + ' · ' + (locked.version || locked.specifier)) : '') +
+        '<p>The importing compiler project is unconfirmed. Check test configuration and any aliases.</p>');
+    }
     if (record.externalKind)
       html += "<p>This classification describes manifest evidence only; it does not establish installation or runtime availability.</p>";
     html += section(
@@ -773,7 +828,7 @@ function structuralFacts(item, idx, view, subjects) {
     const targetName = target?.title ?? record.target;
     html += `<p class="intro"><strong>${esc(sourceName)} ${esc(dependencyVerb(memberRecords[0] ?? record))} ${esc(targetName)}</strong><br>${esc(dependencyBundleLabel(memberRecords, record))}</p>`;
     html += `<div class="contract-route">${source ? itemLink(source) : `<code>${esc(record.source)}</code>`}${icon("arrow-right", 14)}${target ? itemLink(target) : `<code>${esc(record.target)}</code>`}</div>`;
-    const members = memberItems
+    const members = memberItems.slice(0, 20)
       .map((edge) => {
         if (edge.kind === "relationship") return itemLink(edge,
           `${dependencyTypeLabel(edge.record)} · ${dependencyOperation(edge.record)}`);
@@ -787,7 +842,8 @@ function structuralFacts(item, idx, view, subjects) {
       .join("");
     html += section(
       "Underlying references",
-      members || "<p>No individual references are available.</p>",
+      (members || "<p>No individual references are available.</p>") +
+        (memberItems.length > 20 ? `<p>Showing 20 of ${memberItems.length}. Use the searchable dependency comparison above to reach every operation.</p>` : ''),
     );
     html += `<details class="technical-details"><summary>Technical dependency details</summary>${section(
       "Extracted status",

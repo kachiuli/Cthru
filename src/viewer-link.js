@@ -2,11 +2,11 @@
 /**
  * @typedef {{focus?: string, mode?: 'semantic' | 'structural', external?: '1' | false,
  *   areas?: 'main'|'all', neighborhood?: string, limit?: number | false, rule?: string, view?: 'investigations'|'design'|'review'|'lens',
- *   lens?: string, resolution?: string, scope?: string, lensRule?: string, pages?: string, request?:string}} MapLinkOptions
+ *   lens?: string, resolution?: string, purpose?:string, scope?: string, lensRule?: string, pages?: string, request?:string}} MapLinkOptions
  */
 /** @type {ReadonlyArray<keyof MapLinkOptions>} */
 const linkOptions = ['focus', 'mode', 'areas', 'external', 'neighborhood', 'limit', 'rule', 'view', 'request',
-  'lens', 'resolution', 'scope', 'lensRule', 'pages'];
+  'lens', 'resolution', 'scope', 'lensRule', 'pages', 'purpose'];
 
 /**
  * Selection links apply only to the checkout that supplied the IDs.

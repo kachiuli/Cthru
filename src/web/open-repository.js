@@ -17,6 +17,13 @@ async function checkedOpen(request, body, reuse) {
   try {
     return { next: await request('open', body) };
   } catch (error) {
+    if (error.code === 'SCAN_BUDGET_REVIEW') {
+      const suggested = error.details[0];
+      const full = suggested <= 512 && confirm(error.message + ' Use ' + suggested + ' MiB for this scan?');
+      if (!full && !confirm('Continue with limited coverage? Cancel to adjust the scope.')) return null;
+      return checkedOpen(request, {...body, reviewBudget:false,
+        ...(full && {scanSettings:{...body.scanSettings, budgetMiB:suggested}})}, false);
+    }
     if (error.code !== 'DESIGN_REPOSITORY_CONFIRMATION_REQUIRED') throw error;
     if (!confirmLayout()) return null;
     return { next: await request('open', { ...body, confirmRepository: true }), confirmed: design };
@@ -80,6 +87,7 @@ export function openRepository({ withDesign, task, view, showDialog, request, al
       if (!allowWorkspaceChange() || !await permitCheckoutChange(view, path)) return;
       submit.textContent = 'Opening…';
       const result = await checkedOpen(request, {
+        reviewBudget:true,
         path, design, stateRevision: view.stateRevision,
         ...(override && { scanSettings: { budgetMiB: Number(form.elements.budget.value), scope } }),
       }, file && !override && path === view.snapshot?.root);

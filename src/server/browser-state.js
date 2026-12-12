@@ -73,6 +73,11 @@ function compactEdge(edge) {
     ).filter(Boolean) } : {}),
     line: edge.line,
     reason: edge.reason,
+    ...((edge.resolution === 'unresolved' || edge.configurationContextIncomplete) ? {
+      configurationContextIncomplete:edge.configurationContextIncomplete,
+      importerProject: edge.configContext?.path,
+      declaredIn: edge.dependencyDeclarationCandidates?.[0]?.manifestPath,
+    } : {}),
     detailState: 'summary',
   };
 }
@@ -117,12 +122,15 @@ function compactRuleRelationships(relationships) {
 export function compactBrowserState(state) {
   if (!state.snapshot) return { ...state, browser: { schemaVersion: 1, staged: true } };
   const snapshot = state.snapshot;
+  const reviewSources = new Set(snapshot.edges.filter(edge => edge.resolution === 'unresolved'
+    || edge.configurationContextIncomplete || edge.moduleLoad === 'uncertain').map(edge => edge.sourceId));
   /** @type {Set<string>} */
   const retainedSymbolIds = new Set();
   /** @param {unknown} value */
   const remember = value => {
     if (typeof value === 'string' && value.startsWith('symbol:')) retainedSymbolIds.add(value);
   };
+  for (const link of state.agentAnalysis?.evidenceLinks ?? []) remember(link.nodeId);
   for (const role of state.agentAnalysis?.roles ?? []) {
     remember(role.nodeId);
     for (const id of [...(role.dependencies ?? []), ...(role.consumers ?? [])]) remember(id);
@@ -194,7 +202,10 @@ export function compactBrowserState(state) {
     relationships: compactRuleRelationships(state.relationships),
     snapshot: {
       ...snapshot,
-      files: snapshot.files.map(file => compactFile(file, retainedSymbolIds)),
+      files: snapshot.files.map(file => ({
+        ...compactFile(file, retainedSymbolIds),
+        ...(reviewSources.has(file.id) && {reviewHash:file.hash}),
+      })),
       edges: snapshot.edges.map(compactEdge),
       declarationCount,
       importReferenceCount: snapshot.edges.length,

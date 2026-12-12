@@ -1,9 +1,9 @@
 import { executionConflict } from './verification-presentation.js';
 
-/** @typedef {{id: string, requirementId: string, requirementFingerprint?: string, title: string, level: string, executionId?: string, testCaseId?: string}} AcceptanceCheck */
+/** @typedef {{id: string, requirementId: string, requirementFingerprint?: string, title: string, level: string, evidenceKind?: 'behavior'|'command', executionId?: string, testCaseId?: string}} AcceptanceCheck */
 /** @typedef {{id: string, status: string, title: string, fileId?:string, startLine?:number, endLine?:number, expected?:string, observed?:string, assertion?:string}} NamedCase */
 /** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, scope?: import('./verification-presentation.js').ExecutionEvidence['scope'], command?: string, summary?:string, completedAt?:string, importedAt?:string, counts?:{total:number,passed:number,failed:number,skipped:number,todo:number}, testCases?: NamedCase[]}} Execution */
-/** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase, conflictingEvidence?: string, conflictingExecutionId?: string}} AcceptanceResult */
+/** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase, conflictingEvidence?: string, conflictingExecutionId?: string, conflictingExecution?: Execution, conflictingTestCase?: NamedCase}} AcceptanceResult */
 
 /** @param {{ acceptanceChecks?: AcceptanceCheck[] }} design
  * @param {{ executions?: Execution[], snapshotRevision: string }} catalog
@@ -30,6 +30,9 @@ export function acceptanceCheckResults(design, catalog, requirements) {
     if (run.stale || run.snapshotRevision !== catalog.snapshotRevision)
       return { ...check, status: 'requires-review', execution: run, testCase,
         reason: 'The selected execution belongs to older source or rule evidence.' };
+    if (check.evidenceKind === 'behavior' && !check.testCaseId)
+      return { ...check, status: 'requires-review', execution: run,
+        reason: 'Behavioral acceptance requires a named passing case. A successful general command does not establish this behavior.' };
     if (check.testCaseId) {
       if (!testCase) return { ...check, status: 'outstanding', execution: run,
         reason: `Named test case ${check.testCaseId} is unavailable in this execution.` };
@@ -51,6 +54,9 @@ export function acceptanceCheckResults(design, catalog, requirements) {
           ? 'The selected command reported zero tests. It does not establish the required behavior.'
           : 'The selected command reported no passing tests' + (pending ? '; ' + pending + ' were skipped or pending' : '') + '. Review or replace this evidence.' };
     }
+    if (status === 'implemented' && check.evidenceKind !== 'command')
+      return { ...check, status: 'requires-review', execution: run,
+        reason: 'Older whole-run evidence needs review. Link a named test or explicitly choose command success.' };
     return { ...check, status, execution: run,
       reason: run.status === 'passed'
         ? 'The selected execution passed on the current source.'
@@ -64,6 +70,8 @@ export function acceptanceCheckResults(design, catalog, requirements) {
     if (!conflict) continue;
     result.conflictingExecutionId = conflict.id;
     result.conflictingEvidence = conflict.warning;
+    result.conflictingExecution = /** @type {Execution} */ (conflict.execution);
+    result.conflictingTestCase = /** @type {NamedCase | undefined} */ (conflict.testCase);
     if (result.status === 'implemented') {
       result.status = 'requires-review';
       result.reason = conflict.warning;
@@ -102,8 +110,8 @@ export function evidenceVerdict(report, acceptanceChecks) {
 
 /** @param {AcceptanceResult} check */
 export function describeAcceptanceResult(check) {
-  const run = check.execution;
-  const testCase = check.testCase;
+  const run = check.conflictingExecution ?? check.execution;
+  const testCase = check.conflictingTestCase ?? check.testCase;
   const summary = run?.summary ? ' Recorded result: “' + run.summary.slice(0, 600) + '”' : '';
   const expected = testCase?.expected
     ? ' Expected outcome: “' + testCase.expected.slice(0, 600) + '”' : '';

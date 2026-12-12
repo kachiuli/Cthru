@@ -5,6 +5,7 @@ import { designPrompt } from '../design/prompt.js';
 import { acceptanceCheckResults, evidenceVerdict } from '../design/acceptance.js';
 import { executionPage } from '../design/verification-presentation.js';
 import { verificationRecordApplies } from '../verification-record.js';
+import { cliCommand, isWindowsRepository } from '../agent-command.js';
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -279,6 +280,8 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   if (purpose) {
     if (!['investigation','implementation','follow-up'].includes(purpose)) throw new Error('Unknown prompt purpose.');
     const identityBlocked = !reconciliation.compatible;
+    const viewer = options.viewer ?? {};
+    const cli = cliCommand(viewer, isWindowsRepository(viewer.root ?? ''));
     const handoff = identityBlocked ? [
       'Do not modify source code. Cthru could not establish that this design belongs to the current checkout.',
       reconciliation.repository.detail,
@@ -286,9 +289,9 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
     ].join('\n') : [
       filename ? 'Read the attached .cthru.json design and inspect the current checkout with Cthru.' :
         'Ask for the exported .cthru.json at the requested revision if it is missing. Confirm its ID and revision before investigating.',
-      'Run cthru design diff FILE --repo CHECKOUT. Investigate only the selected references, affected interfaces and applicable Poteto rules.',
+      `Run ${cli} design diff FILE --repo CHECKOUT. Investigate only the selected references, affected interfaces and applicable Poteto rules.`,
       'Return a refined implementation prompt with exact current source citations, migration steps, proposed acceptance checks and remaining decisions. Keep observed source evidence separate from any check you actually executed; a citation is not a passing test result. Wait for a separate implementation instruction before editing source.',
-      'To save the refinement, use the revision fields from the diff in a result JSON and run cthru design attach FILE RESULT.json --repo CHECKOUT --out REVIEWED.cthru.json.',
+      `To save the refinement, use the revision fields from the diff in a result JSON and run ${cli} design attach FILE RESULT.json --repo CHECKOUT --out REVIEWED.cthru.json.`,
       'Requested design ' + design.id + ', revision ' + design.revision + ', source ' + catalog.snapshotRevision + '.',
     ].join('\n');
     const prompt = identityBlocked

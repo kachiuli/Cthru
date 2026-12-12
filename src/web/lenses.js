@@ -1,4 +1,5 @@
 import { contractEvidenceLabel } from "../contract.js";
+import { sourcePurpose, purposeNames } from "../source-purpose.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { discoverTests, potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 import { createAssertionOutcomeIndex } from "../assertion-outcomes.js";
@@ -71,7 +72,9 @@ function assessmentCards(view, rules, fileIds) {
         assessment,
       ) => `<article class="lens-card ${assessment.stale ? "stale" : ""}">
         <header>${badge("Agent assessment", "violet")}${assessment.stale ? badge("Needs refresh", "amber") : ""}<strong>${esc(assessment.ruleId)}</strong></header>
-        <h3>${esc(assessment.assessment)}</h3><p>${esc(assessment.reasoning)}</p>
+        <h3>${esc(assessment.assessment)}</h3>
+        ${assessment.scope === 'files' ? '<p>Partial review · ' + assessment.fileIds.length + ' selected files only</p>' : ''}
+        <p>${esc(assessment.reasoning)}</p>
         ${assessment.uncertainty ? `<p class="uncertainty">Uncertainty: ${esc(assessment.uncertainty)}</p>` : ""}
         ${references(assessment.evidence, view)}
       </article>`,
@@ -145,17 +148,25 @@ function nodeName(idx, id, fallback = "") {
   return item?.file?.path ?? item?.title ?? (fallback || id || "Unresolved target");
 }
 
+const dependencyText = new WeakMap();
 function dependencySearchText(reference, idx) {
-  return [reference.id, reference.specifier, reference.kind, reference.type, reference.resolution, reference.resolutionKind, reference.reason,
+  let entries = dependencyText.get(idx);
+  if (!entries) dependencyText.set(idx, entries = new WeakMap());
+  const cached = entries.get(reference);
+  if (cached && cached.state === reference.detailState) return cached.text;
+  const text = [reference.id, reference.specifier, reference.kind, reference.type, reference.resolution, reference.resolutionKind, reference.reason,
+    purposeNames[sourcePurpose(idx.files.get(reference.sourceId)?.path)],
     nodeName(idx, reference.sourceId), nodeName(idx, reference.targetId),
-    dependencyOperation(reference), ...dependencyBindingNames(reference)].join(" ");
+    dependencyOperation(reference), ...dependencyBindingNames(reference)].join(" ").toLowerCase();
+  entries.set(reference, {text, state:reference.detailState});
+  return text;
 }
 
 function dependencyRecord(reference, idx) {
   const source = nodeName(idx, reference.sourceId, reference.sourcePath);
   const target = nodeName(idx, reference.targetId, reference.targetPath || reference.specifier);
   return recordButton(idx.getAny(reference.id), dependencyRoute(reference, { source, target }),
-    [dependencyDetail(reference, { includeSpecifier: true }),
+    [purposeNames[sourcePurpose(source)], dependencyDetail(reference, { includeSpecifier: true }),
       reference.reason === "no-importer-config" ? "No project covers this file" : reference.reason && words(reference.reason)].filter(Boolean).join(" · "),
     reference.basis && reference.basis !== "extracted" ? words(reference.basis) : moduleLoadLabel(reference),
     reference.stale);
@@ -172,7 +183,9 @@ function codebaseContent(view, idx, files, target, relevant, options) {
       r => recordButton(idx.getAny(r.nodeId), r.title, r.responsibility, words(r.basis), r.stale),
       "No responsibility has been submitted. Ask your coding agent to explain this selection with source evidence.")
     + listing("files", target.kind === "symbol" ? "Containing file context" : "Structural files", files,
-      options, fileText, f => recordButton(idx.getAny(f.id), f.path,
+      options, file => options.declarationMatches
+        ? [file.id, file.path, options.declarationMatches.has(file.id) ? options.query : ''].join(" ")
+        : fileText(file), f => recordButton(idx.getAny(f.id), f.path,
         f.supported ? `${f.symbolCount ?? f.symbols.length} declarations` : "Inventory only",
         words(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))), "No inventoried files in this context.");
 }
@@ -187,6 +200,7 @@ const gapLabels = {
 };
 function resolutionGap(edge) {
   if (edge.resolutionKind === "computed") return "computed";
+  if (edge.configurationContextIncomplete) return "config";
   if (edge.resolution !== "unresolved") return "";
   if (["config-incomplete", "missing-config"].includes(edge.resolutionKind)) return "config";
   if (["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)) return "workspace";
@@ -211,7 +225,79 @@ function filterDependencies(edges, requested) {
   const controls = `<div class="resolution-filters" role="group" aria-label="Filter extracted dependencies">${Object.entries(labels)
     .filter(([id]) => counts[id] || id === selected)
     .map(([id, label]) => `<button type="button" class="subtle-button" ${action("resolution-filter", id)} aria-pressed="${selected === id}">${label} · ${counts[id]}</button>`).join("")}</div>`;
-  return { controls, rows: selected === "all" ? edges : filtered };
+  const overlap = counts.config + counts.internal + counts.workspace + counts.computed + counts.runtime - counts.gaps;
+  const explanation = `<p class="quiet">${counts.gaps} distinct references need review.
+    Runtime uncertainty overlaps ${overlap} other results. Computed imports have no fixed target.</p>`;
+  return { controls:controls + explanation, rows: selected === "all" ? edges : filtered };
+}
+
+// Reviews belong to this browser. Reopen a cause automatically when its
+// actual occurrences, source evidence or relevant rules change.
+export function gapReview(view, idx, rows) {
+  const sources = new Set(rows.map(edge => edge.sourceId));
+  const rules = view.rules.filter(({evaluation}) =>
+    evaluation.scope?.some(item => sources.has(item.fileId) && ['applies','excluded'].includes(item.status)));
+  const evidence = JSON.stringify([
+    rows.map(edge => [edge.id, edge.line, edge.reason, edge.moduleLoad, edge.importerProject, edge.declaredIn,
+      idx.files.get(edge.sourceId)?.reviewHash ?? view.snapshot.revision]),
+    rules.map(({rule,stale}) => [rule.id,view.verificationRuleFingerprints?.[rule.id] ?? view.stateRevision,stale]),
+  ]);
+  const key = 'cthru:gap:' + view.repositoryId + ':' + rows[0].id;
+  let note;
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(key) || 'null');
+    if (saved?.evidence === evidence) note = saved.note;
+  } catch { /* Storage may be disabled. Keep the original finding visible. */ }
+  return {note, save(reason) {
+    if (reason) localStorage.setItem(key, JSON.stringify({evidence, note:reason}));
+    else localStorage.removeItem(key);
+  }};
+}
+
+function reviewGroups(view, idx, rows, options) {
+  if (!options.resolution || options.resolution === 'all') return {html:'', edges:rows};
+  const groups = new Map();
+  for (const edge of rows) {
+    const file = idx.files.get(edge.sourceId);
+    const purpose = sourcePurpose(file?.path);
+    const project = edge.importerProject || edge.configContext?.path ||
+      idx.getAny(file?.packageId)?.title || 'No compiler project';
+    const reason = words(edge.reason || edge.resolutionKind || 'uncertain load');
+    const key = JSON.stringify([purpose,project,reason,edge.specifier]);
+    if (!groups.has(key)) groups.set(key, {id:edge.id, purpose, project, reason,
+      specifier:edge.specifier, rows:[], locked:edge.externalKind === 'locked-ancestor-package',
+      declared:edge.declaredIn || edge.dependencyDeclarationCandidates?.[0]?.manifestPath});
+    groups.get(key).rows.push(edge);
+  }
+  const ordered = [...groups.values()].sort((a,b) => b.rows.length - a.rows.length);
+  const current = ordered.find(group => group.id === options.gapGroup);
+  if (current) return {
+    html:`<p>${button('All groups','gap-group','arrow-left','subtle-button')} ${esc(current.specifier)} · ${esc(current.project)}</p>`,
+    edges:current.rows,
+  };
+  const actions = {
+    fixtures:'Check for an intentional boundary test before changing any exports.',
+    tests:'Check the test runner, test project and owning package declarations.',
+    docs:'Check whether this is a historical example.',
+    tooling:'Check tool paths and staged inputs.',
+    generated:'Check whether the expected generated files are available.',
+    application:'Check the importing project, file path and public exports.',
+  };
+  const html = listing('causes', 'Review by cause', ordered, options,
+    g => [g.specifier, g.reason, g.project, purposeNames[g.purpose]].join(' '), g => {
+      const review = gapReview(view, idx, g.rows);
+      options.gapActions?.set(g.id, review);
+      return `<article class="lens-card"><strong>${esc(g.specifier)} · ${g.rows.length} references</strong>
+        <p>${purposeNames[g.purpose]} · ${esc(g.project)} · ${esc(g.reason)}</p>
+        ${g.locked ? '<p>External dependency declared in ' + esc(g.declared) + ' and matched in pnpm-lock.yaml. Compiler context remains incomplete.</p>'
+          : g.declared ? '<p>Candidate declaration in ' + esc(g.declared) + '. Ownership is unconfirmed.</p>' : ''}
+        <p>${actions[g.purpose]}</p>
+        ${button('See references','gap-group','list','subtle-button',g.id)}
+        ${review.note ? '<p>Reviewed here · ' + esc(review.note) + '</p>' : ''}
+        ${button(review.note ? 'Reopen review' : 'Record review','gap-reviewed','','subtle-button',g.id)}</article>`;
+    }, 'No matching causes.');
+  return {html:`<details class="gap-review"><summary>Review by cause · ${groups.size} groups</summary>
+    <p>Grouped by project, purpose, reason and module. Reviews are local to this browser and leave findings unchanged.</p>${html}</details>`, edges:rows};
 }
 
 function staticContent(view, idx, files, target, relevant, options) {
@@ -237,7 +323,8 @@ function staticContent(view, idx, files, target, relevant, options) {
     : target.kind === "connection" && target.record.origin === "agent" ? target.record.members ?? [] : []);
   const selectedEdges = allEdges.filter(edge => exactEdgeIds.has(edge.id));
   const selectedRelationships = allRelationships.filter(record => exactRelationshipIds.has(record.id));
-  const { controls, rows: edges } = filterDependencies(allEdges.filter(edge => !exactEdgeIds.has(edge.id)), options.resolution);
+  const { controls, rows } = filterDependencies(allEdges.filter(edge => !exactEdgeIds.has(edge.id)), options.resolution);
+  const {html:groups, edges} = reviewGroups(view, idx, rows, options);
   const relationships = allRelationships.filter(record => !exactRelationshipIds.has(record.id));
   const incomplete = files.some(f => !["parsed", "unsupported"].includes(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))) ||
     allEdges.some(e => e.resolution === "unresolved" || e.moduleLoad === "uncertain");
@@ -257,7 +344,7 @@ function staticContent(view, idx, files, target, relevant, options) {
     + (target.kind === "symbol" ? '<p class="lens-caveat">Import evidence describes the containing file.</p>' : "")
     + (files.length && files.every(file => file.analysisStatus === "unsupported") ? '<p class="lens-caveat">These files are inventory only. Structural extraction is unavailable for their formats.</p>' : "")
     + (incomplete ? '<p class="lens-caveat">Dependency evidence is incomplete for this selection. Review skipped files and unresolved references.</p>' : "")
-    + controls
+    + controls + groups
     + listing("edges", target.kind === "symbol" ? "Containing-file dependencies" : selected ? "Related extracted dependencies" : "Extracted dependencies", edges, options,
       e => dependencySearchText(e, idx),
       e => dependencyRecord(e, idx),
@@ -291,7 +378,7 @@ function readableDate(value) {
 
 const casePageKey = run => "cases-" + encodeURIComponent(run.id);
 
-function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = [], relevantRuleIds = [], options = {}, outcomeIndex) {
+function verificationRunCard(run, view, selectedFileIds, repositoryWide, links = [], relevantRuleIds = [], options = {}, outcomeIndex, selectedNodeId = '') {
   const sourceUrl = verificationSourceUrl(run.sourceUrl);
   const sourceStale = run.snapshotRevision !== view.snapshot.revision;
   const scopedRuleIds = run.scope.ruleIds ?? [];
@@ -320,12 +407,14 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
     : run.scope.fileIds.filter(fileId => selectedFileIds.includes(fileId)).length;
   const scope = run.scope.kind === "repository"
     ? "Repository run"
-    : `${run.scope.label || "Explicit file scope"} · ${run.scope.fileIds.length} ${run.scope.fileIds.length === 1 ? "file" : "files"}`;
+    : `${run.scope.label || "Explicit file scope"} · ${run.scope.memberCount ?? run.scope.fileIds.length} ${(run.scope.memberCount ?? run.scope.fileIds.length) === 1 ? "file" : "files"}`;
   const currentContext = repositoryWide
     ? "Shown repository-wide"
     : run.scope.kind === "repository"
         ? run.testCases?.length ? "Repository-wide result with individual case outcomes. The suite status does not establish per-function coverage." : "Repository-wide result. Individual file coverage was not recorded."
-      : `${overlap} scope ${overlap === 1 ? "file overlaps" : "files overlap"} the current selection`;
+      : run.scope.nodeId && run.scope.nodeId === selectedNodeId
+        ? `Exact node scope · ${run.scope.memberCount ?? run.scope.fileIds.length} files`
+        : `${overlap} scope ${overlap === 1 ? "file overlaps" : "files overlap"} the current selection`;
   const statusTone = run.status === "passed" ? "teal" : run.status === "cancelled" ? "slate" : "amber";
   const counts = run.counts
     ? `<div class="lens-summary"><span>${run.counts.passed} passed</span><span>${run.counts.failed} failed</span><span>${run.counts.skipped} skipped</span><span>${run.counts.todo} todo</span></div>`
@@ -366,7 +455,7 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
   </article>`;
 }
 
-function verificationContent(view, idx, files, subjectFileIds, repositoryWide, options, assertions, focused) {
+function verificationContent(view, idx, files, subjectFileIds, repositoryWide, options, assertions, focused, selectedNodeId = '') {
   const ids = new Set(files.map(f => f.id));
   const candidates = focused?.candidates ?? discoverTests(view, idx, ids);
   const selected = new Set(subjectFileIds);
@@ -379,7 +468,8 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
   const runs = [...(focused?.runs ?? allRuns)].filter(run => {
     const named = assertions.some(link => matchingCaseResults(link, [run], allLinks, outcomeIndex).length);
     if (focused) return named || run.scope.ruleIds?.includes(focused.entry.rule.id) || run.scope.kind === 'repository';
-    return named || verificationRecordApplies(run, selected, repositoryWide);
+    return named || verificationRecordApplies(run, selected, repositoryWide,
+      selectedNodeId ? new Set([selectedNodeId]) : new Set());
   }).reverse();
   return '<p class="lens-caveat">Recorded results are imported evidence. Cthru never executes their commands. Test-file discovery and coding-agent assessments remain separate.</p>'
     + '<div class="lens-actions">' + button('Record results','execution-guide','list-checks') +
@@ -391,7 +481,7 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
       "No assertion has been linked to this behavior.")
     + listing("verification-runs", "Recorded execution results", runs, options, verificationRunText,
       run => verificationRunCard(run, view, subjectFileIds, repositoryWide, assertions,
-        focused ? [focused.entry.rule.id] : [], evidenceOptions, outcomeIndex),
+        focused ? [focused.entry.rule.id] : [], evidenceOptions, outcomeIndex, selectedNodeId),
       "No recorded result in loaded history applies to the current context." + remainingHistory)
     + listing("known-test-files", "Known from recorded evidence",
       [...new Map(runs.flatMap(run => (run.testCases ?? []).map(item => [item.fileId, idx.files.get(item.fileId)]))
@@ -432,7 +522,7 @@ function proseContent(view, idx, files, relevant, options, links) {
       f => recordButton(idx.getAny(f.id), f.path, words(f.language), "Source"), "No prose file is present in this context.");
 }
 
-function focusedContent(view, idx, lens, row, options) {
+function focusedContent(view, idx, lens, row, options, target) {
   const { rule } = row.entry;
   if (lens === 'Codebase') return listing('governed', 'Scope in this selection', row.scope, options,
     s => [idx.files.get(s.fileId)?.path, s.status, s.reason].join(' '),
@@ -445,7 +535,7 @@ function focusedContent(view, idx, lens, row, options) {
     f => `<article class="lens-card"><strong>${esc(words(f.status))}</strong><p>${esc(f.message)}</p>${f.line ? sourceLink({fileId:f.fileId,startLine:f.line,endLine:f.line},view) : recordButton(idx.getAny(f.fileId), f.sourcePath || f.fileId, 'File evidence', '')}</article>`, 'No finding recorded in these files.')
     + listing('evaluated-files', 'File evaluations', row.evaluations, options, e => [e.path,e.reason,e.status].join(' '),
       e => recordButton(idx.getAny(e.fileId), e.path, e.reason, e.statusLabel || words(e.status)), 'No file evaluations recorded.');
-  if (lens === 'Verification') return note + verificationContent(view, idx, [...row.included].map(id => idx.files.get(id)).filter(Boolean), [...row.included], false, options, row.assertions, row);
+  if (lens === 'Verification') return note + verificationContent(view, idx, [...row.included].map(id => idx.files.get(id)).filter(Boolean), [...row.included], false, options, row.assertions, row, target?.id);
   return note + guidanceList(view, row.guidance, options)
     + listing('rule-citations', 'Citations from rule assessments', row.citations, options,
       ref => idx.files.get(ref.fileId)?.path ?? ref.fileId, ref => (ref.stale ? badge('Assessment needs refresh', 'amber') : '') + sourceLink(ref, view), 'No prose citation in a rule assessment.')
@@ -464,16 +554,19 @@ export function renderLens(view, lens, selection, idx, options = {}) {
     query: (options.filter ?? "").trim().toLowerCase(),
     pages: options.pages,
     resolution: options.resolution,
+    gapGroup:options.gapGroup,
+    gapActions:options.gapActions,
+    declarationMatches:options.declarationMatches,
     design: options.design,
   };
   const links = selectionEvidence(view, target, idx, subjectFileIds);
   const rows = potetoRows(view, target, idx, subjectFileIds, links);
   const focused = rows.find(row => row.entry.rule.id === options.ruleId);
   const rules = ruleCards(view, lens, subjectFileIds, search.query, focused);
-  const content = focused ? focusedContent(view, idx, lens, focused, search)
+  const content = focused ? focusedContent(view, idx, lens, focused, search, target)
     : lens === "Codebase" ? codebaseContent(view, idx, files, target, relevant, search)
     : lens === "Static analysis" ? staticContent(view, idx, files, target, relevant, search)
-    : lens === "Verification" ? verificationContent(view, idx, files, subjectFileIds, repositoryWide, search, links.filter(link => link.kind === 'test-assertion'))
+    : lens === "Verification" ? verificationContent(view, idx, files, subjectFileIds, repositoryWide, search, links.filter(link => link.kind === 'test-assertion'), undefined, target.id)
     : proseContent(view, idx, files, relevant, search, links.filter(link => link.kind === 'guidance'));
   const inherited = target.kind === "symbol" ? '<p class="lens-caveat">Rule scopes apply through the containing file.</p>' : "";
   const evidenceOnly = contextFileIds.length - subjects.size;

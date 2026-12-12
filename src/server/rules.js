@@ -907,7 +907,7 @@ function evaluateImportBoundary(file, edges, check, index, targets) {
     const resolution = edge.resolution ?? (target ? 'internal' : 'unresolved');
     const mixedQualifier = executable.isMixed ? 'mixed type/value ' : '';
 
-    if (resolution === 'unresolved' || (resolution === 'internal' && !target)) {
+    if (resolution === 'unresolved' || edge.configurationContextIncomplete || (resolution === 'internal' && !target)) {
       findings.push({
         fileId: file.id,
         edgeId: edge.id,

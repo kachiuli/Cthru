@@ -1,4 +1,5 @@
 import { evidenceLinkRelevant, recordRelevantToSelection } from '../selection.js';
+import { assessedFiles } from './agent-analysis.js';
 import { verificationRecordIsStaleForRules } from '../verification-record.js';
 
 const text = (value, maximum) => String(value ?? '').slice(0, maximum);
@@ -300,7 +301,7 @@ export function buildInvestigationQueue(state, scope) {
     const subjectId = typeof record.nodeId === 'string'
       ? 'role:' + record.nodeId
       : typeof record.ruleId === 'string'
-        ? 'assessment:' + record.ruleId
+        ? 'assessment:' + (record.id ?? record.ruleId)
         : String(record.id).startsWith('group:')
           ? 'group:' + record.id
           : 'relationship:' + record.id;
@@ -530,19 +531,20 @@ export function buildInvestigationQueue(state, scope) {
   for (const entry of state.rules) {
     const included = entry.evaluation.included.filter((fileId) => selectedFileIds.has(fileId));
     if (!included.length) continue;
-    const assessment = agentAnalysis.assessments.find((record) => record.ruleId === entry.rule.id);
+    const covered = assessedFiles(agentAnalysis.assessments, entry.rule.id);
+    const unreviewed = included.find(id => !covered.has(id));
     if (
       ['not-evaluated', 'unresolved'].includes(entry.evaluation.status) &&
-      (!assessment || assessment.stale)
+      unreviewed
     ) {
-      const first = filesById.get(included[0]);
+      const first = filesById.get(unreviewed);
       items.push(item({
         category: 'rule-assessment',
         subjectId: entry.rule.id,
         title: 'Assess ' + entry.rule.title,
         reason: 'The deterministic rule status is ' + words(entry.evaluation.status) +
           ' and there is no current scoped assessment.',
-        selectionId: included[0],
+        selectionId: unreviewed,
         selectionKind: 'file',
         sourceEvidence: first && first.readable !== false
           ? [{ fileId: first.id, startLine: 1, endLine: 1 }]

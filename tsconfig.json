@@ -10,6 +10,8 @@
     "skipLibCheck": true
   },
   "include": [
+    "src/browser-transfer.js",
+    "src/source-purpose.js",
     "src/dependency-description.js",
     "src/design/reference-identity.js",
     "src/design/acceptance.js",

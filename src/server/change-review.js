@@ -122,7 +122,7 @@ function selectedDependencies(state, selection, files, depth, filesForNode) {
 function noteRow(record, name) {
   return {
     id: reviewRecordId(record),
-    locateId: record.assertionRef?.fileId || record.nodeId || record.id || record.fileIds?.[0],
+    locateId: record.assertionRef?.fileId || record.nodeId || (record.assessment ? record.fileIds?.[0] : record.id),
     title:
       record.title ||
       record.operation ||

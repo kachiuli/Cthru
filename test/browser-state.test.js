@@ -6,6 +6,8 @@ import { createApp } from '../src/server/http.js';
 import { ancestry, applyBrowserDetail, buildIndex } from '../src/web/items.js';
 import { splitDependencyReferenceBindings } from '../src/dependency-description.js';
 import { projectGraph } from '../src/web/graph.js';
+import { unpackEdges } from '../src/browser-transfer.js';
+import { openingRoutes } from '../src/server/browser-overview.js';
 
 test('Explore and Design select the same imported name even when a statement contains aliases and types', () => {
   const shared = { ...edge, bindings: [
@@ -153,6 +155,15 @@ test('compact browser state retains only declaration identities used by saved an
   assert.deepEqual(compact.snapshot.files[1].symbols, []);
 });
 
+test('a method cited only by an evidence link keeps its parent on the opening map', () => {
+  const fixture = structuredClone(state);
+  const parent = {...symbol, id:'symbol:Reader', kind:'class', name:'Reader'};
+  fixture.snapshot.files[0].symbols = [parent, {...symbol, parentId:parent.id}, {...symbol, id:'symbol:unrelated'}];
+  fixture.agentAnalysis.evidenceLinks = [{nodeId:symbol.id}];
+  assert.deepEqual(compactBrowserState(fixture).snapshot.files[0].symbols.map(item => item.id),
+    [parent.id, symbol.id]);
+});
+
 test('a file detail opens a class with its declared methods and leaves unrelated functions outside', () => {
   const fixture = structuredClone(state);
   const [reader] = fixture.snapshot.files;
@@ -212,6 +223,41 @@ test('file detail adds declaration identities before the selected declaration is
   assert.equal(hydrated, compactItem);
   assert.equal(hydrated.record.signature, symbol.signature);
   assert.equal(idx.files.get('file:reader').symbols.length, 1);
+});
+
+test('a large map opens on route counts and requests the exact pinned statements on drill-down', async t => {
+  const large = structuredClone(state);
+  const snapshot = large.snapshot;
+  snapshot.inventoryRevision = 'inventory-1';
+  snapshot.scannedAt = 'scan-1';
+  snapshot.edges = Array.from({length:1600}, (_,n) => ({
+    ...edge, id:'edge:reader:import:.%2Fstore.js:value:' + n, line:n + 1,
+    bindings:[...edge.bindings, {imported:'submit',local:'place'}],
+  }));
+  const server = createApp({state:() => large, guard(data) {
+    if (data.stateRevision !== large.stateRevision) throw new Error('Workspace changed');
+  }});
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const api = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const response = await fetch(api + 'browser-state?overview=1',{headers:{'X-Cthru-Viewer':'1'}});
+  const overview = (await response.json()).snapshot;
+  assert.equal(overview.edges.length, 0);
+  assert.equal(overview.openingRoutes[0].count, 1600);
+  const detail = () => fetch(api + 'browser-edges',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({stateRevision:'state:1',inventoryRevision:'inventory-1',scannedAt:'scan-1'})});
+  const loaded = unpackEdges(overview.files,await (await detail()).json());
+  assert.deepEqual(loaded.map(item => item.id), snapshot.edges.map(item => item.id));
+  assert.equal(loaded.at(-1).bindings[1].local, 'place');
+  large.stateRevision = 'state:2';
+  assert.equal((await detail()).ok,false);
+  const groups = ['reader','store'].map(name => ({id:'group:'+name,title:name,
+    fileIds:['file:'+name],parentId:'repository'}));
+  const semantic = openingRoutes(snapshot,{groups});
+  const idx = buildIndex(semantic,{groups});
+  const model = projectGraph({snapshot:semantic,idx,analysis:{groups},mode:'semantic',focus:idx.root});
+  assert.deepEqual(model.edges.map(e => [e.source,e.target,e.count,e.members]),
+    [['group:reader','group:store',1600,[]]]);
 });
 
 test('browser endpoints share one compact snapshot and bounded detail service', async (t) => {

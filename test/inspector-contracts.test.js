@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { buildIndex } from '../src/web/items.js';
-import { inspector } from '../src/web/inspector.js';
+import { inspector, moveInspectorDependencyPage, setInspectorDependencyFilter } from '../src/web/inspector.js';
 
 function fixture() {
   const clientSymbol = {
@@ -478,6 +478,40 @@ test('an extracted aggregate leads with named members before contract or technic
   assert.match(html, /The direct receipt import remains/);
   assert.match(html, /data-action="select" data-id="edge:receipt" data-kind="edge"/);
   assert.doesNotMatch(html, /aggregated at this architectural level/);
+});
+
+test('a large dependency aggregate stays searchable without rendering every operation', () => {
+  const file = (id, path) => ({ id, path, language: 'javascript', supported: true,
+    analysisStatus: 'parsed', analysisComplete: true, symbols: [], exports: [] });
+  const checkout = file('file:paged-checkout', 'src/checkout.js');
+  const storage = file('file:paged-storage', 'src/storage.js');
+  const edges = Array.from({ length: 95 }, (_, index) => ({
+    id: 'edge:paged-' + index, sourceId: checkout.id, targetId: storage.id,
+    kind: 'import', type: 'runtime-import', specifier: './storage.js', line: index + 1,
+    resolution: 'internal', moduleLoad: 'runtime', bindings: [{ name: 'operation' + index }],
+  }));
+  const snapshot = { name: 'paged', revision: 'snapshot:paged', files: [checkout, storage],
+    components: [], packages: [], edges };
+  const idx = buildIndex(snapshot, {});
+  const connection = { id: 'connection:paged', kind: 'connection', title: 'Paged dependencies',
+    icon: 'git-pull-request', color: 'violet', record: { origin: 'extracted', source: checkout.id,
+      target: storage.id, members: edges.map(edge => edge.id), count: edges.length, type: 'runtime import' } };
+  const view = { snapshot, agentAnalysis: {}, rules: [] };
+
+  const first = inspector(view, connection, idx);
+  assert.equal((first.match(/data-dependency-id=/g) ?? []).length, 40);
+  assert.match(first, /1–40 of 95 matching · 95 total/);
+  moveInspectorDependencyPage(connection.id, 'next');
+  const second = inspector(view, connection, idx);
+  assert.match(second, /41–80 of 95 matching · 95 total/);
+  assert.match(second, /operation40/);
+  assert.doesNotMatch(second, /data-dependency-id="edge:paged-0"/);
+
+  setInspectorDependencyFilter(connection.id, 'operation94');
+  const filtered = inspector(view, connection, idx);
+  assert.equal((filtered.match(/data-dependency-id=/g) ?? []).length, 1);
+  assert.match(filtered, /1–1 of 1 matching · 95 total/);
+  assert.match(filtered, /Application source/);
 });
 
 test('Explore never presents a saved verification checkpoint as a current comparison', () => {

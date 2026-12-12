@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 
 import {
   appendVerificationRecord,
   verificationRecordApplies,
   verificationRecordIsStale,
   verificationRecordIsStaleForRules,
+  verificationRecordValidity,
 } from '../src/verification-record.js';
 
 const files = Array.from({ length: 4_139 }, (_, index) => `file:${index}`);
+const membershipFingerprint = fileIds => 'sha256:' +
+  createHash('sha256').update(JSON.stringify([...new Set(fileIds)].sort())).digest('hex');
 const context = (stateRevision = 'state:one') => ({
   repositoryId: 'repository:fixture',
   snapshotRevision: 'snapshot:one',
@@ -27,7 +31,10 @@ const context = (stateRevision = 'state:one') => ({
     stale: false,
   } : null,
   resolveNodeFileIds: (nodeId) =>
-    nodeId === 'repository' ? files : nodeId === 'group:small' ? files.slice(0, 2) : null,
+    nodeId === 'repository' ? files
+      : nodeId === 'group:small' ? files.slice(0, 2)
+        : nodeId === 'group:large' ? files.slice(0, 630) : null,
+  fingerprintFileIds: membershipFingerprint,
 });
 
 const repositoryRun = {
@@ -210,6 +217,48 @@ test('scoped records snapshot group membership and reject identity or ID conflic
       ),
     /passed result cannot report/
   );
+});
+
+test('a large semantic group is exact and becomes stale when membership changes on the same snapshot', () => {
+  const memberIds = files.slice(0, 630);
+  const run = {
+    ...repositoryRun,
+    id: 'verification:large-group',
+    scope: {
+      nodeId: 'group:large',
+      membershipFingerprint: membershipFingerprint(memberIds),
+      memberCount: memberIds.length,
+      ruleIds: ['repo-tests'],
+      label: 'Large application',
+    },
+    testCases: [{
+      id: 'case:large-group',
+      title: 'large group behavior',
+      fileId: 'file:629',
+      status: 'passed',
+    }],
+  };
+  const saved = appendVerificationRecord([], run, context(), '2026-12-02T10:00:00.000Z').record;
+  assert.equal(saved.scope.nodeId, 'group:large');
+  assert.equal(saved.scope.memberCount, 630);
+  assert.equal(saved.scope.membershipFingerprint, run.scope.membershipFingerprint);
+  assert.deepEqual(saved.scope.fileIds, []);
+  assert.equal(verificationRecordApplies(saved, new Set(), false, new Set(['group:large'])), true);
+  assert.equal(verificationRecordApplies(saved, new Set(), false, new Set(['group:small'])), false);
+  const changedMembership = {
+    ...context(),
+    resolveNodeFileIds: nodeId => nodeId === 'group:large' ? files.slice(0, 631) : context().resolveNodeFileIds(nodeId),
+  };
+  const validity = verificationRecordValidity(saved, 'snapshot:one',
+    changedMembership.ruleFingerprints, changedMembership);
+  assert.equal(validity.staleMembership, true);
+  assert.equal(validity.stale, true);
+
+  assert.throws(() => appendVerificationRecord([], {
+    ...run,
+    id: 'verification:wrong-membership',
+    scope: { ...run.scope, membershipFingerprint: 'sha256:' + '0'.repeat(64) },
+  }, context(), '2026-12-02T10:00:00.000Z'), /membership fingerprint/i);
 });
 
 test('named test cases retain exact outcomes without inheriting an aggregate pass', () => {

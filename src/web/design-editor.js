@@ -1,5 +1,6 @@
 import { createDesignFiles } from './design-files.js';
 import {
+  MAX_DESIGN_BYTES,
   approveReferenceBinding,
   designReadinessIssues,
   newDesign,
@@ -18,6 +19,7 @@ import { isModuleBoundary, isModuleChange, moduleChangeTitle, moduleActionFields
   discardDraftModule, saveModulePlan } from './design-module-actions.js';
 import {
   dependencyBindingLabel,
+  dependencyBundleCountLabel,
   dependencyBundleLabel,
   dependencyReferenceLabel,
   dependencyRoute,
@@ -30,6 +32,7 @@ import {
 } from './dependency-comparison.js';
 import { leadingAcceptanceFailure, newerConflictingEvidence } from '../design/verification-presentation.js';
 import { connectEvidenceSearch, evidencePicker, selectLinkedEvidence } from './design-evidence.js';
+import { purposeNames, sourcePurpose } from '../source-purpose.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
@@ -37,12 +40,40 @@ const TYPES = ['runtime-import', 'type-import', 'import', 'call', 'api', 'event'
 const AUTHOR_STAGES = ['draft', 'ready', 'implementing'];
 const MODES = ['current', 'proposed', 'changes'];
 const PARENT_KINDS = new Set(['repository', 'package', 'component', 'directory', 'group', 'proposed-module']);
+const REFERENCE_PAGE_SIZE = 40;
+const MAX_EXPLICIT_REFERENCE_SELECTION = 250;
+// The form can add eight independently bounded contract fields, endpoints and
+// a second copy of every selected reference ID. Keep a conservative quarter of
+// the portable-file limit available before asking the user to fill it in.
+const REFERENCE_CHANGE_DETAIL_BUDGET = 512 * 1024;
 // Confirmation is local to this page and this design/checkout comparison.
 const confirmedComparisons = new Set();
 const clone = value => structuredClone(value);
 const unique = values => [...new Set(values.filter(Boolean))];
 const uid = prefix => prefix + ':' + (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2));
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+
+/** Check the complete captured baseline plus room for the change that the form
+ * will add. The returned document is deliberately discarded.
+ * @param {object} design @param {object} catalog @param {string[]} refIds
+ * @param {{parallel?:boolean}} [options] */
+export function preflightDesignReferenceSelection(design, catalog, refIds, { parallel = false } = {}) {
+  if (!Array.isArray(refIds) || refIds.length > MAX_EXPLICIT_REFERENCE_SELECTION)
+    throw new Error(`Choose a narrower group. One architectural change can select at most ${MAX_EXPLICIT_REFERENCE_SELECTION} references.`);
+  const preview = structuredClone(design);
+  captureBaseline(preview, catalog, refIds, { parallel });
+  const serialized = JSON.stringify(preview);
+  validateSerializedDesign(serialized);
+  const encoder = new TextEncoder();
+  const selectedRecordBytes = encoder.encode(JSON.stringify({
+    id: 'change:preflight', kind: 'redirect', refIds: unique(refIds),
+  })).length;
+  const projectedBytes = encoder.encode(serialized).length +
+    REFERENCE_CHANGE_DETAIL_BUDGET + selectedRecordBytes;
+  if (projectedBytes > MAX_DESIGN_BYTES)
+    throw new Error('The captured selection fits, but it does not leave room for the architectural change details. Narrow it by file, operation, or search.');
+  return { projectedBytes, availableBytes: MAX_DESIGN_BYTES - projectedBytes };
+}
 
 function authorStageOptions(current) {
   const legacy = AUTHOR_STAGES.includes(current) ? [] : [current];
@@ -162,7 +193,8 @@ export function designContractDetails(ref, catalog, showEvidence = true) {
     '</summary><dl>' + rows.join('') + '</dl>' + (citations.length ? '<ul>' + citations.join('') + '</ul>' : '') + '</details>';
 }
 
-export function designReferenceInspector(item, catalog, design, selectedRefIds = null, comparisonReport = null) {
+export function designReferenceInspector(item, catalog, design, selectedRefIds = null, comparisonReport = null,
+  referenceView = {}) {
   const refs = (item.refIds ?? []).map(selectionId => ({
     selectionId,
     baselineSelection: item.state !== 'unchanged',
@@ -188,12 +220,23 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
     verificationResults: comparisonReport?.results ?? [],
     reconciliation: comparisonReport?.reconciliation,
   });
-  const comparison = renderDependencyComparison(comparisonRows, {
+  const searchText = row => [row.detail, row.current, row.proposed, row.reference.specifier,
+    row.reference.sourcePath, row.reference.targetPath, row.operation].filter(Boolean).join(' ');
+  const query = String(referenceView.query ?? '').trim().toLowerCase();
+  const matchingRows = query
+    ? comparisonRows.filter(row => searchText(row).toLowerCase().includes(query))
+    : comparisonRows;
+  const pageSize = Number(referenceView.pageSize) || REFERENCE_PAGE_SIZE;
+  const pageCount = Math.max(1, Math.ceil(matchingRows.length / pageSize));
+  const page = Math.max(0, Math.min(Number(referenceView.page) || 0, pageCount - 1));
+  const pageStart = page * pageSize;
+  const pageRows = matchingRows.slice(pageStart, pageStart + pageSize);
+  const comparison = renderDependencyComparison(pageRows, {
     caption: 'Dependency plan',
-    searchText: row => [row.detail, row.current, row.proposed, row.reference.specifier,
-      row.reference.sourcePath, row.reference.targetPath, row.operation].filter(Boolean).join(' '),
-    evidenceHtml: ({ reference }) => evidenceReference(reference, catalog, design, true)
-      + designContractDetails(reference, catalog, false),
+    searchText,
+    evidenceHtml: ({ reference }) => '<small class="dependency-purpose">' +
+      esc(purposeNames[sourcePurpose(reference.sourcePath ?? reference.path)]) + ' source</small>' +
+      evidenceReference(reference, catalog, design, true) + designContractDetails(reference, catalog, false),
     showVerification: Boolean(comparisonReport),
     actionAttributes: row => ({ 'data-plan-id': item.state === 'unchanged'
       ? row.reference.id : row.id }),
@@ -210,20 +253,40 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
         esc(value) + '">Keep direct</button></span>';
     },
   });
+  const first = matchingRows.length ? pageStart + 1 : 0;
+  const last = Math.min(pageStart + pageSize, matchingRows.length);
+  const referenceSummary = `${first}–${last} of ${matchingRows.length} matching · ${values.length} total`;
+  const visibleSelectedCount = pageRows.filter(row => selected.has(row.id)).length;
+  const hiddenSelectedCount = Math.max(0, selectedCount - visibleSelectedCount);
+  const selectionSummary = `${selectedCount} selected · ${visibleSelectedCount} visible selected · ` +
+    `${hiddenSelectedCount} hidden selected · ${referenceSummary}`;
+  const bundleCounts = dependencyBundleCountLabel(refs.map(entry => entry.ref));
+  const purposeCounts = Object.entries(refs.reduce((counts, entry) => {
+    const purpose = sourcePurpose(entry.ref.sourcePath ?? entry.ref.path);
+    counts[purpose] = (counts[purpose] ?? 0) + 1;
+    return counts;
+  }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()}`).join(' · ');
   const title = id => id?.startsWith('design-impact:') ? 'Undecided boundary' : nodeTitle(catalog,id,design);
   return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(title(item.sourceId)) + ' → ' +
     esc(title(item.targetId)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
     esc(words(item.state)) + '</span><p>' + esc(item.operation || words(item.type)) + '</p>' +
     (item.state === 'affected' || item.boundaryState === 'affected' ? '<p>A planned module change affects this connection. The references below show the original endpoints. Select specific references to redirect or remove.</p>' : '') +
-    (refs.length ? '<fieldset class="design-reference-list"><legend>Operations · <span data-design-reference-count aria-live="polite">' +
+    (refs.length ? '<fieldset class="design-reference-list" data-reference-total="' + values.length +
+      '" data-reference-summary="' + esc(referenceSummary) + '"><legend>Operations · <span data-design-reference-count aria-live="polite">' +
       selectedCount + ' of ' + values.length + ' selected</span></legend>' +
-      '<div class="design-reference-controls"><button type="button" class="subtle-button" data-design-action="select-all-references">Select all</button>' +
+      '<p class="design-reference-counts">' + esc(bundleCounts + (purposeCounts ? ` · ${purposeCounts}` : '')) + '</p>' +
+      '<div class="design-reference-controls">' + (values.length <= MAX_EXPLICIT_REFERENCE_SELECTION
+        ? '<button type="button" class="subtle-button" data-design-action="select-all-references">Select all ' + values.length + '</button>'
+        : '<span class="design-reference-scope-note">Large connection · choose a page or narrow the search</span>') +
       '<button type="button" class="subtle-button" data-design-action="clear-references">Clear selection</button>' +
-      '<button type="button" class="subtle-button" data-design-action="use-visible-references" hidden>Use visible matches only</button>' +
-      '<input type="search" data-design-reference-filter placeholder="Find an operation or file" aria-label="Filter underlying references"></div>' +
-      '<p class="design-reference-selection" data-design-reference-selection aria-live="polite">' + selectedCount +
-      ' selected · all ' + values.length + ' shown</p>' +
-      comparison + '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
+      '<button type="button" class="subtle-button" data-design-action="use-visible-references">Use visible matches only · this page</button>' +
+      '<input type="search" data-design-reference-filter placeholder="Find an operation or file" aria-label="Filter underlying references" value="' + esc(referenceView.query ?? '') + '"></div>' +
+      '<p class="design-reference-selection" data-design-reference-selection aria-live="polite">' +
+      esc(selectionSummary) + '</p>' + comparison +
+      (pageCount > 1 ? '<div class="design-reference-pages" data-design-reference-pages><button type="button" class="subtle-button" data-design-reference-page="previous"' +
+        (page === 0 ? ' disabled' : '') + '>Previous</button><span>' + esc(referenceSummary) + '</span><button type="button" class="subtle-button" data-design-reference-page="next"' +
+        (page >= pageCount - 1 ? ' disabled' : '') + '>Next</button></div>' : '') +
+      '</fieldset>' : '<p class="design-help">Proposed connection</p>') +
     (item.changes ?? []).map(change => designContractDetails(change, catalog)).join('') + observedContext +
     '<div class="design-actions">' + (refs.length
       ? '<button type="button" class="button" data-design-action="redirect"' + (selectedCount ? '' : ' disabled') + '>Redirect selected</button>' +
@@ -507,13 +570,15 @@ export function designReportHtml(report, design, catalog) {
     '><summary>Acceptance checks · ' + acceptance.length + '</summary>' +
     (acceptance.length ? '<ol>' + acceptance.map(check => '<li><span class="design-change-state ' +
       esc(check.status) + '">' + esc(words(check.status)) + '</span><strong>' + esc(check.title) +
-      '</strong><small>' + esc(check.reason) + ' · ' + esc(words(check.level)) + '</small>' +
+      '</strong><small>' + esc(check.reason) + ' · ' + esc(words(check.level)) +
+      (check.evidenceKind ? ' · proves ' + esc(check.evidenceKind) : '') + '</small>' +
       conflictWarning(check) +
       '<button type="button" class="subtle-button" data-design-replace-check="' + esc(check.id) + '">Replace evidence</button>' +
       '<button type="button" class="subtle-button" data-design-remove-check="' + esc(check.id) +
       '">Remove</button></li>').join('') + '</ol>' : '<p>No behavior check is linked to a requirement yet.</p>') +
     (requirementOptions ? '<form data-design-form="acceptance"><input type="hidden" name="checkId"><label>Requirement<select name="requirementId">' +
       requirementOptions + '</select></label><label>What should this prove?<input name="title" required maxlength="2000"></label>' +
+      '<label>Evidence should prove<select name="evidenceKind"><option value="behavior">A named behavior</option><option value="command">This command succeeds</option></select></label>' +
       evidencePicker(report) +
       '<label class="design-check-option"><input type="checkbox" name="required" checked> Required for verification</label>' +
       '<button class="button" data-design-acceptance-submit>Add acceptance check</button>' +
@@ -761,6 +826,7 @@ export async function mountDesignEditor(host, options) {
   let selectedEdgeId = '';
   let selectionPinId = options.selected?.id ?? options.selected?.record?.id ?? '';
   const referenceSelections = new Map();
+  const referenceViews = new Map();
   let filter = '';
   let searchPage = null;
   let searchGeneration = 0;
@@ -884,7 +950,10 @@ export async function mountDesignEditor(host, options) {
     selectionPinId = members[0] ?? selectionId ?? edge.id;
     if (members.length || explicitMembers || directReference.length) {
       const exact = edgeReferenceValues(edge).filter(id => members.some(memberId => includesMember(id, memberId)));
-      referenceSelections.set(edge.id, new Set(exact));
+      if (exact.length > MAX_EXPLICIT_REFERENCE_SELECTION) {
+        referenceSelections.set(edge.id, new Set());
+        options.onNotice?.(`This connection contains ${exact.length} editable occurrences. Search or select a page before creating a change.`);
+      } else referenceSelections.set(edge.id, new Set(exact));
     }
   }
   const mutate = (change, semantic = true) => {
@@ -909,31 +978,32 @@ export async function mountDesignEditor(host, options) {
     else updateFileControls();
     return changed;
   };
-  const checkedRefs = () => [...host.querySelectorAll('input[name="design-ref"]:checked')].map(input => input.value);
+  const checkedRefs = () => {
+    const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+    return item ? [...referenceSelectionFor(item)] : [];
+  };
   function confirmHiddenReferenceSelection() {
-    const hidden = [...host.querySelectorAll('.design-reference-row[hidden] input[name="design-ref"]:checked')];
-    if (!hidden.length) return true;
-    return window.confirm(hidden.length + ' selected ' + (hidden.length === 1 ? 'reference is' : 'references are') +
-      ' hidden by the current filter. Include ' + (hidden.length === 1 ? 'it' : 'them') + ' in this architectural change?');
+    const visibleIds = new Set([...host.querySelectorAll('.design-reference-row input[name="design-ref"]')]
+      .map(input => input.value));
+    const hiddenCount = checkedRefs().filter(id => !visibleIds.has(id)).length;
+    if (!hiddenCount) return true;
+    return window.confirm(hiddenCount + ' selected ' + (hiddenCount === 1 ? 'reference is' : 'references are') +
+      ' hidden on another page or by the current search. Include ' + (hiddenCount === 1 ? 'it' : 'them') +
+      ' in this architectural change?');
   }
   function updateReferenceSelectionControls(fieldset = host.querySelector('.design-reference-list')) {
     if (!fieldset) return;
     const rows = [...fieldset.querySelectorAll('[data-reference-search]')];
-    const visible = rows.filter(row => !row.hidden);
-    const checked = rows.filter(row => row.querySelector('input[name="design-ref"]:checked'));
-    const visibleChecked = visible.filter(row => row.querySelector('input[name="design-ref"]:checked')).length;
-    const hiddenChecked = checked.length - visibleChecked;
-    const filtered = visible.length !== rows.length;
+    const selected = checkedRefs();
+    const visibleChecked = rows.filter(row => row.querySelector('input[name="design-ref"]:checked')).length;
+    const hiddenChecked = Math.max(0, selected.length - visibleChecked);
     const count = fieldset.querySelector('[data-design-reference-count]');
-    if (count) count.textContent = checked.length + ' of ' + rows.length + ' selected';
+    if (count) count.textContent = selected.length + ' of ' + (fieldset.dataset.referenceTotal ?? rows.length) + ' selected';
     const summary = fieldset.querySelector('[data-design-reference-selection]');
-    if (summary) summary.textContent = filtered
-      ? visibleChecked + ' visible selected · ' + hiddenChecked + ' hidden selected · ' + visible.length + ' matching'
-      : checked.length + ' selected · all ' + rows.length + ' shown';
-    const visibleOnly = fieldset.querySelector('[data-design-action="use-visible-references"]');
-    if (visibleOnly) visibleOnly.hidden = !filtered;
+    if (summary) summary.textContent = selected.length + ' selected · ' + visibleChecked + ' visible selected · ' +
+      hiddenChecked + ' hidden selected · ' + (fieldset.dataset.referenceSummary ?? `${rows.length} shown`);
     for (const button of host.querySelectorAll('[data-design-action="redirect"], [data-design-action="insert-module"], [data-design-action="preserve-references"], [data-design-action="remove-references"]'))
-      button.disabled = !checked.length;
+      button.disabled = !selected.length;
   }
   const addChange = value => mutate(design => {
     if (value.refIds?.length) ensureAvailable(design, value.refIds);
@@ -950,6 +1020,19 @@ export async function mountDesignEditor(host, options) {
     captureBaseline(design, catalog, unique([...(change.refIds ?? []), change.sourceId, change.targetId]),
       { parallel: change.kind === 'redirect' || change.kind === 'remove' });
   });
+  function preflightReferenceSelection(refIds, { parallel = false } = {}) {
+    if (refIds.length > MAX_EXPLICIT_REFERENCE_SELECTION) {
+      options.onNotice?.(`Choose a narrower group. One architectural change can select at most ${MAX_EXPLICIT_REFERENCE_SELECTION} references.`);
+      return false;
+    }
+    try {
+      preflightDesignReferenceSelection(session.doc, catalog, refIds, { parallel });
+      return true;
+    } catch (error) {
+      options.onNotice?.('This selection cannot fit in the portable design. Narrow it by file, operation, or search. ' + error.message);
+      return false;
+    }
+  }
   const withCompatibilityCheck = async operation => {
     session.setChecker?.(checkDocument);
     try { return await operation(); }
@@ -1151,7 +1234,8 @@ export async function mountDesignEditor(host, options) {
         '<details><summary>Technical details</summary><code>' + esc(projectionError.message) + '</code></details></aside>'
       : '';
     const inspectorHtml = selectedNode ? nodeInspector(selectedNode, design, model().nodes) : selectedEdge
-      ? designReferenceInspector(selectedEdge, catalog, design, referenceSelectionFor(selectedEdge), report)
+      ? designReferenceInspector(selectedEdge, catalog, design, referenceSelectionFor(selectedEdge), report,
+        referenceViews.get(selectedEdge.id) ?? {})
       : '<section class="design-inspector-block"><h3>Proposed changes</h3>' + changesList(design, catalog) + '</section>';
     const sidebarLead = selectedNode || selectedEdge ? inspectorHtml + intentHtml : intentHtml + inspectorHtml;
     const selectionLabel = selectedNode?.name || selectedNode?.path || selectedEdge?.operation || 'Design';
@@ -1702,10 +1786,14 @@ export async function mountDesignEditor(host, options) {
       const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
       if (!item) return;
       const visible = name === 'use-visible-references'
-        ? [...host.querySelectorAll('.design-reference-row:not([hidden]) input[name="design-ref"]')].map(input => input.value)
+        ? [...host.querySelectorAll('.design-reference-row input[name="design-ref"]')].map(input => input.value)
         : [];
-      referenceSelections.set(item.id, new Set(name === 'select-all-references'
-        ? edgeReferenceValues(item) : name === 'use-visible-references' ? visible : []));
+      const all = edgeReferenceValues(item);
+      if (name === 'select-all-references' && all.length > MAX_EXPLICIT_REFERENCE_SELECTION)
+        return options.onNotice?.(`Choose a narrower search or page. A single change can select at most ${MAX_EXPLICIT_REFERENCE_SELECTION} references.`);
+      const next = name === 'select-all-references' ? all
+        : name === 'use-visible-references' ? visible : [];
+      referenceSelections.set(item.id, new Set(next));
       render();
       revealSelectionInspector();
     }
@@ -1715,6 +1803,7 @@ export async function mountDesignEditor(host, options) {
       const refIds = checkedRefs();
       if (!item || !refIds.length) return options.onNotice?.('Select at least one operation to route through the new module.');
       if (!confirmHiddenReferenceSelection()) return;
+      if (!preflightReferenceSelection(refIds, { parallel: true })) return;
       const selected = refIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
       const sourceIds = unique(selected.map(ref => ref.sourceId));
       const targetIds = unique(selected.map(ref => ref.targetId));
@@ -1743,6 +1832,7 @@ export async function mountDesignEditor(host, options) {
       const selectedRefIds = checkedRefs();
       if (!selectedRefIds.length) return options.onNotice?.('Select at least one reference to redirect.');
       if (!confirmHiddenReferenceSelection()) return;
+      if (!preflightReferenceSelection(selectedRefIds, { parallel: true })) return;
       const refs = selectedRefIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
       const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
       showForm('redirect', {
@@ -1752,16 +1842,16 @@ export async function mountDesignEditor(host, options) {
       });
     } else if (name === 'preserve-references') {
       const refIds = checkedRefs();
-      if (refIds.length && confirmHiddenReferenceSelection()) showForm('preserve', {refIds});
-      else options.onNotice?.('Select at least one reference to keep direct.');
+      if (!refIds.length) options.onNotice?.('Select at least one reference to keep direct.');
+      else if (confirmHiddenReferenceSelection() && preflightReferenceSelection(refIds)) showForm('preserve', {refIds});
     } else if (name === 'remove-references') {
       const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
       const refIds = checkedRefs();
-      if (item && refIds.length && confirmHiddenReferenceSelection()) showForm('remove', {
+      if (!item || !refIds.length) options.onNotice?.('Select at least one reference to remove.');
+      else if (confirmHiddenReferenceSelection() && preflightReferenceSelection(refIds, { parallel: true })) showForm('remove', {
         refIds,
         description: 'Remove selected ' + words(item.type) + (refIds.length === 1 ? ' reference' : ' references'),
       });
-      else options.onNotice?.('Select at least one reference to remove.');
     } else if (name === 'remove-module') {
       showForm('discard-module',{nodeId:selectedNodeId});
     } else if (name === 'change-responsibility') showForm('responsibility', { sourceId: selectedNodeId });
@@ -1834,9 +1924,12 @@ export async function mountDesignEditor(host, options) {
     }
     const operation = event.target.closest('[data-plan-id]');
     if (operation) {
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      if (!item) return;
       const boxes = [...host.querySelectorAll('input[name="design-ref"]')];
       const selected = boxes.find(box => box.value === operation.dataset.planId);
       if (!selected) return;
+      referenceSelections.set(item.id, new Set([selected.value]));
       for (const box of boxes) box.checked = box === selected;
       selected.dispatchEvent(new Event('change', { bubbles: true }));
       selected.focus();
@@ -1854,6 +1947,20 @@ export async function mountDesignEditor(host, options) {
       const field = page.closest('[data-endpoint-pages]').dataset.endpointPages;
       const input = host.querySelector('[data-design-endpoint-search="' + CSS.escape(field) + '"]');
       await updateEndpointSearch(input, page.dataset.endpointPage);
+      return;
+    }
+    const referencePage = event.target.closest('[data-design-reference-page]');
+    if (referencePage) {
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      if (!item || referencePage.disabled) return;
+      const current = referenceViews.get(item.id) ?? { query: '', page: 0 };
+      referenceViews.set(item.id, {
+        ...current,
+        page: Math.max(0, (Number(current.page) || 0) +
+          (referencePage.dataset.designReferencePage === 'next' ? 1 : -1)),
+      });
+      render();
+      host.querySelector('[data-design-reference-filter]')?.focus({ preventScroll: true });
       return;
     }
     const source = event.target.closest('[data-design-source]');
@@ -2040,6 +2147,7 @@ export async function mountDesignEditor(host, options) {
         form.elements.namedItem('checkId').value = check.id;
         form.elements.namedItem('requirementId').value = check.requirementId;
         form.elements.namedItem('title').value = check.title;
+        form.elements.namedItem('evidenceKind').value = check.evidenceKind ?? 'behavior';
         form.elements.namedItem('required').checked = check.level === 'required';
         selectLinkedEvidence(form.elements.namedItem('execution'), check,
           report.acceptanceChecks.find(item => item.id === check.id));
@@ -2107,6 +2215,7 @@ export async function mountDesignEditor(host, options) {
           requirementId,
           title: value(form, 'title'),
           level: form.elements.namedItem('required')?.checked ? 'required' : 'advisory',
+          evidenceKind: value(form, 'evidenceKind') || 'behavior',
           ...(requirementFingerprint ? { requirementFingerprint } : {}),
           ...(executionId ? { executionId } : {}),
           ...(testCaseId ? { testCaseId } : {}),
@@ -2302,7 +2411,11 @@ export async function mountDesignEditor(host, options) {
   const onChange = async event => {
     if (event.target.matches('input[name="design-ref"]')) {
       const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
-      if (item) referenceSelections.set(item.id, new Set(checkedRefs()));
+      if (item) {
+        const selected = referenceSelectionFor(item);
+        if (event.target.checked) selected.add(event.target.value);
+        else selected.delete(event.target.value);
+      }
       updateReferenceSelectionControls(event.target.closest('fieldset'));
     } else if (event.target.matches('[data-design-form="intent"] select[name=status]')) {
       if (commitPendingEditorFields()) {
@@ -2342,11 +2455,26 @@ export async function mountDesignEditor(host, options) {
   };
   const onInput = event => {
     if (event.target.matches('[data-design-reference-filter]')) {
-      const query = event.target.value.trim().toLowerCase();
-      const fieldset = event.target.closest('fieldset');
-      for (const row of fieldset.querySelectorAll('[data-reference-search]'))
-        row.hidden = Boolean(query) && !row.dataset.referenceSearch.includes(query);
-      updateReferenceSelectionControls(fieldset);
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      if (!item) return;
+      const restoreFilterFocus = document.activeElement === event.target;
+      referenceViews.set(item.id, { query: event.target.value, page: 0 });
+      render();
+      if (restoreFilterFocus) {
+        const input = host.querySelector('[data-design-reference-filter]');
+        input?.focus({ preventScroll: true });
+        if (input) input.setSelectionRange(input.value.length, input.value.length);
+      } else revealSelectionInspector();
+    } else if (event.target.matches('[data-design-edge-filter]')) {
+      const restoreFilterFocus = document.activeElement === event.target;
+      edgeFilter = event.target.value;
+      edgeLimit = 30;
+      render();
+      if (restoreFilterFocus) {
+        const input = host.querySelector('[data-design-edge-filter]');
+        input?.focus({ preventScroll: true });
+        if (input) input.setSelectionRange(input.value.length, input.value.length);
+      }
     } else if (event.target.matches('[data-design-reconciliation-search]'))
       updateReconciliationSearch(event.target).catch(error => options.onNotice?.(error.message));
     else if (event.target.matches('[data-design-endpoint-search]'))

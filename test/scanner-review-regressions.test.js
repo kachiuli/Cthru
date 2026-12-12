@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import ts from "typescript";
 
 import { scanRepository } from "../src/analysis/scanner.js";
+import { resolutionSummary } from "../src/resolution-status.js";
 import { potetoCheck } from "../src/server/poteto-check.js";
 import { parseRule } from "../src/server/rules.js";
 import { temporaryDirectory } from "../scripts/temporary-subject.mjs";
@@ -219,6 +220,70 @@ test("a compiler config does not claim excluded importers when no project refere
   assert.match(contextWarning?.message ?? "", /outside a nearby project's files\/include\/exclude selection/);
   assert.match(contextWarning?.message ?? "", /leaves the target unresolved/);
   assert.equal(snapshot.literalResolutionComplete, false);
+});
+
+test("an unresolved test import retains an ancestor development declaration as evidence", async (t) => {
+  const root = await temporaryDirectory(t, "cthru-ancestor-declaration-");
+  await write(root, "package.json", JSON.stringify({
+    name: "ancestor-declaration",
+    private: true,
+    workspaces: ["packages/*"],
+    devDependencies: { vitest: "^3.0.0", unlocked: "^1.0.0" },
+  }));
+  await write(root, "packages/web/package.json", JSON.stringify({ name: "@fixture/web" }));
+  await write(root, "pnpm-lock.yaml", [
+    "lockfileVersion: '9.0'",
+    "importers:",
+    "  .:",
+    "    devDependencies:",
+    "      vitest:",
+    "        specifier: ^3.0.0",
+    "        version: 3.2.4",
+  ].join("\n"));
+  await write(root, "packages/web/tsconfig.json", JSON.stringify({
+    compilerOptions: { module: "ESNext", moduleResolution: "Bundler" },
+    include: ["src/**/*.ts"],
+  }));
+  await write(root, "packages/web/src/value.ts", "export const value = true;\n");
+  await write(root, "packages/web/test/value.test.ts", [
+    "import { test } from 'vitest';",
+    "import unlocked from 'unlocked';",
+    "test('value', () => unlocked);",
+  ].join("\n"));
+
+  const snapshot = await scanRepository(root);
+  const edge = snapshot.edges.find((candidate) => candidate.specifier === "vitest");
+  assert.equal(edge.resolutionKind, "ancestor-package-dependency");
+  assert.equal(edge.resolution, "external");
+  assert.equal(edge.externalKind, "locked-ancestor-package");
+  assert.equal(edge.configurationContextIncomplete, true);
+  assert.equal(edge.targetId, null);
+  assert.deepEqual(edge.dependencyDeclarationCandidates, [{
+    packageName: "vitest",
+    packagePath: ".",
+    manifestPath: "package.json",
+    field: "devDependencies",
+    specifier: "^3.0.0",
+    workspaceProtocol: false,
+    lockfileDeclaration: {
+      path: "pnpm-lock.yaml",
+      importerPath: ".",
+      field: "devDependencies",
+      specifier: "^3.0.0",
+      version: "3.2.4",
+    },
+  }]);
+  const unlocked = snapshot.edges.find((candidate) => candidate.specifier === "unlocked");
+  assert.equal(unlocked.resolutionKind, "missing-config");
+  assert.equal(unlocked.resolution, "unresolved",
+    "a manifest candidate without matching lockfile evidence remains unresolved");
+  assert.equal(snapshot.literalResolutionComplete, false,
+    "locked package availability does not certify the missing compiler-project context");
+  assert.equal(snapshot.coverage.unresolvedConfigWithDeclarationCandidates, 1);
+  assert.equal(snapshot.coverage.unresolvedConfig, 1);
+  assert.equal(snapshot.coverage.incompleteConfigReferences, 2);
+  assert.equal(snapshot.coverage.lockedAncestorPackageReferences, 1);
+  assert.match(resolutionSummary(snapshot), /1 locked ancestor-package reference has incomplete compiler-project context/);
 });
 
 test("a named TypeScript project supplies the configuration for files excluded by the main project", async (t) => {

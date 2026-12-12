@@ -1,9 +1,16 @@
 /** @typedef {{title: string, status: string, id?: string, fileId?: string, startLine?: number, endLine?: number, expected?: string, observed?: string, assertion?: string}} PresentationTestCase */
-/** @typedef {{id: string, command?: string, status: string, stale?: boolean, completedAt?: string, importedAt?: string, scope?: 'repository' | {kind?: string, label?: string, nodeId?: string, fileIds?: readonly string[], ruleIds?: readonly string[]}, snapshotRevision?: string, staleRuleIds?: readonly string[], summary?: string, testCases?: readonly PresentationTestCase[]}} ExecutionEvidence */
-/** @typedef {{level: string, status: string, title: string, reason: string, requirementId?: string, testCaseId?: string, testCase?: PresentationTestCase, execution?: ExecutionEvidence}} AcceptancePresentation */
+/** @typedef {{id: string, command?: string, status: string, stale?: boolean, completedAt?: string, importedAt?: string, startedAt?: string, finishedAt?: string, createdAt?: string, scope?: 'repository' | {kind?: string, label?: string, nodeId?: string, fileIds?: readonly string[], ruleIds?: readonly string[]}, snapshotRevision?: string, staleRuleIds?: readonly string[], summary?: string, testCases?: readonly PresentationTestCase[]}} ExecutionEvidence */
+/** @typedef {{level: string, status: string, title: string, reason: string, requirementId?: string, testCaseId?: string, testCase?: PresentationTestCase, execution?: ExecutionEvidence, conflictingExecution?: ExecutionEvidence, conflictingTestCase?: PresentationTestCase}} AcceptancePresentation */
 
-/** @param {{completedAt?: string, importedAt?: string}} run */
-const time = run => Date.parse(run.completedAt || run.importedAt || '') || 0;
+/** @param {{completedAt?: string, importedAt?: string, startedAt?: string, finishedAt?: string, createdAt?: string}} run */
+export const executionEvidenceTime = run =>
+  Date.parse(run.completedAt || run.importedAt || run.startedAt || run.finishedAt || run.createdAt || '') || 0;
+const time = executionEvidenceTime;
+
+/** @param {readonly ExecutionEvidence[]} runs */
+export function latestExecutionEvidence(runs = []) {
+  return [...runs].sort((left, right) => time(right) - time(left))[0];
+}
 
 /** @param {{executions?: readonly ExecutionEvidence[]}} report */
 export function orderedExecutionEvidence(report) {
@@ -67,19 +74,21 @@ export function executionEvidenceLabel(run, testCase) {
 /** @param {{acceptanceChecks?: readonly AcceptancePresentation[]}} report */
 export function leadingAcceptanceFailure(report) {
   const failed = (report.acceptanceChecks ?? []).find(check =>
-    check.level === 'required' && check.status === 'conflicting');
+    check.level === 'required' && (check.status === 'conflicting' || check.conflictingExecution));
   if (!failed) return null;
-  const subject = failed.testCase?.title ?? failed.title;
+  const testCase = failed.conflictingTestCase ?? failed.testCase;
+  const execution = failed.conflictingExecution ?? failed.execution;
+  const subject = testCase?.title ?? failed.title;
   return {
-    ...(failed.testCase?.fileId && failed.testCase.startLine && { source: failed.testCase }),
+    ...(testCase?.fileId && testCase.startLine && { source: testCase }),
     ...(failed.requirementId && { requirementId: failed.requirementId }),
     title: subject[0].toUpperCase() + subject.slice(1) + ' failed',
     reason: failed.reason,
-    summary: failed.execution?.summary,
-    command: failed.execution?.command,
-    ...(failed.testCase?.expected && { expected: failed.testCase.expected }),
-    ...(failed.testCase?.observed && { observed: failed.testCase.observed }),
-    ...(failed.testCase?.assertion && { assertion: failed.testCase.assertion }),
+    summary: execution?.summary,
+    command: execution?.command,
+    ...(testCase?.expected && { expected: testCase.expected }),
+    ...(testCase?.observed && { observed: testCase.observed }),
+    ...(testCase?.assertion && { assertion: testCase.assertion }),
   };
 }
 
@@ -100,23 +109,25 @@ export function executionConflict(check, executions) {
   const selectedTime = time(execution);
   const scope = testCase ? null : scopeKey(execution.scope);
   let conflict;
+  let conflictingCase;
   for (const run of executions) {
     if (run.stale || run.id === execution.id || (conflict && time(run) <= time(conflict))) continue;
     if (!execution.stale && (!selectedTime || time(run) <= selectedTime)) continue;
     if (testCase) {
-      const failed = run.testCases?.some(item => {
+      const failed = run.testCases?.find(item => {
         if (!['failed', 'errored'].includes(item.status)) return false;
         if (testCase.fileId && item.fileId && item.fileId !== testCase.fileId) return false;
         return testCase.id && item.id ? item.id === testCase.id : item.title === testCase.title;
       });
       if (!failed) continue;
+      conflictingCase = failed;
     } else if (!execution.command || run.command !== execution.command || !scope ||
                !['failed', 'errored'].includes(run.status) || scopeKey(run.scope) !== scope) continue;
     conflict = run;
   }
   if (!conflict) return;
   const chronology = selectedTime && time(conflict) > selectedTime ? 'Newer' : 'Current';
-  return { id: conflict.id, warning: chronology + ' conflicting evidence from ' +
+  return { id: conflict.id, execution: conflict, testCase: conflictingCase, warning: chronology + ' conflicting evidence from ' +
     (conflict.command || 'a recorded run') + ' (' + conflict.id + '). Review the failure before keeping this result.' };
 }
 

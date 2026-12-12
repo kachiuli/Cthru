@@ -159,7 +159,7 @@ export function potetoRows(view, target, idx, subjectFileIds, relevant = selecti
       ? new Set(assertions.flatMap(link => matchingCaseResults(link, allRuns, allLinks, outcomeIndex)
         .map(item => item.run.id))) : new Set();
     const runs = requested.has('Verification') ? allRuns.filter(run =>
-      verificationRecordApplies(run, included) || assertionRunIds.has(run.id)) : [];
+      verificationRecordApplies(run, included, false, new Set([target.id])) || assertionRunIds.has(run.id)) : [];
     const candidates = requested.has('Verification') && applies ? discoverTests(view, idx, included) : [];
     const assessments = requested.has('Prose')
       ? (analysis.assessments ?? []).filter(a => a.ruleId === rule.id && a.fileIds?.some(id => included.has(id))) : [];

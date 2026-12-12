@@ -75,7 +75,11 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 ## Explore the map
 
-The opening map shows the main applications and modules. **Show all areas** brings examples, tests, tooling and other omitted areas back into the overview. Search and rule scopes still use the inventoried repository.
+The opening map shows the main applications and modules. **Show all areas** restores supporting areas. **Imports from** filters the arrows by the importing file’s purpose. Choose **All files** to include tests, fixtures, tooling and documentation. These path-based labels help you read the map. Rule scopes still use every inventoried file.
+
+On larger projects, the opening map starts with route counts. Select an area or arrow for the underlying statements. Choose **Fit** for the overview and **Focus** to read the selected route. In Design, search large connections and select the operations to change. Check the hidden selection count before continuing.
+
+For missing imports, open **Static analysis → Needs review → Review by cause**. Inspect the source and compiler context, then record a local review note if the reference is intentional. Notes never suppress findings. A package declaration matched to its pnpm lockfile can identify an external dependency even when the compiler project remains unknown.
 
 Read a connection from left to right in its detail row. For example, Checkout **imports from** Storage. The two rows underneath name `submitOrder` and `readReceipt`, each with its source line. A module's **Uses** and **Used by** counts cover its boundary. **Internal references** stay inside the selected module. In **Static analysis**, the selected arrow's own references appear first, followed by related dependencies.
 
@@ -119,7 +123,7 @@ The **Poteto summary** compares applicable rules across all four lenses. A featu
 
 When a required check fails, Design shows the failure alongside any confirmed match for the linked direct import. A follow-up prompt can carry the expected result, observed result, assertion and command so your agent knows what to reproduce.
 
-The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. Rule-linked runs are pinned to both the source snapshot and the linked rule definition, so changing a requirement does not make an older run look current. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. Import it from a clean checkout of that commit. A matching file and test title alone leave the assertion unconfirmed. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
+The Verification lens distinguishes a discovered test from a recorded result. Import an existing result with `cthru verification-import result.json`. A command result proves the command. A behavioral acceptance check names the exact case it expects to pass. Rule-linked runs are pinned to both the source snapshot and each linked rule definition, so changing one requirement does not age unrelated rule evidence. For a CI result, include its HTTPS link in `sourceUrl` and the tested commit in `sourceCommit`. Import it from a clean checkout of that commit. A matching file and test title alone leave the assertion unconfirmed. [Execution-result instructions](AGENT-GUIDE.md#record-an-execution-result)
 
 The Prose lens classifies guidance as current, proposed, historical, or unclassified. **Compare guidance with code** opens a cited passage and implementation together. [Evidence-link format](AGENT-GUIDE.md#link-an-assertion-or-guidance-passage)
 

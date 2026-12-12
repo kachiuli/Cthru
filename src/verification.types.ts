@@ -17,6 +17,8 @@ export interface VerificationScope {
   ruleIds: readonly string[];
   ruleFingerprints?: Readonly<Record<string, string>>;
   nodeId: string | undefined;
+  membershipFingerprint?: string;
+  memberCount?: number;
   label: string | undefined;
 }
 
@@ -56,6 +58,7 @@ export interface VerificationRecord {
   staleRuleIds?: readonly string[];
   untrackedRuleIds?: readonly string[];
   staleSnapshot?: boolean;
+  staleMembership?: boolean;
   stale?: boolean;
 }
 
@@ -67,6 +70,7 @@ export interface VerificationContext {
   ruleIds: ReadonlySet<string>;
   ruleFingerprints?: ReadonlyMap<string, string>;
   resolveNodeFileIds(nodeId: string): readonly string[] | null;
+  fingerprintFileIds?(fileIds: readonly string[]): string;
   fileLineCounts?: ReadonlyMap<string, number>;
   resolveEvidenceLink?(id: string): object | null;
 }

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { resolutionSummary } from '../resolution-status.js';
 import { dependencySentence } from '../dependency-description.js';
+import { sourcePurpose } from '../source-purpose.js';
 import {
   createFilesForNode,
   evidenceLinkRelevant,
@@ -8,7 +9,7 @@ import {
   recordRelevantToSelection,
   selectionFiles,
 } from '../selection.js';
-import { AgentAnalysisError, resolveAgentSelection } from './agent-analysis.js';
+import { AgentAnalysisError, resolveAgentSelection, assessedFiles, selectedExclusion, verificationScope } from './agent-analysis.js';
 import { buildInvestigationQueue } from './investigations.js';
 import { externalNodes } from './design-context.js';
 
@@ -186,6 +187,7 @@ function edgeItem(edge) {
     sourceId: edge.sourceId,
     targetId: edge.targetId,
     sourcePath: edge.from ?? null,
+    sourcePurpose: sourcePurpose(edge.from),
     targetPath: edge.to ?? null,
     description: clipped(dependencySentence({ ...edge, bindings: preview.bindings }, {
       source: edge.from, target: edge.to ?? edge.specifier,
@@ -204,6 +206,8 @@ function edgeItem(edge) {
     configContext: edge.configContext,
     workspaceDeclaration: edge.workspaceDeclaration,
     dependencyDeclaration: edge.dependencyDeclaration,
+    dependencyDeclarationCandidates: edge.dependencyDeclarationCandidates ?? [],
+    configurationContextIncomplete:edge.configurationContextIncomplete,
     dependencyDeclarations: edge.dependencyDeclarations ?? (edge.dependencyDeclaration ? [edge.dependencyDeclaration] : []),
     ...preview,
   };
@@ -291,13 +295,16 @@ function relationshipItem(record) {
 
 const assessmentItem = (record) => ({
   kind: 'assessment',
-  id: record.ruleId,
+  id: record.id ?? record.ruleId,
+  scope: record.scope ?? 'rule',
   ruleId: record.ruleId,
   name: record.ruleId,
   assessment: record.assessment,
   reasoning: clipped(record.reasoning, 4_000),
   uncertainty: clipped(record.uncertainty, 2_000),
   fileCount: record.fileIds?.length ?? 0,
+  fileIds: record.fileIds?.slice(0, 50),
+  fileIdsTruncated: (record.fileIds?.length ?? 0) > 50,
   evidence: compactEvidence(record.evidence),
   evidenceCount: record.evidence?.length ?? 0,
   ...staleDetails(record),
@@ -333,7 +340,7 @@ const evidenceLinkItem = (record) => ({
 });
 
 function ruleItem(entry, analysis, detail = false) {
-  const assessment = analysis.assessments.find((record) => record.ruleId === entry.rule.id);
+  const assessment = analysis.assessments.find((record) => record.ruleId === entry.rule.id && record.scope !== 'files');
   return {
     kind: 'rule',
     id: entry.rule.id,
@@ -349,6 +356,7 @@ function ruleItem(entry, analysis, detail = false) {
     stale: Boolean(entry.stale),
     status: entry.evaluation.status,
     includedCount: entry.evaluation.included.length,
+    assessedCount: assessedFiles(analysis.assessments, entry.rule.id).size,
     excludedCount: entry.evaluation.excluded.length,
     findingCount: entry.evaluation.findings.length,
     ...(detail
@@ -616,11 +624,13 @@ function recordsFor(state, request, scope) {
   if (request.collection === 'rules')
     return state.rules
       .filter((entry) => !request.ruleId || entry.rule.id === request.ruleId)
-      .filter(
-        (entry) =>
-          !fileIds || entry.evaluation.included.some((fileId) => fileIds.has(fileId))
-      )
-      .map((entry) => ruleItem(entry, state.agentAnalysis, Boolean(request.ruleId)));
+      .flatMap(entry => {
+        const applies = !fileIds || entry.evaluation.included.some(id => fileIds.has(id));
+        const exclusion = fileIds && selectedExclusion(entry, fileIds);
+        if (!applies && !exclusion) return [];
+        return [{...ruleItem(entry, state.agentAnalysis, Boolean(request.ruleId)),
+          ...(fileIds && {applicability: !applies ? 'excluded' : exclusion ? 'mixed' : 'applies', exclusion})}];
+      });
   if (request.collection === 'findings') {
     if (!request.ruleId) throw new AgentAnalysisError('findings queries require ruleId.');
     const entry = state.rules.find((candidate) => candidate.rule.id === request.ruleId);
@@ -729,7 +739,7 @@ export function queryWorkspace(state, request) {
   const scope = selectionScope(state, request.selection);
   const query = clipped(request.query, 1_000).toLowerCase();
   const searchQueries = repositorySearchQueries(query);
-  const index = !scope && !request.kind && !request.stale &&
+  const index = !scope && !request.kind && !request.stale && !request.category &&
     (request.collection === 'endpoints' || (request.collection === 'nodes' && query))
     ? searchableNodes(state, request.collection) : null;
   let records = index?.items ?? recordsFor(state, request, scope);
@@ -737,10 +747,12 @@ export function queryWorkspace(state, request) {
     const boundaries = new Set(['package','component','directory','group','file']);
     records = records.filter(record => boundaries.has(record.kind));
   }
-  if (request.collection === 'evidence-links' && request.ruleId) {
+  if (['assessments','evidence-links'].includes(request.collection) && request.ruleId) {
     if (!state.rules.some((entry) => entry.rule.id === request.ruleId))
       throw new AgentAnalysisError(`Unknown rule ID ${request.ruleId}.`);
-    records = records.filter((record) => record.ruleIds.includes(request.ruleId));
+    records = records.filter((record) => request.collection === 'assessments'
+      ? record.ruleId === request.ruleId
+      : record.ruleIds.includes(request.ruleId));
   }
   if (request.category) records = records.filter((record) => record.category === request.category);
   if (request.kind) records = records.filter((record) => record.kind === request.kind);
@@ -750,10 +762,18 @@ export function queryWorkspace(state, request) {
   if (request.stale === true) records = records.filter((record) => record.stale === true);
   const available = records.length;
   let total = available;
-  if (query) {
+  // Retain a small ranked window on this immutable workspace state only.
+  // Deep pages fall through to the normal bounded ranking loop.
+  const cacheKey = index && query && JSON.stringify([query, request.boundaryOnly === true]);
+  const prior = cacheKey && index.lastSearch;
+  if (prior && prior.key === cacheKey && Math.min(prior.total, offset + limit) <= prior.records.length) {
+    records = prior.records;
+    total = prior.total;
+  } else if (query) {
     // Keep stable order within each rank. Later results still count toward
     // pagination, but cannot displace an earlier match in the same bucket.
     const ranks = [[], [], [], [], []];
+    const windowSize = Math.max(offset + limit, cacheKey ? 400 : 0);
     total = 0;
     for (const record of records) {
       const searchable = index?.searchableByRecord.get(record) ?? JSON.stringify(record).toLowerCase();
@@ -762,9 +782,10 @@ export function queryWorkspace(state, request) {
       const bucket = ranks[rank];
       if (!bucket) continue;
       total++;
-      if (bucket.length < offset + limit) bucket.push(record);
+      if (bucket.length < windowSize) bucket.push(record);
     }
     records = [].concat(...ranks);
+    if (cacheKey) index.lastSearch = {key:cacheKey, total, records:records.slice(0, 400)};
   }
   const candidates = records.slice(offset, offset + limit);
   const responseByteLimit = 512 * 1024;
@@ -789,6 +810,7 @@ export function queryWorkspace(state, request) {
               title: scope.resolved.title,
               fileCount: scope.subjectFileIds.size,
               subjectFileCount: scope.subjectFileIds.size,
+              ...verificationScope(scope.resolved.id, scope.subjectFileIds),
               contextFileCount: scope.contextFileIds.size,
             },
           }
@@ -842,6 +864,8 @@ export function queryWorkspace(state, request) {
 export function pageRuleEvaluation(evaluation, request = {}) {
   const offset = integer(request.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
   const limit = integer(request.limit, 40, 1, 200, 'limit');
+  const offsets = request.offsets && typeof request.offsets === 'object' ? request.offsets : {};
+  const offsetFor = field => integer(offsets[field], offset, 0, Number.MAX_SAFE_INTEGER, `${field} offset`);
   const fields = [
     'included',
     'excluded',
@@ -856,29 +880,74 @@ export function pageRuleEvaluation(evaluation, request = {}) {
   const result = { ...evaluation, pages: {} };
   for (const field of fields) {
     const values = Array.isArray(evaluation[field]) ? evaluation[field] : [];
-    const items = values.slice(offset, offset + limit);
+    const fieldOffset = offsetFor(field);
+    const items = values.slice(fieldOffset, fieldOffset + limit);
     result[field] = items;
     result.pages[field] = {
-      offset,
+      offset: fieldOffset,
       limit,
       total: values.length,
       returned: items.length,
-      nextOffset: offset + items.length < values.length ? offset + items.length : null,
+      nextOffset: fieldOffset + items.length < values.length ? fieldOffset + items.length : null,
     };
   }
   const findingChanges = evaluation.findingChanges ?? {};
   result.findingChanges = { ...findingChanges, pages: {} };
   for (const field of ['added', 'removed', 'changed']) {
     const values = Array.isArray(findingChanges[field]) ? findingChanges[field] : [];
-    const items = values.slice(offset, offset + limit);
+    const fieldOffset = offsetFor(`findingChanges.${field}`);
+    const items = values.slice(fieldOffset, fieldOffset + limit);
     result.findingChanges[field] = items;
     result.findingChanges.pages[field] = {
-      offset,
+      offset: fieldOffset,
       limit,
       total: values.length,
       returned: items.length,
-      nextOffset: offset + items.length < values.length ? offset + items.length : null,
+      nextOffset: fieldOffset + items.length < values.length ? fieldOffset + items.length : null,
     };
   }
+  const unique = values => [...new Set(values ?? [])];
+  const compactResult = item => ({ fileId: item.fileId, status: item.status });
+  const compactChange = item => ({ fileId: item.fileId, kind: item.kind });
+  const compactDependency = item => ({
+    sourceFileId: item.sourceFileId,
+    targetFileId: item.targetFileId,
+  });
+  result.graphScope = {
+    included: unique(evaluation.included),
+    excluded: unique(evaluation.excluded),
+    added: unique(evaluation.added),
+    removed: unique(evaluation.removed),
+    findings: (evaluation.findings ?? []).map(compactResult),
+    evaluations: (evaluation.evaluations ?? []).map(compactResult),
+    dependencyContext: (evaluation.dependencyContext ?? []).map(compactDependency),
+    findingChanges: {
+      added: (findingChanges.added ?? []).map(compactChange),
+      removed: (findingChanges.removed ?? []).map(compactChange),
+      changed: (findingChanges.changed ?? []).map(compactChange),
+    },
+  };
+  const governed = new Set(evaluation.included ?? []);
+  const attemptedStatuses = new Set(['no-violation-found', 'violation-found', 'unresolved']);
+  const conclusiveStatuses = new Set(['no-violation-found', 'violation-found']);
+  const attempted = new Set();
+  const conclusive = new Set();
+  const unresolved = new Set();
+  for (const item of evaluation.evaluations ?? []) {
+    if (!governed.has(item.fileId)) continue;
+    if (attemptedStatuses.has(item.status)) attempted.add(item.fileId);
+    if (conclusiveStatuses.has(item.status)) conclusive.add(item.fileId);
+    if (item.status === 'unresolved') unresolved.add(item.fileId);
+  }
+  result.summary = {
+    included: governed.size,
+    excluded: new Set(evaluation.excluded ?? []).size,
+    added: new Set(evaluation.added ?? []).size,
+    removed: new Set(evaluation.removed ?? []).size,
+    attempted: attempted.size,
+    conclusive: conclusive.size,
+    unresolved: unresolved.size,
+    unevaluated: Math.max(0, governed.size - attempted.size),
+  };
   return result;
 }

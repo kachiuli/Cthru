@@ -34,6 +34,8 @@ When choosing a dependency endpoint, search for a directory, function, or extern
 
 ## Use the CLI without a browser
 
+Prompts exported from a portable design spell the command as `node "<path-to-cthru>/src/cli.js" ...`. Replace the placeholder with the local Cthru checkout. This keeps the design machine-independent and works without `npm link` or a global `cthru` command.
+
 Older designs can identify a moved checkout only by its package layout. If verification asks you to confirm it, check the saved project, source paths and intended checkout. Once confirmed, use `cthru design verify order-service.cthru.json --repo ./checkout --confirm-repository` for that comparison.
 
 Run these commands in Cthru, substituting your design filename and checkout path. The examples use the installed `cthru` command. You can also use `node src/cli.js`.

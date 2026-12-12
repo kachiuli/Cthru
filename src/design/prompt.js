@@ -267,8 +267,8 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
     'Use the selected underlying reference IDs to avoid changing parallel relationships. Treat unresolved endpoints, intent requirements and questions as decisions requiring investigation. Editor layout does not authorize source changes. Source-supported contract structure does not establish runtime behavior or passing tests. A source-backed assessment must cite exact current file IDs and one-based line ranges and list only the Poteto rule IDs it actually relied on; citations do not establish that a test passed. Apply the actual current Poteto rules reported by the checkout, including unlinked rules that govern an affected path. Cite changed files and functions, record test execution separately, rescan with Cthru, and verify this exact design revision.',
     '',
     'Run:',
-    `cthru design diff "${designFile}" --repo <checkout>`,
-    `cthru design verify "${designFile}" --repo <checkout>`,
+    `node "<path-to-cthru>/src/cli.js" design diff "${designFile}" --repo <checkout>`,
+    `node "<path-to-cthru>/src/cli.js" design verify "${designFile}" --repo <checkout>`,
   ].join('\n');
   if (prompt.length <= MAX_PROMPT_CHARS) return prompt;
   return `${prompt.slice(0, MAX_PROMPT_CHARS - 260)}\n\n[Summary truncated to keep this request bounded. Read the supplied design file for every remaining change and field.]\n`;
