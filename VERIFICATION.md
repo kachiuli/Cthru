@@ -1,5 +1,55 @@
 # Cthru verification
 
+## Dependency and evidence review · December 12, 2026
+
+Started at `0069f387543e5d18367a01f07f31e8819e9d5bf2`. Tested the working tree committed as `38a0bdcce34f7d4b109926c8427bcde2ac58af64` on Windows with Node 24.18.1 and scanner `workspace-scan-v23`. No package changes. The verification record was added separately.
+
+### Release checks
+
+- `npm run check` passed. TypeScript covered 34 of 92 production modules. The production build passed. Node ran 619 tests, with 618 passes, no failures and one symlink test skipped by the Windows host. Both real headless Chrome scenarios passed.
+- Chrome navigation exercised a filtered second page and Back, a delayed declaration search, keyboard and narrow layouts, rule preview and save, the optional project setup preview, selective Design entry, and recovery after an invalid document.
+- Chrome Checkout paged 95 operations, redirected only order submission, restarted the browser and service, restored the draft, saved an independent alternative, and verified the changed implementation in the isolated sample. Direct receipt retrieval survived. Reintroducing the order import caused drift. A real failing receipt assertion appeared with its command in the follow-up. The scenario also covered module insertion, combination, retirement, undo, note recovery and external edits to a design file.
+- Focused regressions include ordered same-line imports and overloaded declarations after reopening, rejection of damaged parse facts, a 630-file exact service execution and changed membership, a linked result outside the recent 20 runs, scoped assessment edits, compact rule preview pages, project retirement conflicts and rejection of a stale dependency page.
+
+### Read-only Shello comparison
+
+Both Git checkouts were clean before and after. The scan covered `**` with a 128 MiB parsing budget. Each had zero excluded, skipped or partially parsed files. Counts below are references, so repeated imports are counted separately.
+
+| Shello revision | Inventory | Parsed | Inventory only | Internal | External | Unresolved literals before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf1f67d462702e6178d5928a4e19798ceb494672` | 4,157 | 2,292 | 1,865 | 13,039 | 4,480 | 275 → 44 |
+| `95e98e9cecf0540a0ee4bc668fcdac7f273f4909` | 4,161 | 2,311 | 1,850 | 13,087 | 4,504 | 280 → 44 |
+
+The first baseline is the December 11 reference scan below. The second baseline used the reviewed Cthru revision on the same newer checkout. A matching ancestor manifest and pnpm importer identified 236 and 239 external package references respectively. These retain the missing compiler context. They establish a declared dependency, without proving installation or runtime loading. The newer checkout also gained two correct dotted-stem matches. Both scans surfaced five previously assumed asset resolutions.
+
+The remaining 44 comprise 24 missing relative targets in fixtures, generated inputs, documentation or tools, seven fixture imports without an importing project, five asset imports requiring bundler evidence, four test imports with incomplete mobile compiler settings, two Node ESM imports requiring an extension and two blocked package subpaths in fixtures. Each checkout also had 84 computed references. The 14 uncertain load classifications can overlap the other counts. No Shello dependencies were installed and no application, tests or CI ran.
+
+On the newer checkout, with no model key, the CLI read current evidence, paged beyond the first ten dependencies and submitted one inferred handler responsibility and four relationships for the private-book list. Two HTTP requests, a proxy call and a data-access relationship each carried evidence at both ends. After restarting the service all five records were current. Chrome showed four investigated connections, the handler role and response contract in the inspector, and two connections in its focused Static analysis view. This checks source traceability only. The private workspace and design drafts were kept outside Git.
+
+### Local observations
+
+The reference scan took 14.3 s. The newer checkout took 14.1 s without parse reuse and 3.8 s after restarting with all 2,311 files reused. The opening viewer response fell from 11,917,439 to about 2,630,000 decoded bytes (about 227 KB compressed). It carried 823 grouped routes. The visible routes and totals matched the complete projection. The first detailed interaction loads a revision-checked compact table of statement identities for local navigation. Full contracts remain on demand.
+
+Chrome displayed 40 of 3,168 editable occurrences with none preselected. Before the final route-loading change, the same large selection produced 1,407 DOM elements in Explore and 1,613 in Design, down from 45,659 and 64,128. The case-review list opened a group of 52 references with the remaining 12 reachable on its second page. Repeating the `book` search across offsets 0 and 20 kept the same 2,435 matches and 40 distinct IDs. One initial request took 271 ms and the following five took 2–16 ms. A two-path Poteto instructions request reported `reusedSnapshot: true`. These are local observations under variable load.
+
+### Repeat locally
+
+Run from the Cthru checkout, with an authorized Shello checkout in the adjacent directory. Choose an unused port if another viewer is already running. Open the URL printed by the foreground server. Run the other commands in a second terminal using the same port and workspace.
+
+```powershell
+npm ci
+npm run check
+node src/cli.js serve ..\shello-rewrite --budget-mib 128 --scope "**"
+```
+
+```powershell
+node src/cli.js status
+node src/cli.js query nodes --query book --limit 20 --offset 20
+node src/cli.js poteto instructions --repo ..\shello-rewrite --task review --path apps/web/app/home-client.ts --path apps/api/src/modules/content/routes.ts
+```
+
+In **Static analysis → Needs review**, compare project configuration with unresolved targets. **Record review** saves a local note and keeps the evidence visible. For an exact comparison, read the snapshot coverage fields. Add only `unresolvedInternal` and `unresolvedConfig` for unresolved literals. Workspace subpaths are a subset of the internal count.
+
 ## Reviewing dependencies and checking test evidence · December 11, 2026
 
 Started from `76ceef27e0044537b4f01390afb73847c28abd52`. Tested the working tree recorded through `6b72102dc18cdb151f054d26ae63a238f08fc726` with browser guide edits. No dependencies changed.
