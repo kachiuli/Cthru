@@ -30,6 +30,35 @@ function fixture() {
   return { view, idx: buildIndex(snapshot, agentAnalysis), client, rel };
 }
 
+test('reviewing gaps counts each import once, including workspace references and uncertain loads', () => {
+  const { view, idx } = fixture();
+  const edges = view.snapshot.edges;
+  const kinds = ['workspace-unresolved', 'missing-config', 'relative-unresolved', 'computed'];
+  for (const [i, resolutionKind] of kinds.entries()) Object.assign(edges[i], {
+    resolution: 'unresolved', resolutionKind, targetId: null, specifier: 'missing-' + i,
+  });
+  edges[0].moduleLoad = edges[4].moduleLoad = 'uncertain';
+  edges[1].reason = 'no-importer-config';
+  view.snapshot.coverage = { unresolvedInternal: 2, unresolvedWorkspace: 1, unresolvedConfig: 1,
+    computedReferences: 1, uncertainModuleLoads: 2 };
+  const overview = inspector(view, idx.root, idx);
+  assert.match(overview, /3 unresolved literal references/);
+  assert.match(overview, /Review dependency gaps/);
+  const lens = options => renderLens(view, 'Static analysis', idx.root, idx, options);
+  const gaps = lens({ resolution: 'gaps' });
+  assert.match(gaps, /Needs review · 5/);
+  assert.match(gaps, /Uncertain runtime · 2/);
+  assert.match(gaps, /Other internal imports · 1/);
+  assert.match(gaps, /Workspace packages · 1/);
+  assert.match(gaps, /1–5 of 5 matched/);
+  const config = lens({ resolution: 'config', filter: 'missing-1' });
+  assert.match(config, /No project covers this file/);
+  assert.match(config, /1–1 of 1 matched/);
+  assert.doesNotMatch(config, /missing-0/);
+  assert.match(lens({ resolution: 'config', filter: 'missing-0' }), /No matches in this selection/);
+  assert.match(lens({ resolution: 'all', pages: { edges: 2 } }), /81–112 of 112 matched/);
+});
+
 test('lens pages and searches cover every selected file and import', () => {
   const { view, idx, client } = fixture();
   const target = idx.getAny(client);

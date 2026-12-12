@@ -208,8 +208,16 @@ test("a compiler config does not claim excluded importers when no project refere
   const job = snapshot.files.find((file) => file.path === "scripts/job.ts");
   const edge = snapshot.edges.find((candidate) => candidate.from === "scripts/job.ts");
   assert.equal(job.configContext.status, "missing");
+  assert.equal(job.configContext.reason, "file-excluded-from-project");
+  assert.deepEqual(job.configContext.excludedProjectPaths, ["tsconfig.json"]);
   assert.equal(edge.targetId, null);
   assert.equal(edge.resolutionKind, "missing-config");
+  assert.equal(edge.configContext.reason, "file-excluded-from-project");
+  assert.deepEqual(edge.configContext.excludedProjectPaths, ["tsconfig.json"]);
+  const contextWarning = snapshot.warnings.find((warning) => warning.code === "config-context-missing");
+  assert.match(contextWarning?.message ?? "", /1 analyzed source file contains a bare import/);
+  assert.match(contextWarning?.message ?? "", /outside a nearby project's files\/include\/exclude selection/);
+  assert.match(contextWarning?.message ?? "", /leaves the target unresolved/);
   assert.equal(snapshot.literalResolutionComplete, false);
 });
 

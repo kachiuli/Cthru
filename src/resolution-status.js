@@ -8,8 +8,9 @@
 export function resolutionSummary(snapshot) {
   const coverage = snapshot.coverage;
   if (!coverage) return 'Detailed resolution coverage unavailable for this snapshot.';
-  const unknownLiterals = (coverage.unresolvedInternal ?? 0) + (coverage.unresolvedConfig ?? 0) +
-    (coverage.unresolvedWorkspace ?? 0);
+  // Workspace targets are a subset of unresolved internal references.
+  const unknownLiterals = (coverage.unresolvedInternal ?? coverage.unresolvedWorkspace ?? 0) +
+    (coverage.unresolvedConfig ?? 0);
   const summary = [unknownLiterals
     ? `${unknownLiterals} unresolved literal ${unknownLiterals === 1 ? 'reference' : 'references'}`
     : snapshot.literalResolutionComplete === false
