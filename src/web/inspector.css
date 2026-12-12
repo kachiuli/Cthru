@@ -94,7 +94,7 @@
 }
 .contract-sides {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 8px;
   margin-top: 10px;
 }
@@ -143,6 +143,7 @@
 }
 .evidence-links {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .evidence-links .source-link {
@@ -222,8 +223,5 @@
   .agent-contract,
   .agent-empty {
     padding: 14px;
-  }
-  .contract-sides {
-    grid-template-columns: minmax(0, 1fr);
   }
 }

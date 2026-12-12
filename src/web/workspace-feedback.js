@@ -1,3 +1,4 @@
+import { selectionFiles } from '../selection.js';
 import { action, button, esc, selectionTitle } from './items.js';
 
 export function browseWarnings(query, request, showDialog) {
@@ -35,8 +36,14 @@ export function browseWarnings(query, request, showDialog) {
 // Match answers by operation or endpoint, never by an unrelated state revision.
 function answers(view, question) {
   if (question.goal === 'verification') {
-    const run = view.verificationRuns?.at(-1);
-    return run ? [{ id: run.id }] : [];
+    return (view.verificationRuns ?? []).filter(run => {
+      if (run.snapshotRevision !== question.snapshot || run.stale || !run.scope) return false;
+      if (run.scope.nodeId === question.id) return true;
+      if (question.kind === 'repository') return run.scope.kind === 'repository';
+      return run.scope.fileIds?.some(id => question.files.has(id)) ||
+        run.caseFileIds?.some(id => question.files.has(id)) ||
+        run.testCases?.some(item => question.files.has(item.fileId));
+    }).map(run => ({ id: run.id }));
   }
   const analysis = view.agentAnalysis;
   const roles = (analysis?.roles ?? []).filter(role => !role.stale && role.nodeId === question.id);
@@ -50,6 +57,9 @@ export function copiedRequest(view, item, idx, goal) {
   const question = {
     id: item.id, kind: item.kind, name: selectionTitle(item, idx), goal,
     routes: records.filter(Boolean).map(record => [record.sourceId, record.targetId]),
+    files: goal === 'verification' && item.kind !== 'repository'
+      ? new Set(selectionFiles(item, idx.filesForNode, view.snapshot, view.agentAnalysis).subjectFileIds)
+      : new Set(),
     repository: view.repositoryId, snapshot: view.snapshot.revision,
   };
   const previous = new Set(answers(view, question).map(value => JSON.stringify(value)));

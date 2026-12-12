@@ -10,6 +10,7 @@ import {
   moduleLoadLabel,
   itemLink,
   selectionTitle,
+  endpointNames,
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { communicationTypes, contractEvidenceLabel, operationsOnImportRoute } from "../contract.js";
@@ -257,17 +258,18 @@ const contractSideLabels = (type) =>
     "data-access": ["Accessing code claim", "Data adapter contract"],
   })[type] ?? ["Source-side claim", "Target-side claim"];
 
-function endpointLink(id, idx, unresolvedLabel) {
+function endpointLink(id, idx, unresolvedLabel, name) {
   if (id?.startsWith('external:')) return '<span>External · ' + esc(id.slice(9)) + '</span>';
   const item = id ? lookupItem(idx, id) : null;
-  return item ? itemLink(item) : `<span class="contract-open-end">${esc(unresolvedLabel)}</span>`;
+  return item ? itemLink(item, name) : `<span class="contract-open-end">${esc(unresolvedLabel)}</span>`;
 }
 
 function contractRoute(record, idx) {
   const unknownTarget = record.targetStatus === "unresolved"
     ? ({ event: "Receiver unknown", "data-access": "Data provider unknown", api: "Provider unknown" })[record.type] ?? "Target unknown"
     : "Provider not established";
-  return `<div class="contract-route">${endpointLink(record.sourceId, idx, "Source not established")}${icon("arrow-right", 14)}${endpointLink(record.targetId, idx, unknownTarget)}</div>`;
+  const [from, to] = endpointNames(idx.getAny(record.sourceId), idx.getAny(record.targetId));
+  return `<div class="contract-route">${endpointLink(record.sourceId, idx, "Source not established", from)}${icon("arrow-right", 14)}${endpointLink(record.targetId, idx, unknownTarget, to)}</div>`;
 }
 
 function sideClaim(side, label, idx, missing) {

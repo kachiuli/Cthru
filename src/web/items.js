@@ -21,12 +21,27 @@ export const descriptions = {
   Verification: 'What ran and what failed? Compare recorded results with discovered tests.',
   Prose: 'What do the docs require? Read guidance and supporting passages.',
 };
+// The handler and adapter often implement the very same method name.
+export function endpointNames(source, target) {
+  const names = [source?.title, target?.title];
+  if (!source || !target || source.id === target.id || source.title !== target.title) return names;
+  const locations = [source, target].map(item => item.file?.path ?? item.record?.path);
+  if (locations[0] && locations[1] && locations[0] !== locations[1]) {
+    const short = locations.map(basename);
+    return (short[0] === short[1] ? locations : short).map((path, i) =>
+      [source, target][i].kind === 'symbol' ? names[i] + ' in ' + path : path);
+  }
+  return [source, target].map(item => item.record?.qualifiedName || item.title);
+}
+
 export function selectionTitle(item, idx) {
   if (!['edge', 'relationship', 'connection'].includes(item?.kind)) return item?.title ?? '';
   const edge = item.record;
   const first = edge.members?.length ? idx.getAny(edge.members[0])?.record : edge;
-  const from = idx.getAny(edge.source ?? edge.sourceId ?? first?.sourceId)?.title ?? first?.sourcePath;
-  const to = idx.getAny(edge.target ?? edge.targetId ?? first?.targetId)?.title ?? first?.targetPath ?? first?.specifier;
+  const [from = first?.sourcePath, to = first?.targetPath ?? first?.specifier] = endpointNames(
+    idx.getAny(edge.source ?? edge.sourceId ?? first?.sourceId),
+    idx.getAny(edge.target ?? edge.targetId ?? first?.targetId)
+  );
   const verb = ({ call: 'calls', api: 'sends a request to', event: 'sends an event to',
     'data-access': 'accesses' })[first?.type] ?? (first?.typeOnly ? 'uses types from' : 'uses');
   return from && to ? `${from} ${verb} ${to}` : item.title;
