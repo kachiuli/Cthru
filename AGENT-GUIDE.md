@@ -198,7 +198,19 @@ When the runner reports individual outcomes, add an optional `testCases` array t
 
 Include this field only when the execution record names the case and its outcome. An aggregate CI result can still be imported on its own.
 
-For an existing CI run, compare the checkout's full commit and worktree status with the run's tested commit before binding the result to the snapshot. Read the actual job or step outcome, scope and command. The optional `sourceUrl` and `sourceCommit` fields preserve that provenance. Supply numeric test counts only when the execution record provides them.
+For a named failure you can supply `expected`, `observed` and `assertion` inside that test case. Each is optional plain text up to 2,000 characters. Quote only results actually reported by the runner and redact secrets. Design includes a short excerpt of each field in a follow-up prompt. Here is an illustrative case inside `testCases`.
+
+```json
+{
+  "id": "case:receipt", "title": "Receipt lookup", "status": "failed",
+  "fileId": "file:check.mjs", "startLine": 6, "endLine": 6,
+  "expected": "The saved order object",
+  "observed": "Only the numeric total",
+  "assertion": "assert.deepEqual(receipt, savedOrder)"
+}
+```
+
+For an existing CI run, compare the checkout's full commit and worktree status with the run's tested commit before binding the result to the snapshot. Read the actual job or step outcome, scope and command. The optional `sourceUrl` and `sourceCommit` fields preserve that provenance. Supply numeric test counts only when the execution record provides them. With a GitHub Actions run URL and full commit, Verification links older named cases to their recorded source lines on GitHub. When the repository cannot be established, a current-file comparison is labeled as such.
 
 Capture the subject identity before running an authorized check. Use the actual outcome of that run. This PowerShell example is for a subject whose `npm test` command you have permission to execute.
 

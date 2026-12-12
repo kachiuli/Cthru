@@ -14,11 +14,11 @@ Cthru treats the mapped repository as read-only. It writes maps, interpretations
 
 Source, search, context, query, verification-history, and other read-only requests no longer wait behind a long rescan. Every result is checked against its repository and snapshot pins before it is returned. Readers of rules or interpreted evidence must also carry the workspace-state revision. Unpinned agent/CLI reads retain serialized behavior, so concurrency does not turn old data into current evidence.
 
-The browser loads the newest 20 recorded execution results and reports the complete history count. **Load earlier runs** retrieves revision-pinned pages without deleting or pruning older evidence. Server-side design verification still sees the complete history, including an older run explicitly pinned by an acceptance check.
+The browser opens the newest 20 recorded executions and reports the complete history count. If they contain more than 40 named test cases in total, the opening map retains cases that could match a Poteto assertion and defers the rest. Opening **Verification** retrieves those cases for the same snapshot and state revision. A failed or outdated response cannot replace the visible results. **Load earlier runs** retrieves revision-pinned pages without deleting or pruning older evidence. Server-side design verification still sees the complete history, including an older run explicitly pinned by an acceptance check.
 
 ## Scanner safeguards
 
-Multi-dot project configurations such as `tsconfig.web.test.json` are priority inventory files, including when a file limit is reached. Generated-directory matching follows the host filesystem. Case aliases are ignored on a case-insensitive checkout, while a distinct `Dist` directory on a case-sensitive checkout remains visible.
+Multi-dot project configurations such as `tsconfig.web.test.json` share the highest inventory priority with package and workspace manifests and Cthru rules. At a hard file cap these can displace source files, including every source file for a very small cap. Check the omission warning before interpreting missing edges. Generated-directory matching follows the host filesystem. Case aliases are ignored on a case-insensitive checkout, while a distinct `Dist` directory on a case-sensitive checkout remains visible.
 
 Scanner semantics changes increment the scanner version so an older service cannot present a new map as current.
 
