@@ -43,6 +43,10 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
   const byId = new Map(records.filter(record => communicationTypes.has(record.type)).map(record => [record.id, record]));
   const path = byId.has(selection?.id) ? [byId.get(selection.id)] : [];
   const starts = workflowStarts(records, selection, idx);
+  const incoming = [...byId.values()].filter(step => step.targetId && step.targetId === selection?.id);
+  let exploreIncoming = !starts.length && incoming.length > 0;
+  const draft = { title:'', gap:'', open:false };
+  const expanded = new Set();
   let scoped = Boolean(selection && selection.kind !== 'repository');
   const name = id => idx.getAny(id)?.title || id || 'Unknown endpoint';
   const sourcePath = id => idx.files.get(id)?.path || id;
@@ -52,7 +56,14 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
   const host = document.querySelector('.workflow-trace');
   function render() {
     const last = path.at(-1);
-    const source = scoped && !path.length ? starts : records;
+    const previous = host.querySelector('[data-save-trace]');
+    if (previous) {
+      draft.title = previous.elements.title.value;
+      draft.gap = previous.elements.gap.value;
+      draft.open = previous.closest('details').open;
+    }
+    for (const detail of host.querySelectorAll('.trace-source[open]')) expanded.add(detail.dataset.key);
+    const source = scoped && !path.length ? (exploreIncoming ? incoming : starts) : records;
     const { choices, reason } = workflowChoices(source, path);
     const matches = choices.filter(record =>
       [record.operation, record.description, name(record.sourceId), name(record.targetId)].join(' ').toLowerCase().includes(query.toLowerCase()));
@@ -64,13 +75,15 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
       '<div>' + esc(name(record.sourceId)) + ' → ' + esc(name(record.targetId)) + ' · ' + esc(dependencyTypeLabel(record)) + '</div>' +
       '<p>' + esc(record.description) + '</p>' + badge(record.stale ? 'Needs refresh' : words(record.basis), record.stale ? 'amber' : 'blue') +
       (contractEvidenceLabel(record) ? ' ' + badge(contractEvidenceLabel(record), 'slate') : '') +
-      (record.evidence ?? []).map((ref, j) => '<details class="trace-source"><summary data-source-step="' + i + '" data-citation="' + j +
+      (record.evidence ?? []).map((ref, j) => '<details class="trace-source" data-key="' + esc(record.id + '/' + j) + '"><summary data-source-step="' + i + '" data-citation="' + j +
         '">Source · ' + esc(sourcePath(ref.fileId)) + ' · lines ' + Number(ref.startLine) + '–' + Number(ref.endLine ?? ref.startLine) +
         '</summary><pre></pre></details>').join('') + '</li>').join('');
     host.innerHTML = (timeline ? '<ol class="trace-path">' + timeline + '</ol>' : '') +
       (last ? '<button type="button" class="subtle-button" data-trace-back>Back one step</button>' : '') +
       '<h3>' + (last && choices.length ? 'Continue from ' + esc(name(last.targetId)) : last ? 'Evidence ends here' :
-        scoped ? 'Investigated steps for ' + esc(selection.title) : 'Choose a starting operation') + '</h3>' +
+        scoped ? (exploreIncoming ? 'How do we get to ' : 'Investigated steps for ') + esc(selection.title) : 'Choose a starting operation') + '</h3>' +
+      (scoped && !last && incoming.length && starts.length
+        ? '<button type="button" class="button" data-trace-direction>' + (exploreIncoming ? 'What happens next?' : 'How do we get here?') + '</button>' : '') +
       (reason ? '<p>' + esc(scoped && !last ? 'No investigated starting step for this selection.' : reason) + '</p>' +
         button('Prepare investigation request', 'contract-request', 'copy', 'button',
           last?.id || (scoped ? selection.id : 'repository'), last ? 'relationship' : scoped ? selection.kind : 'repository') :
@@ -85,6 +98,15 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
       (timeline && saveWorkflow ? '<details><summary>Save this workflow</summary><form data-save-trace><label>Workflow name<input name="title" maxlength="300" required></label>'+
         '<label>Gap or open question (optional)<textarea name="gap" maxlength="1000"></textarea></label>'+
         '<p>This saves the steps you selected. Each step keeps its evidence and freshness.</p><button class="button">Save workflow</button></form><p role="status" data-save-status></p></details>' : '');
+    const form = host.querySelector('[data-save-trace]');
+    if (form) {
+      form.elements.title.value = draft.title;
+      form.elements.gap.value = draft.gap;
+      form.closest('details').open = draft.open;
+    }
+    for (const detail of host.querySelectorAll('.trace-source')) {
+      if (expanded.delete(detail.dataset.key)) detail.querySelector('summary').click();
+    }
   }
   host.addEventListener('submit', async event => {
     if (!event.target.hasAttribute('data-save-trace')) return;
@@ -95,10 +117,12 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
     try {
       const gap=String(fields.get('gap')).trim();
       await saveWorkflow({title:fields.get('title'),steps:path.map(step=>step.id),gaps:gap?[gap]:[]});
+      host.dataset.dirty = 'false';
       status.textContent='Workflow saved. Open Review change to see it after reopening.';
     } catch(error) {status.textContent=error.message;submit.disabled=false;}
   });
   host.addEventListener('input', event => {
+    if (event.target.closest('[data-save-trace]')) host.dataset.dirty = 'true';
     if (!event.target.matches('[data-trace-search]')) return;
     query = event.target.value; offset = 0;
     render();
@@ -121,6 +145,7 @@ export function openWorkflowTrace({ records, idx, selection, showDialog, readSou
     }
     if (control.dataset.step && byId.has(control.dataset.step)) path.push(byId.get(control.dataset.step));
     else if (control.hasAttribute('data-trace-back')) path.pop();
+    else if (control.hasAttribute('data-trace-direction')) exploreIncoming = !exploreIncoming;
     else if (control.hasAttribute('data-trace-all')) { scoped = false; path.length = 0; }
     else if (control.hasAttribute('data-prev')) { offset -= pageSize; render(); return; }
     else if (control.hasAttribute('data-next')) { offset += pageSize; render(); return; }

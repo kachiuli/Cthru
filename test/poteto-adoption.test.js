@@ -226,6 +226,25 @@ test('adoption warns before emitting a profile that names missing authority', as
   assert.match(plan.patch, /docs\/missing\.md/);
 });
 
+test('adoption refuses to promote a rule whose cited authority is outside the profile', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-undeclared-authority-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'docs'));
+  await writeFile(path.join(root, 'package.json'), '{"name":"undeclared-authority"}\n');
+  const authorityText = '# Architecture\nUse a service.\n';
+  await writeFile(path.join(root, 'docs', 'architecture.md'), authorityText);
+  const raw = `${ruleRaw}authority:\n  - path: docs/architecture.md\n    startLine: 2\n    endLine: 2\n    fingerprint: ${authorityPassageFingerprint(authorityText, 2)}\n`;
+  const localRule = {name:'web-storage.yaml',raw,rule:parseRule(raw)};
+  await assert.rejects(
+    buildAdoptionPlan(await context(root,[localRule]),{promote:['web-storage']}),
+    /authority.*docs\/architecture\.md.*not declared|docs\/architecture\.md.*authority/i
+  );
+  const accepted = await buildAdoptionPlan(await context(root,[localRule]),{
+    promote:['web-storage'],authority:['docs/architecture.md'],
+  });
+  assert.match(accepted.patch,/web-storage\.yaml/);
+});
+
 test('portable IDs remain stable, inferred numeric names become valid, and stale drafts cannot be promoted', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-poteto-ids-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));

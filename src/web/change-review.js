@@ -25,17 +25,22 @@ export async function openChangeReview({
   refresh,
   confirmRepository = false,
   requestId,
+  onRequest,
 }) {
   let depth = 1,
     excerpts = false,
     includeArchived = false,
     designOffset = 0,
     draftQuestion = '',
+    supersedes = '',
     report,
     sequence = 0,
     message = '';
   const offsets = {};
   const openSections = new Map();
+  const drafts = new Map();
+  const sources = new Map();
+  const setDirty = () => { host.dataset.dirty = String(Boolean(draftQuestion || supersedes || drafts.size)); };
   showDialog(
     'Review change',
     '<div class="dialog-pad change-review" aria-busy="true">Loading the current evidence…</div>',
@@ -76,7 +81,7 @@ export async function openChangeReview({
         recordIds: [],
         answer: 'Replace with the conclusion, evidence limits and remaining questions.',
       }) +
-      '. Use outcome supported, partial, or no-supported-connection; list the actual submitted record IDs. Run cthru review-save FILE.\nReturn to ' +
+      '. Use outcome supported, partial, or no-supported-connection; list the actual submitted record IDs. A negative conclusion needs a relevant unresolved record with citations for what was inspected. Run cthru review-save FILE.\nReturn to ' +
       location.origin +
       '/' +
       fragment
@@ -121,13 +126,14 @@ export async function openChangeReview({
       ${item.gaps.map(g => `<div>Open question · ${esc(g)}</div>`).join('')}
       <button class="subtle-button" data-remove-workflow="${esc(item.id)}">Remove saved workflow</button>`;
     if (section === 'requests') html += `<details ${item.id===requestId?'open':''}><summary>Agent handoff and results</summary>
-      ${item.archived ? '<p><strong>Archived</strong></p>' : ''}
+      ${item.supersedes ? '<p>Replaces investigation <code>' + esc(item.supersedes) + '</code></p>' : ''}
+      ${item.archived ? '<p><strong>Archived</strong> · Copy this ID to link a replacement question on another selection.</p><code>' + esc(item.id) + '</code>' : ''}
       ${item.selectionStatus === 'needs review' ? '<p>Original selection needs review. Select a current dependency and open a new investigation.</p>' : ''}
-      <textarea aria-label="Request for coding agent" readonly>${esc(requestText(item))}</textarea>
-      <button type="button" class="subtle-button" data-copy-request="${esc(item.id)}">Copy request</button>
+${item.selectionStatus === 'needs review' || item.archived ? '' : `<textarea aria-label="Request for coding agent" readonly>${esc(requestText(item))}</textarea>
+      <button type="button" class="subtle-button" data-copy-request="${esc(item.id)}">Copy request</button>`}
       ${item.results.map(r => `<div>${esc(r.title)} · ${esc(r.status)}</div>`).join('')}
       ${item.archived ? `<button class="subtle-button" data-restore="${esc(item.id)}">Restore request</button>` :
-        item.outcome==='open'?'':`<button class="subtle-button" data-archive="${esc(item.id)}">Archive request</button>`}</details>`;
+        `<button class="subtle-button" data-archive="${esc(item.id)}">Archive request</button>`}</details>`;
     return `<li>${html}</li>`;
   }
 
@@ -181,22 +187,40 @@ export async function openChangeReview({
   function render() {
     const coverage = report.coverage;
     const focusSelector = activeControl();
+    const expanded = new Set([...host.querySelectorAll('details[open] > form[data-endorse]')].map(f => f.dataset.endorse));
+    const available = Object.keys(reviewSectionTitles);
+    const empty = available.filter(name => !report.sections[name].total);
+    const partial = available.some(name => report.sections[name].items.length < report.sections[name].total);
     host.removeAttribute('aria-busy');
     host.innerHTML = `<h3>${esc(report.selection.title)}</h3><p>${esc(report.repositoryName)} · ${esc(report.snapshotRevision.slice(0,20))}</p>
       <p>${report.baseline ? 'Compared with the scan marked reviewed on '+esc(new Date(report.baseline.at).toLocaleString())+'.'
         : 'Mark this repository scan reviewed to compare future changes. The baseline covers the entire checkout.'}
         ${report.baseline?.settingsChanged ? 'Scan scope or budget changed. Check coverage before interpreting differences.' : ''}</p>
-      <div class="review-actions"><button class="button" data-mark>Mark reviewed</button>
+      <div class="review-actions"><button class="button" data-mark>${report.baseline ? 'Replace baseline' : 'Set comparison baseline'}</button>
       <button class="button" data-depth>${depth===1?'Include one more dependency hop':'Show direct impact'}</button>
-      <button class="button" data-download>Download Markdown</button>
+      <button class="button" data-download>${partial ? 'Export displayed pages' : 'Download Markdown'}</button>
+      ${partial ? '<button class="button" data-complete>Export all rows</button>' : ''}
       <label><input type="checkbox" data-excerpts ${excerpts?'checked':''}> Include source excerpts</label>
       <label><input type="checkbox" data-archived ${includeArchived?'checked':''}> Show archived investigations</label></div>
       <p role="status" data-review-status>${esc(report.selection.warning || message)}</p>
-      ${designResults(report.design)}${Object.keys(reviewSectionTitles).map(section).join('')}
+      ${designResults(report.design)}${available.filter(name=>!empty.includes(name)).map(section).join('')}
+      ${empty.length ? '<details><summary>Other evidence · '+empty.length+' empty sections</summary><p>'+
+        empty.map(name => name === 'changes' && !report.baseline ? 'Changes available after setting a baseline' : esc(reviewSectionTitles[name])).join(' · ')+'</p></details>' : ''}
       <details><summary>Coverage and evidence limits</summary><p>${esc(reviewCoverageSummary(coverage))}.
       A dependency or a nearby test alone does not establish behavior.</p></details>
-      <form data-ask><label>Question for my coding agent<input name="question" value="${esc(draftQuestion)}" required maxlength="2000" placeholder="What could change for receipt retrieval?"></label>
+      <form data-ask><label>Question for my coding agent<textarea name="question" rows="2" required maxlength="2000" placeholder="What could change for receipt retrieval?">${esc(draftQuestion)}</textarea></label>
+      <details ${supersedes ? 'open' : ''}><summary>Replace an archived investigation</summary>
+        <label>Previous investigation ID<input name="supersedes" value="${esc(supersedes)}" placeholder="request:…"></label></details>
       <button class="button">Prepare investigation</button></form>`;
+    for (const form of host.querySelectorAll('[data-endorse]')) {
+      if (expanded.has(form.dataset.endorse) || drafts.has(form.dataset.endorse)) form.closest('details').open = true;
+      for (const [key,value] of Object.entries(drafts.get(form.dataset.endorse) ?? {})) form.elements[key].value = value;
+    }
+    for (const b of host.querySelectorAll('[data-review-source]')) {
+      const text = sources.get(sourceKey(b));
+      if (text) showSource(b,text);
+    }
+    setDirty();
     if (focusSelector) {
       const preferred = host.querySelector(focusSelector.selector);
       (preferred?.disabled ? host.querySelector(focusSelector.fallback) : preferred)?.focus();
@@ -234,7 +258,13 @@ export async function openChangeReview({
     });
     await refresh?.();
     requestId = result.requestId || requestId;
-    if (result.requestId) draftQuestion = '';
+    if (result.requestId) {
+      draftQuestion = '';
+      supersedes = '';
+      openSections.set('requests', true);
+      onRequest?.(requestId);
+    }
+    if (action.action === 'endorse') drafts.delete(action.id);
     for (const name of Object.keys(offsets)) offsets[name] = 0;
     message = result.requestId
       ? 'Investigation saved. Copy the request under Investigations.'
@@ -245,6 +275,13 @@ export async function openChangeReview({
     const status = host.querySelector('[data-review-status]');
     if (status) status.textContent = e.message;
   };
+  const sourceKey = b => JSON.stringify([b.dataset.reviewSource,b.dataset.line,b.dataset.end]);
+  function showSource(b,text) {
+    const pre = document.createElement('pre');
+    pre.textContent = text;
+    b.after(pre);
+    b.setAttribute('aria-expanded','true');
+  }
   host.addEventListener('click', async (event) => {
     const b = event.target.closest('button');
     if (!b) return;
@@ -271,6 +308,16 @@ export async function openChangeReview({
           : Math.max(0,designOffset - 100);
         render();
       } else if (b.hasAttribute('data-download')) saveReport(report);
+      else if (b.hasAttribute('data-complete')) {
+        b.disabled = true;
+        try {
+          const complete = await request('change-review', {
+            selectionId, memberIds, design, confirmRepository, requestId, depth, excerpts, includeArchived,
+            exportRows: true, stateRevision: report.stateRevision,
+          });
+          saveReport(complete);
+        } finally { b.disabled = false; }
+      }
       else if (b.dataset.copyRequest) {
         const item = Object.values(report.sections).flatMap((p) => p.items)
           .find((candidate) => candidate.id === b.dataset.copyRequest);
@@ -286,15 +333,23 @@ export async function openChangeReview({
       else if (b.dataset.archive) await mutate({ action: 'archive-request', id: b.dataset.archive });
       else if (b.dataset.restore) await mutate({ action: 'restore-request', id: b.dataset.restore });
       else if (b.dataset.reviewSource) {
+        const key = sourceKey(b);
+        if (sources.delete(key)) {
+          b.nextElementSibling?.remove();
+          b.setAttribute('aria-expanded','false');
+          return;
+        }
         const src = await request('source', {
           fileId: b.dataset.reviewSource,
           startLine: Number(b.dataset.line),
           endLine: Math.min(Number(b.dataset.end), Number(b.dataset.line) + 39),
         });
-        const pre = document.createElement('pre');
-        pre.textContent = src.text;
-        b.parentElement.after(pre);
+        const text = src.text + (src.endLine < Number(b.dataset.end)
+          ? '\n… Showing through line ' + src.endLine + '. Open the file to inspect the full citation.' : '');
+        sources.set(key,text);
+        showSource(b,text);
       } else if (b.dataset.reviewLocate) {
+        if (host.dataset.dirty === 'true' && !confirm('Discard your unsaved review edits?')) return;
         dialog.close();
         await select?.(b.dataset.reviewLocate);
       }
@@ -314,6 +369,10 @@ export async function openChangeReview({
   });
   host.addEventListener('input', (e) => {
     if (e.target.name === 'question') draftQuestion = e.target.value;
+    if (e.target.name === 'supersedes') supersedes = e.target.value;
+    const form = e.target.closest('[data-endorse]');
+    if (form) drafts.set(form.dataset.endorse, Object.fromEntries(new FormData(form)));
+    setDirty();
   });
   host.addEventListener('toggle', (e) => {
     const section = e.target.dataset.reviewSection;

@@ -135,7 +135,10 @@ test("marks incomplete dependency evidence and preserves manifest package names"
   await mkdir(path.join(root, "packages", "engine"), { recursive: true });
   await mkdir(path.join(root, ".cthru", "rules"), { recursive: true });
   await mkdir(path.join(root, ".cthru", "cache"), { recursive: true });
-  await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "fixture" }));
+  await writeFile(path.join(root, "package.json"), JSON.stringify({
+    name: "fixture",
+    workspaces: ["packages/*"],
+  }));
   await writeFile(path.join(root, "packages", "engine", "package.json"), JSON.stringify({ name: "@org/engine" }));
   await writeFile(path.join(root, "packages", "engine", "index.ts"), "export const engine = true;\n");
   await writeFile(

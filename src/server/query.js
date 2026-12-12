@@ -18,6 +18,10 @@ export const analysisCapabilities = Object.freeze({
   namedTestCases: true,
   contractSides: true,
   clientExpectations: true,
+  externalEndpoints: true,
+  unresolvedProducers: true,
+  supportingGroupFiles: true,
+  relationshipMechanism: true,
 });
 
 const COLLECTIONS = new Set([
@@ -149,6 +153,13 @@ function symbolItems(snapshot, fileIds, preferredSymbolId = null) {
     startLine: symbol.startLine,
     endLine: symbol.endLine,
     signature: clipped(symbol.signature, 1_500),
+    overloads: (symbol.overloads ?? []).slice(0, 20).map((overload) => ({
+      signature: clipped(overload.signature, 1_500),
+      line: overload.line,
+      endLine: overload.endLine,
+    })),
+    overloadCount: symbol.overloads?.length ?? 0,
+    overloadsTruncated: (symbol.overloads?.length ?? 0) > 20,
   }));
 }
 
@@ -186,6 +197,7 @@ function edgeItem(edge) {
     moduleLoadReason: edge.moduleLoadReason ?? null,
     line: edge.line,
     resolutionKind: edge.resolutionKind,
+    externalKind: edge.externalKind ?? null,
     reason: edge.reason,
     association: edge.association,
     conditionContext: edge.conditionContext,
@@ -204,6 +216,9 @@ const groupItem = (group) => ({
   title: group.title,
   parentId: group.parentId,
   fileCount: group.fileIds?.length ?? 0,
+  supportingFileIds: (group.supportingFileIds ?? []).slice(0, 50),
+  supportingFileCount: group.supportingFileIds?.length ?? 0,
+  supportingFilesTruncated: (group.supportingFileIds?.length ?? 0) > 50,
   evidence: compactEvidence(group.evidence),
   evidenceCount: group.evidence?.length ?? 0,
   ...staleDetails(group),
@@ -252,8 +267,10 @@ function relationshipItem(record) {
     name: record.operation || record.description,
     sourceId: record.sourceId,
     targetId: record.targetId,
+    targetStatus: record.targetStatus ?? (record.targetId ? null : 'unresolved'),
     relationshipType: record.type,
     operation: clipped(record.operation, 500),
+    mechanism: clipped(record.mechanism, 300),
     description: clipped(record.description, 4_000),
     basis: record.basis,
     inputs: inputs.items,
@@ -345,7 +362,7 @@ function ruleItem(entry, analysis, detail = false) {
   };
 }
 
-function selectionScope(state, selection) {
+export function selectionScope(state, selection) {
   if (!selection) return null;
   const resolved = resolveAgentSelection(state.snapshot, state.agentAnalysis, selection);
   const filesForNode = createFilesForNode(state.snapshot, state.agentAnalysis);
@@ -385,7 +402,9 @@ function nodeItems(state, scope, endpointsOnly = false) {
   const fileIds = scope?.subjectFileIds;
   const intersects = (ids) => !fileIds || ids.some((id) => fileIds.has(id));
   const files = snapshot.files.filter((file) => !fileIds || fileIds.has(file.id));
-  const groups = agentAnalysis.groups.filter((group) => intersects(group.fileIds ?? [])).map(groupItem);
+  const groups = agentAnalysis.groups
+    .filter((group) => intersects([...(group.fileIds ?? []), ...(group.supportingFileIds ?? [])]))
+    .map(groupItem);
   const packages = snapshot.packages
     .filter((item) => intersects(item.fileIds))
     .map((item) => ({
@@ -503,7 +522,9 @@ function recordsFor(state, request, scope) {
         { kind: 'repository', id: 'repository', name: snapshot.name, fileCount: snapshot.files.length },
       ];
     if (request.kind === 'group')
-      return state.agentAnalysis.groups.filter((group) => intersects(group.fileIds ?? [])).map(groupItem);
+      return state.agentAnalysis.groups
+        .filter((group) => intersects([...(group.fileIds ?? []), ...(group.supportingFileIds ?? [])]))
+        .map(groupItem);
     if (request.kind === 'package')
       return snapshot.packages
         .filter((item) => intersects(item.fileIds))
@@ -639,6 +660,7 @@ export function workspaceMetadata(state) {
     repositoryName: snapshot.name,
     compiler: snapshot.compiler,
     snapshotRevision: snapshot.revision,
+    inventoryRevision: snapshot.inventoryRevision ?? snapshot.revision,
     stateRevision: state.stateRevision,
     files: snapshot.files.length,
     components: snapshot.components.length,
@@ -668,6 +690,9 @@ export function workspaceMetadata(state) {
 }
 
 export function queryWorkspace(state, request) {
+  const inventoryRevision = state.snapshot.inventoryRevision ?? state.snapshot.revision;
+  if (request?.inventoryRevision !== undefined && request.inventoryRevision !== inventoryRevision)
+    throw new AgentAnalysisError('The file inventory changed. Request a fresh first page.', 'INVENTORY_STALE');
   if (!COLLECTIONS.has(request?.collection))
     throw new AgentAnalysisError('Choose a supported query collection: ' + [...COLLECTIONS].join(', ') + '.');
   if (request.category !== undefined) {
@@ -721,6 +746,7 @@ export function queryWorkspace(state, request) {
     const response = {
       repositoryId: state.repositoryId,
       snapshotRevision: state.snapshot.revision,
+      inventoryRevision,
       stateRevision: state.stateRevision,
       collection: request.collection,
       ...(scope

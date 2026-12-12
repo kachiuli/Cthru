@@ -1,5 +1,25 @@
 import { esc, words } from './items.js';
 
+function ruleDrift(governance, rule) {
+  const saved = governance.ruleFingerprints?.[rule.id];
+  if (!saved || saved === rule.fingerprint) return '';
+  const before = governance.ruleSubjects?.[rule.id];
+  let summary = 'No saved file list. Check the current scope in Rules.';
+  if (before && rule.evaluation?.includedFileIds) {
+    const previous = new Set(before), current = new Set(rule.evaluation.includedFileIds);
+    const changes = [...current].filter(id => !previous.has(id)).map(id => ['Added', id])
+      .concat([...previous].filter(id => !current.has(id)).map(id => ['Removed', id]));
+    summary = changes.length ? changes.map(([label, id]) => {
+      let path = id;
+      try { path = decodeURIComponent(id.replace(/^file:/, '')); } catch { /* retain the original ID */ }
+      return label + ' · ' + esc(path);
+    }).join('<br>') : 'Files unchanged. Check the requirement and its authority.';
+  }
+  return '<p class="notice">Linked rule changed. ' + summary + '</p>' +
+    '<label><input type="checkbox" name="acceptRule" value="' + esc(rule.id) +
+    '"> I reviewed this version. Update the linked rule when saving.</label>';
+}
+
 export function designGovernance(design, catalog, selected, report) {
   const rules = catalog.rules || [];
   const known = new Map(rules.map(rule => [rule.id, rule]));
@@ -26,6 +46,7 @@ export function designGovernance(design, catalog, selected, report) {
           : planned?.status === 'uncertain' ? ' · planned path requires review' : '';
     return '<details><summary>' + esc(rule?.title || id) + scopeLabel + '</summary>' +
       '<p>' + esc(rule?.requirement || 'This saved rule reference is missing from the active workspace.') + '</p>' +
+      (rule ? ruleDrift(design.governance, rule) : '') +
       (planned ? '<p>Planned path <code>' + esc(planned.path) + '</code>' +
         (planned.probePath !== planned.path ? ' · probe <code>' + esc(planned.probePath) + '</code>' : '') +
         ' · ' + esc(planned.reason) + '</p>' : '') +
@@ -63,7 +84,19 @@ export function applyDesignGovernance(design, form, catalog) {
     });
   const linked = [...new Set([...ruleIds, ...exceptions.map(item => item.ruleId)])];
   const fingerprints = { ...design.governance.ruleFingerprints };
-  for (const rule of catalog.rules) if (linked.includes(rule.id)) fingerprints[rule.id] = rule.fingerprint;
+  const reviewed = new Set([...form.querySelectorAll('[name="acceptRule"]:checked')].map(input => input.value));
+  const subjects = new Map(Object.entries(design.governance.ruleSubjects ?? {}).filter(([id]) => linked.includes(id)));
+  for (const rule of catalog.rules) {
+    if (!linked.includes(rule.id) || rule.stale) continue;
+    // Saving a note or another exception must not silently accept a changed rule.
+    if (Object.hasOwn(fingerprints, rule.id) && !reviewed.has(rule.id)) continue;
+    fingerprints[rule.id] = rule.fingerprint;
+    const ids = rule.evaluation?.includedFileIds;
+    if (ids && ids.length <= 5000) subjects.set(rule.id, [...ids].sort());
+    else subjects.delete(rule.id);
+  }
+  const ruleFingerprints = Object.fromEntries(Object.entries(fingerprints).filter(([id])=>linked.includes(id)));
   design.governance = { ruleIds: linked, exceptions,
-    ruleFingerprints: Object.fromEntries(Object.entries(fingerprints).filter(([id])=>linked.includes(id))) };
+    ...(subjects.size ? {ruleSubjects:Object.fromEntries(subjects)} : {}),
+    ...(Object.keys(ruleFingerprints).length ? { ruleFingerprints } : {}) };
 }

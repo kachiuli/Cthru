@@ -31,7 +31,7 @@ function normalizeRemote(value) {
   }
 }
 
-async function repositoryRemote(root) {
+export async function repositoryRemote(root) {
   try {
     const canonicalRoot = await realpath(root);
     const gitEntry = await lstat(path.join(canonicalRoot, '.git'));
@@ -102,6 +102,10 @@ function memberHash(fileIds, filesById) {
   }).sort((left, right) => left[0].localeCompare(right[0])));
 }
 
+function membershipFingerprint(fileIds) {
+  return hash([...new Set(fileIds)].sort());
+}
+
 function memberCompleteness(fileIds, filesById) {
   const files = fileIds.map(id => filesById.get(id)).filter(Boolean);
   const missing = fileIds.length - files.length;
@@ -121,12 +125,15 @@ function catalogNodes(snapshot, analysis) {
   const nodes = [{
     id: 'repository', kind: 'repository', name: snapshot.name,
     hash: memberHash(repositoryFileIds, filesById),
+    fileIds: repositoryFileIds,
+    membershipFingerprint: membershipFingerprint(repositoryFileIds),
     ...memberCompleteness(repositoryFileIds, filesById),
   }];
   for (const pkg of snapshot.packages ?? []) {
     nodes.push({
       id: pkg.id, kind: 'package', name: pkg.name, path: pkg.path,
       hash: memberHash(pkg.fileIds ?? [], filesById), fileIds: pkg.fileIds ?? [],
+      membershipFingerprint: membershipFingerprint(pkg.fileIds ?? []),
       parentId: 'repository',
       ...memberCompleteness(pkg.fileIds ?? [], filesById),
     });
@@ -135,6 +142,7 @@ function catalogNodes(snapshot, analysis) {
     nodes.push({
       id: component.id, kind: 'component', name: component.name, path: component.path,
       hash: memberHash(component.fileIds ?? [], filesById), fileIds: component.fileIds ?? [],
+      membershipFingerprint: membershipFingerprint(component.fileIds ?? []),
       parentId: 'repository',
       ...memberCompleteness(component.fileIds ?? [], filesById),
     });
@@ -157,6 +165,7 @@ function catalogNodes(snapshot, analysis) {
       name: path.posix.basename(directoryPath),
       path: directoryPath,
       hash: memberHash(fileIds, filesById),
+      membershipFingerprint: membershipFingerprint(fileIds),
       fileIds,
       parentId: packagesByPath.get(parent)?.id ?? (parent === '.' ? 'repository' : directoryId(parent)),
       ...memberCompleteness(fileIds, filesById),
@@ -193,6 +202,7 @@ function catalogNodes(snapshot, analysis) {
     nodes.push({
       id: group.id, kind: 'group', name: group.title, parentId: group.parentId ?? 'repository',
       hash: memberHash(group.fileIds ?? [], filesById), fileIds: group.fileIds ?? [],
+      membershipFingerprint: membershipFingerprint(group.fileIds ?? []),
       stale: Boolean(group.stale),
       ...memberCompleteness(group.fileIds ?? [], filesById),
     });
@@ -252,6 +262,7 @@ function catalogReferences(snapshot, analysis, nodes) {
     targetId: relationship.targetId ?? null,
     type: relationship.type,
     operation: relationship.operation,
+    ...(relationship.mechanism && { mechanism: relationship.mechanism }),
     basis: relationship.basis,
     stale: Boolean(relationship.stale),
     description: relationship.description,
@@ -277,13 +288,14 @@ function compactFinding(finding) {
 }
 
 function catalogRules(entries) {
+  const fingerprints = governanceRuleFingerprints(entries);
   return (entries ?? []).map(entry => {
     const rule = entry.rule;
     const evaluation = entry.evaluation ?? {};
     const findings = (evaluation.findings ?? []).slice(0, 500).map(compactFinding);
     return {
       id: rule.id,
-      fingerprint: entry.authorityReview?.length ? hash([rule, entry.authorityReview]) : hash(rule),
+      fingerprint: fingerprints.get(rule.id) ?? hash({ rule, stale: true }),
       title: rule.title,
       requirement: rule.requirement,
       categories: rule.categories,

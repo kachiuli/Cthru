@@ -1,18 +1,23 @@
-/** @typedef {{id: string, requirementId: string, title: string, level: string, executionId?: string, testCaseId?: string}} AcceptanceCheck */
+/** @typedef {{id: string, requirementId: string, requirementFingerprint?: string, title: string, level: string, executionId?: string, testCaseId?: string}} AcceptanceCheck */
 /** @typedef {{id: string, status: string, title: string}} NamedCase */
 /** @typedef {{id: string, snapshotRevision: string, status: string, stale?: boolean, command?: string, testCases?: NamedCase[]}} Execution */
 /** @typedef {AcceptanceCheck & {status: 'implemented' | 'requires-review' | 'outstanding' | 'conflicting', reason: string, execution?: Execution, testCase?: NamedCase}} AcceptanceResult */
 
 /** @param {{ acceptanceChecks?: AcceptanceCheck[] }} design
  * @param {{ executions?: Execution[], snapshotRevision: string }} catalog
- * @param {Set<string>} requirementIds
+ * @param {Map<string,string>} requirements
  * @returns {AcceptanceResult[]}
  */
-export function acceptanceCheckResults(design, catalog, requirementIds) {
+export function acceptanceCheckResults(design, catalog, requirements) {
   const executions = new Map((catalog.executions ?? []).map(run => [run.id, run]));
   return (design.acceptanceChecks ?? []).map(check => {
-    if (!requirementIds.has(check.requirementId)) return { ...check, status: 'requires-review',
+    if (!requirements.has(check.requirementId)) return { ...check, status: 'requires-review',
       reason: 'The linked architectural requirement is no longer active in this design revision.' };
+    if (!check.requirementFingerprint) return { ...check, status: 'requires-review',
+      reason: 'This older acceptance link does not identify the exact requirement text it checked. Relink current evidence.' };
+    if (check.requirementFingerprint !== requirements.get(check.requirementId))
+      return { ...check, status: 'requires-review',
+        reason: 'The linked architectural requirement changed after this evidence was selected. Relink current evidence.' };
     if (!check.executionId) return { ...check, status: 'outstanding',
       reason: 'Choose a recorded execution or named test case for this acceptance check.' };
     const run = executions.get(check.executionId);

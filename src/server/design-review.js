@@ -41,6 +41,20 @@ function designRequirement(doc, id) {
   return change;
 }
 
+/** Fingerprint one requirement without invalidating unrelated design decisions. */
+export function designRequirementFingerprint(doc, id) {
+  const requirement = designRequirement(doc, id);
+  const selectedReferences = (requirement.refIds ?? []).map(refId => ({
+    id: refId,
+    baseline: doc.baseline?.refs?.[refId] ?? null,
+    approval: doc.referenceApprovals?.[refId] ?? null,
+  }));
+  return 'sha256:' + createHash('sha256').update(JSON.stringify(canonical({
+    requirement,
+    ...(selectedReferences.length ? { selectedReferences } : {}),
+  }))).digest('hex');
+}
+
 const intentTitles = {
   objective: 'Architectural objective',
   reasoning: 'Architectural reasoning',
@@ -201,8 +215,15 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
   const agentResults = (design.agentResults || []).map(result => ({ ...result, stale: stale(result) }));
   const currentAssessments = agentResults.filter(result => result.kind === 'assessment' && !result.stale && result.evidence?.length);
   const report = verifyDesign(design, catalog, { reconciliation, designFingerprint: fingerprint, currentAssessments });
-  report.results = explainResults(design, catalog, report.results);
-  report.acceptanceChecks = acceptanceCheckResults(design, catalog, new Set(report.results.map(item => item.id)));
+  report.results = explainResults(design, catalog, report.results).map(result => ({
+    ...result,
+    requirementFingerprint: designRequirementFingerprint(design, result.id),
+  }));
+  report.acceptanceChecks = acceptanceCheckResults(
+    design,
+    catalog,
+    new Map(report.results.map(item => [item.id, item.requirementFingerprint]))
+  );
   report.evidenceVerdict = evidenceVerdict(report, report.acceptanceChecks);
   if (agentResults.some(result => result.kind === 'assessment' && !result.assessmentFingerprint))
     report.warnings.push('An older agent assessment uses workspace-wide freshness. Reattach it from current source evidence to use targeted freshness tracking.');
@@ -241,7 +262,8 @@ export function designAction(input, catalog, purpose = null, filename = '', opti
       reconciliation.repository.detail,
       'Open the intended checkout. If this portable design intentionally targets this checkout and the package layout matches, ask the user to confirm repository identity before generating implementation instructions.',
     ].join('\n') : [
-      'Read the attached .cthru.json design and inspect the current checkout with Cthru.',
+      filename ? 'Read the attached .cthru.json design and inspect the current checkout with Cthru.' :
+        'Ask for the exported .cthru.json at the requested revision if it is missing. Confirm its ID and revision before investigating.',
       'Run cthru design diff FILE --repo CHECKOUT. Investigate only the selected references, affected interfaces and applicable Poteto rules.',
       'Return a refined implementation prompt with exact current source citations, migration steps, proposed acceptance checks and remaining decisions. Keep observed source evidence separate from any check you actually executed; a citation is not a passing test result. Wait for a separate implementation instruction before editing source.',
       'To save the refinement, use the revision fields from the diff in a result JSON and run cthru design attach FILE RESULT.json --repo CHECKOUT --out REVIEWED.cthru.json.',

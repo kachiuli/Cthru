@@ -1,6 +1,6 @@
 /** Use the same scope and resolution wording in the viewer and bounded CLI metadata.
- * @param {{analysisComplete?:boolean, warnings?:{code:string}[], coverage?:{
- *   unresolvedInternal?:number, unresolvedConfig?:number, uncertainConditionalReferences?:number,
+ * @param {{analysisComplete?:boolean, literalResolutionComplete?:boolean, warnings?:{code:string,path?:string}[], coverage?:{
+ *   unresolvedInternal?:number, unresolvedConfig?:number, unresolvedWorkspace?:number, uncertainConditionalReferences?:number,
  *   uncertainModuleLoads?:number, computedReferences?:number, inventoryTruncated?:boolean,
  *   partialParsedFiles?:number, skippedByLimit?:number, skippedByError?:number, excludedFiles?:number
  * }}} snapshot
@@ -8,10 +8,13 @@
 export function resolutionSummary(snapshot) {
   const coverage = snapshot.coverage;
   if (!coverage) return 'Detailed resolution coverage unavailable for this snapshot.';
-  const unknownLiterals = (coverage.unresolvedInternal ?? 0) + (coverage.unresolvedConfig ?? 0);
+  const unknownLiterals = (coverage.unresolvedInternal ?? 0) + (coverage.unresolvedConfig ?? 0) +
+    (coverage.unresolvedWorkspace ?? 0);
   const summary = [unknownLiterals
     ? `${unknownLiterals} unresolved literal ${unknownLiterals === 1 ? 'reference' : 'references'}`
-    : 'All scanned literal references resolved internally or were classified as external'];
+    : snapshot.literalResolutionComplete === false
+      ? 'Literal dependency resolution is incomplete'
+      : 'All scanned literal references resolved internally or were classified as external'];
   if (coverage.uncertainConditionalReferences) {
     const count = coverage.uncertainConditionalReferences;
     summary.push(`${count} conditional ${count === 1 ? 'reference has' : 'references have'} an uncertain importing environment`);
@@ -28,8 +31,13 @@ export function resolutionSummary(snapshot) {
       coverage.partialParsedFiles || coverage.skippedByLimit || coverage.skippedByError)
     summary.push('source coverage is incomplete');
   if (coverage.excludedFiles) summary.push(`${coverage.excludedFiles} files outside the selected parsing scope`);
-  if (snapshot.warnings?.some(warning =>
-    ['config-error', 'config-extends-skipped', 'workspace-config-error'].includes(warning.code)))
-    summary.push('workspace or compiler configuration is incomplete');
+  const configWarnings = (snapshot.warnings ?? []).filter(warning =>
+    ['config-error', 'config-extends-skipped', 'config-reference-skipped', 'workspace-config-error'].includes(warning.code));
+  if (configWarnings.length) {
+    const locations = [...new Set(configWarnings.map(warning => warning.path).filter(Boolean))];
+    summary.push(locations.length
+      ? `workspace or compiler configuration is incomplete (${locations.slice(0, 3).join(', ')}${locations.length > 3 ? ', …' : ''})`
+      : 'workspace or compiler configuration is incomplete');
+  }
   return summary.join(' · ');
 }

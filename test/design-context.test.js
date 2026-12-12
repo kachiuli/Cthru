@@ -212,3 +212,43 @@ test('a nested analyzed subject does not inherit the enclosing repository remote
   assert.equal(nested.repository.remote, undefined);
   assert.notEqual(nested.repository.localId, outer.repository.localId);
 });
+
+test('governance fingerprints change when the concrete resolved rule scope changes', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-rule-scope-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const firstFile = { id: 'file:src%2Fa.ts', path: 'src/a.ts', hash: 'sha256:a', symbols: [] };
+  const secondFile = { id: 'file:src%2Fb.ts', path: 'src/b.ts', hash: 'sha256:b', symbols: [] };
+  const rule = {
+    id: 'rule:source', title: 'Source ownership', requirement: 'Source files stay in their owning module.',
+    categories: ['Codebase'], include: ['src/**'], exclude: [], rationale: 'Keep ownership explicit.',
+  };
+  const state = (files, included, revision) => ({
+    repositoryId: 'repository:fixture', stateRevision: `state:${revision}`,
+    snapshot: {
+      root, name: 'scope', revision: `sha256:${revision}`, coverage: { parsedFiles: files.length },
+      files, packages: [], components: [], edges: [],
+    },
+    agentAnalysis: { groups: [], roles: [], relationships: [] },
+    rules: [{
+      source: 'project', stale: false, rule,
+      evaluation: { status: 'no-violation-found', evaluatedRevision: `sha256:${revision}`, included, excluded: [], findings: [] },
+    }],
+  });
+
+  const first = await buildDesignCatalog(state([firstFile], [firstFile.id], 'one'));
+  const changedContent = await buildDesignCatalog(state([{ ...firstFile, hash: 'sha256:new-a' }], [firstFile.id], 'two'));
+  const changedScope = await buildDesignCatalog(state([firstFile, secondFile], [firstFile.id, secondFile.id], 'three'));
+
+  assert.equal(first.rules[0].fingerprint, changedContent.rules[0].fingerprint,
+    'ordinary file content changes do not invalidate the rule definition and membership');
+  assert.notEqual(first.rules[0].fingerprint, changedScope.rules[0].fingerprint,
+    'newly governed files invalidate verification linked to the earlier resolved scope');
+  assert.equal(changedScope.reproducibility.ruleFingerprints[rule.id], changedScope.rules[0].fingerprint,
+    'portable design metadata and the visible rule catalog use the same governance fingerprint');
+
+  const repositoryDesign = captureBaseline(newDesign(first, 'Repository membership'), first, ['repository']);
+  assert.equal(reconcileDesign(repositoryDesign, changedContent).nodes.repository.status, 'matched',
+    'source content alone does not look like repository membership drift');
+  assert.equal(reconcileDesign(repositoryDesign, changedScope).nodes.repository.status, 'requires-review',
+    'repository-level requirements notice newly inventoried members');
+});

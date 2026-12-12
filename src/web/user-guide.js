@@ -28,7 +28,7 @@ export function renderUserGuide() {
             <li><strong>Wait for the scan.</strong> Cthru reads source and configuration without installing or running the repository.</li>
             <li><strong>Check Repository totals.</strong> Coverage notices tell you which files the scanner skipped and which references it could not resolve.</li>
           </ol>
-          <p>Use the three starting actions to understand the main structure, find a function that begins a user action, or review changes since a saved baseline. If coverage needs attention, open <strong>Scan settings</strong> beside the notice to adjust source scopes and parsing budget.</p>
+          <p>Choose <strong>Overview</strong> to see how the main areas connect. <strong>Trace a function</strong> opens a filtered search. Use <strong>Set a baseline</strong> before editing. After a rescan, <strong>Review my changes</strong> compares individual imports and other evidence. If coverage needs attention, open <strong>Scan settings</strong> beside the notice to adjust the parsing budget. Enter one pattern per line and check the estimated matches. Each checkout keeps its settings.</p>
           <p>For a repository with no supported source yet, choose <strong>Design the first boundary</strong>. Add its responsibility and the behaviour that future code must preserve. <strong>Preview Poteto setup</strong> shows the optional project and coding-agent files as a patch without changing the repository.</p>
         </section>
 
@@ -49,7 +49,7 @@ export function renderUserGuide() {
             <li>Choose <strong>Mark reviewed</strong> to make the current scan the local comparison baseline. A later rescan shows changed routes, rule applicability, and interpretations requiring another look.</li>
             <li>Download the Markdown report for a reviewer. Source excerpts are included only when you explicitly select them.</li>
           </ol>
-          <p>Follow an investigated workflow and choose <strong>Save this workflow</strong> to keep its ordered relationship IDs and open questions. Shared endpoints alone do not establish execution order.</p>
+          <p>Follow an investigated workflow and choose <strong>Save this workflow</strong> to keep its ordered relationship IDs and open questions. Include an open question for any disconnected or uncertain step. A shared endpoint alone cannot establish execution order. You can start from a receiving function to see how a request arrives.</p>
         </section>
 
         <section>
@@ -57,7 +57,7 @@ export function renderUserGuide() {
           <ol class="user-guide-steps">
             <li>Select the area or connection you want explained.</li>
             <li>Choose <strong>Use coding agent</strong>, or prepare an explanation or contract request in the inspector. Copy it into the coding chat that has access to the repository.</li>
-            <li>After the agent submits its source-backed findings, choose <strong>Refresh</strong>.</li>
+            <li>After the agent submits its source-backed findings, choose <strong>Reload analysis</strong>.</li>
           </ol>
           <aside class="user-guide-note"><strong>First walkthrough</strong><br>“Use Cthru to explain the main applications and trace one user action from its entry point to storage. Cite what each side of each hop actually does.”</aside>
           <p>In <strong>Contracts</strong>, follow the named member to see which file or function participates. A client expectation can be available while the provider is still unknown. Open the citations on each side to see what the source supports.</p>
@@ -72,12 +72,13 @@ export function renderUserGuide() {
             <div><dt>Verification</dt><dd>Test candidates and recorded runs. A discovered test has not necessarily passed.</dd></div>
             <div><dt>Prose</dt><dd>Instructions, requirements, and source-linked guidance.</dd></div>
           </dl>
+          <p>For example, to keep receipt lookup direct, find Checkout in Codebase, inspect its import of Storage in Static analysis, look for the recorded receipt test in Verification and check the reason for the rule in Prose.</p>
           <p>The lenses follow the map selection. Choose <strong>Repository-wide results</strong> for the full inventory, then <strong>Use map selection</strong> to return to one area.</p>
         </section>
 
         <section>
           <h3 id="guide-rules" tabindex="-1">Preview and share rules</h3>
-          <p>Open <strong>Rules</strong>, create or edit a requirement, then choose <strong>Preview scope</strong>. Compare how many files the rule governs with how many the check evaluated. Each dependency row shows where the import starts and what it reaches. Check changes, findings, and unresolved evidence before saving.</p>
+          <p>Choose a file or module before opening <strong>Rules</strong> to start with its current files. In a new rule, expand <strong>Write your first requirement</strong> to fill in the title, lens, requirement and reason. Edit the YAML to change paths and add checks. Then choose <strong>Preview scope</strong>. Compare how many files the rule governs with how many the check evaluated. Each dependency row shows where the import starts and what it reaches. Check changes, findings, and unresolved evidence before saving.</p>
           <p>A <strong>Potential conflict</strong> shows a future file for which two rules would give opposite instructions. Check the example path and both rules before adding that file.</p>
           <p>Choose <strong>Save rule</strong> to keep a local rule in your Cthru workspace. For a project-owned rule, <strong>Prepare project patch</strong> gives your team an edit to review and apply. A rule can give your agent instructions for coding or review. Add a check when Cthru can verify the requirement, such as a ban on direct imports between two folders.</p>
           <p>If the repository has not adopted Poteto, <strong>Preview project setup</strong> prepares the complete project, rule, and coding-agent patch. A selected local rule can be promoted into that preview. Cthru leaves the checkout unchanged until you or your coding agent applies the reviewed patch.</p>
@@ -91,16 +92,16 @@ export function renderUserGuide() {
             <li>To reshape boundaries, choose <strong>Combine modules</strong> and select every input plus an existing or new destination. Use <strong>Plan module removal</strong> when an observed boundary should stop existing independently. It records intent and preserved behaviour rather than deleting source. Use <strong>Delete draft module</strong> to remove a draft-only idea after confirmation.</li>
             <li>Record the objective and behaviour to preserve. Typing updates this tab’s recovery copy. Use <strong>Save</strong> to keep a portable <strong>.cthru.json</strong> file, or <strong>Save As</strong> to try an alternative. After a reload, choose your draft in the recovery prompt.</li>
             <li>Use <strong>Browse all endpoints</strong> or search by package, file or function when drawing a connection. <strong>Next</strong> shows later matches. Describe what the dependency should do and any effects the agent should verify.</li>
-            <li>Generate an investigation or implementation prompt and give your coding agent the design file. You decide when it may edit source.</li>
+            <li>Save or export your latest revision. With downloads, check the file arrived before deleting a recovery copy. Generate an investigation or implementation prompt and give your coding agent the same design revision. You decide when it may edit source.</li>
             <li>When an import supplies several functions, select the names you want to redirect. Use <strong>Keep selected direct</strong> on any route the design must preserve.</li>
-            <li>After implementation, rescan and verify. Open the source beside a result to inspect its evidence. A <strong>Follow-up</strong> prompt includes failed or missing required checks even when every route matches. Save a checkpoint to detect later drift.</li>
+            <li>After implementation, rescan and verify. Open the source beside a result to inspect its evidence. A <strong>Follow-up</strong> prompt includes failed or missing required checks even when every route matches. Replace linked evidence after a new test run. If you change the requirement, review and relink the relevant result. Save a checkpoint to detect later drift.</li>
           </ol>
         </section>
         <section>
           <h3 id="guide-refresh" tabindex="-1">Refresh after analysis, rescan after code changes</h3>
           <div class="user-guide-compare">
-            <article><strong>Refresh</strong><p>Loads saved agent analysis and rule-file edits from the shared Cthru workspace.</p></article>
-            <article><strong>Rescan source</strong><p>Open the menu beside Refresh and choose this after changing code or configuration.</p></article>
+            <article><strong>Reload analysis</strong><p>Loads saved agent analysis and rule-file edits from the shared Cthru workspace.</p></article>
+            <article><strong>Rescan code</strong><p>Choose this after changing code or configuration. Check the new scan time and fingerprint on the map.</p></article>
           </div>
           <p><strong>Inferred</strong> means the agent interpreted the cited source. <strong>Unresolved</strong> means the available evidence leaves a question open. If an interpretation says <strong>Needs refresh</strong>, ask the agent to recheck its evidence and submit an updated explanation.</p>
         </section>

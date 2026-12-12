@@ -168,6 +168,24 @@ test('semantic membership drift requires review even when the group ID is stable
   assert.match(result.nodes['group:domain'].detail, /changed from 1 to 2 files/i);
 });
 
+test('large semantic membership uses a membership-only fingerprint', () => {
+  const ids = Array.from({length:501},(_,index)=>`file:member-${index}`);
+  const large = {
+    ...catalog,
+    nodes:[...catalog.nodes,{id:'component:large',kind:'component',name:'Large',path:'src/large',
+      fileIds:ids,hash:'sha256:content-one',membershipFingerprint:'sha256:members'}],
+  };
+  const design = newDesign(large,'Large membership');
+  captureBaseline(design,large,['component:large']);
+  assert.equal(design.baseline.nodes['component:large'].membersOmitted,1);
+  const contentChanged = {...large,snapshotRevision:'sha256:content-two',nodes:large.nodes.map(node =>
+    node.id === 'component:large' ? {...node,hash:'sha256:content-two'} : node)};
+  assert.equal(reconcileDesign(design,contentChanged).nodes['component:large'].status,'matched');
+  const membershipChanged = {...contentChanged,nodes:contentChanged.nodes.map(node =>
+    node.id === 'component:large' ? {...node,membershipFingerprint:'sha256:different-members'} : node)};
+  assert.equal(reconcileDesign(design,membershipChanged).nodes['component:large'].status,'requires-review');
+});
+
 test('designs preserve reproducible context, acceptance checks and alternative lineage', () => {
   const design = newDesign({ ...catalog, reproducibility: {
     scannerVersion: 'workspace-scan-v14', scanSettings: { budgetMiB: 96, scope: ['src/**'] },
@@ -197,16 +215,20 @@ test('partial checkpoints record the computed verdict and requirement-specific e
       'requires-review': 0, unverifiable: 0, verified: 0, percent: 0, regressed: 0 },
     evidenceVerdict: { status: 'outstanding', structuralRequirements: 1, implementedRequirements: 0,
       requiredChecks: 1, passedRequiredChecks: 1 },
-    results: [{ id: 'intent:objective', status: 'outstanding', reason: 'Needs evidence.' }],
+    results: [{ id: 'intent:objective', status: 'outstanding', reason: 'Needs evidence.',
+      requirementFingerprint: 'sha256:objective' }],
     executions: [{ id: 'verification:checkout', stale: false }],
     acceptanceChecks: [{ id: 'acceptance:receipt', requirementId: 'intent:preserve', level: 'required',
-      status: 'implemented', executionId: 'verification:checkout', reason: 'Passed.' }],
+      requirementFingerprint: 'sha256:preserve', status: 'implemented',
+      executionId: 'verification:checkout', reason: 'Passed.' }],
     reproducibility: { scannerVersion: 'workspace-scan-v14' },
   };
   design.verification = verificationCheckpoint(design, report);
   const reopened = validateDesign(design);
   assert.equal(reopened.verification.verdict.status, 'outstanding');
   assert.equal(reopened.verification.acceptanceChecks[0].executionId, 'verification:checkout');
+  assert.equal(reopened.verification.acceptanceChecks[0].requirementFingerprint, 'sha256:preserve');
+  assert.equal(reopened.verification.results[0].requirementFingerprint, 'sha256:objective');
   assert.equal(reopened.verification.reproducibility.scannerVersion, 'workspace-scan-v14');
 });
 

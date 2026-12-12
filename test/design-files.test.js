@@ -220,3 +220,64 @@ test('near-limit design downloads round-trip even when pretty printing exceeds t
   assert.ok(Buffer.byteLength(saved) <= limit);
   assert.deepEqual(JSON.parse(saved), design);
 });
+
+test('presentation changes stay out of semantic undo history and follow the design through undo', () => {
+  const browser = platform();
+  const session = createDesignFiles('presentation-history', { platform: browser });
+  session.replace(newDesign(catalog, 'Presentation history'), '', false);
+  session.edit(doc => { doc.intent.objective = 'Introduce an order service.'; });
+  for (let index = 0; index < 45; index++)
+    session.editPresentation(doc => { doc.layout.pan = { x: index, y: index * 2 }; });
+
+  assert.equal(session.canUndo, true, 'presentation edits do not evict the semantic edit');
+  assert.deepEqual(session.doc.layout.pan, { x: 44, y: 88 });
+  session.undo();
+  assert.equal(session.doc.intent.objective, '');
+  assert.deepEqual(session.doc.layout.pan, { x: 44, y: 88 }, 'undo retains the latest presentation');
+  session.redo();
+  assert.equal(session.doc.intent.objective, 'Introduce an order service.');
+  assert.deepEqual(session.doc.layout.pan, { x: 44, y: 88 });
+  session.dispose();
+});
+
+test('a requested download without a recovery copy keeps the close warning', async () => {
+  const browser = platform();
+  delete browser.showSaveFilePicker;
+  browser.localStorage.setItem = () => { throw Error('no storage'); };
+  browser.confirm = () => false;
+  const session = createDesignFiles('no-recovery', {platform:browser, download:()=>{}});
+  session.replace(newDesign(catalog, 'In progress'));
+  for (const saveAs of [false,true]) {
+    await session.save(saveAs);
+    assert.equal(session.dirty,true);
+    assert.match(session.recoveryWarning,/could not be updated/);
+    assert.equal(session.close(), false);
+  }
+  session.dispose();
+});
+
+test('download fallback is labelled as requested and retains a dated removable recovery copy', async () => {
+  const browser = platform();
+  delete browser.showSaveFilePicker;
+  const downloads = [];
+  const session = createDesignFiles('download-copy', {
+    platform: browser,
+    download: (text, name) => downloads.push({ text, name }),
+  });
+  session.replace(newDesign(catalog, 'Downloaded architecture'));
+  await session.save();
+  assert.equal(downloads.length, 1);
+  assert.match(session.saveLabel, /^Download requested · /);
+  assert.doesNotMatch(session.saveLabel, /^Saved/);
+  assert.equal(session.dirty, false);
+  assert.equal(session.recoveryCopies.length, 1);
+  assert.equal(session.recoveryCopies[0].name, 'Downloaded architecture');
+  assert.equal(session.recoveryCopies[0].fileDisposition, 'download');
+  assert.ok(session.recoveryCopies[0].updatedAt);
+  const recoveryKey = session.recoveryCopies[0].key;
+  assert.equal(session.close(), true);
+  assert.equal(session.recoveryCopies.length, 1, 'closing the editor retains the requested-download recovery');
+  assert.equal(session.removeRecoveryCopy(recoveryKey), true);
+  assert.equal(session.recoveryCopies.length, 0);
+  session.dispose();
+});

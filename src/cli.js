@@ -28,16 +28,16 @@ const usage = {
   scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
-  query: 'query <collection> [--selection NODE-ID] [--category CATEGORY] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+  query: 'query <collection> [--inventory REVISION] [--selection NODE-ID] [--category CATEGORY] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
   source:
     'source <file-id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
   search:
-    'search <literal> --file <id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
+    'search <literal> [--file <id-or-path> | --selection NODE-ID] [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
   template: 'template                     Get an empty update pinned to the current state',
   submit:
-    'submit <json-file|->          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments,evidenceLinks}',
-  analysis: 'analysis [--stale] [--kind group|role|relationship|assessment|evidence-link] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+    'submit <json-file|-> [--reattach]          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments,evidenceLinks}',
+  analysis: 'analysis [--portable] [--stale] [--kind group|role|relationship|assessment|evidence-link] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   'verification-import':
     'verification-import <json-file|->    Import an inert recorded result pinned to this snapshot',
   verifications:
@@ -246,6 +246,7 @@ function summary(metadata, url) {
     repositoryName: metadata.repositoryName,
     compiler: metadata.compiler,
     snapshotRevision: metadata.snapshotRevision,
+    inventoryRevision: metadata.inventoryRevision,
     stateRevision: metadata.stateRevision,
     viewerUrl: url,
     files: metadata.files,
@@ -289,6 +290,7 @@ async function main() {
     allowPositionals: true,
     options: {
       full: { type: 'boolean' },
+      portable: { type: 'boolean' }, reattach: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       kind: { type: 'string' },
       query: { type: 'string' },
@@ -296,6 +298,7 @@ async function main() {
       offset: { type: 'string' },
       state: { type: 'string' },
       snapshot: { type: 'string' },
+      inventory: { type: 'string' },
       start: { type: 'string' },
       end: { type: 'string' },
       file: { type: 'string' },
@@ -321,6 +324,9 @@ async function main() {
     fail('Use --view design, review or investigations with viewer.');
   if (values.category !== undefined && command !== 'query')
     fail('--category is only valid for query investigations.');
+  if (values.inventory && !['query', 'snapshot'].includes(command)) fail('--inventory is for paged snapshot and query commands.');
+  if (values.portable && command !== 'analysis') fail('--portable is only valid for analysis.');
+  if (values.reattach && command !== 'submit') fail('--reattach is only valid for submit.');
   if (values.cursor && !['source', 'search'].includes(command))
     fail('--cursor is only valid for source and search.');
   if (values.stale && !['analysis', 'query'].includes(command))
@@ -385,7 +391,9 @@ async function main() {
   const info = summary(metadata, url);
   const call = (endpoint, data = {}) =>
     api(url, endpoint, { root: info.root, revision: info.snapshotRevision, ...data });
-  const query = (collection, data = {}) => call('query', { collection, ...data });
+  const query = (collection, data = {}) => call('query', {
+    collection, inventoryRevision: values.inventory ?? info.inventoryRevision, ...data,
+  });
   const pageOptions = () => ({
     ...(values.kind && { kind: values.kind }),
     ...(values.query && { query: values.query }),
@@ -436,8 +444,13 @@ async function main() {
     case 'source':
     case 'search': {
       const key = command === 'source' ? argument : values.file;
-      if (!key) fail('Pass --file with an inventoried file ID or repository-relative path.');
       if (values.snapshot && values.snapshot !== info.snapshotRevision) snapshotStale();
+      if (command === 'search' && values.file && values.selection) fail('Choose --file or --selection.');
+      if (!key && command === 'search') {
+        if (values.start || values.end) fail('Line ranges require --file.');
+        return call('search-area', {literal:argument, selectionId:values.selection, cursor:values.cursor,
+          stateRevision:values.state || info.stateRevision});
+      }
       const cursor = values.cursor ? decodeCursor(values.cursor) : null;
       if (cursor && (values.start !== undefined || values.end !== undefined))
         fail('Do not combine --cursor with --start or --end.');
@@ -562,6 +575,13 @@ async function main() {
               target: { summary: 'string', evidence: 'non-empty subset of relationship.evidence' },
             },
           },
+          supportingFileIds: 'Optional shared context in a group, separate from its owned fileIds.',
+          mechanism: 'Optional communication detail on a relationship, e.g. WebSocket.',
+          endpoints: 'Use node IDs, never edge IDs. External targets must match a scanned external:<specifier> or external:<package>.',
+          unresolvedProducer: {
+            type: ['event', 'data-access'], targetStatus: 'unresolved', targetId: null,
+            requirement: 'cite source evidence and contractSides.source only',
+          },
           clientExpectation: {
             type: 'api',
             targetId: null,
@@ -583,6 +603,9 @@ async function main() {
       };
     case 'submit': {
       const update = JSON.parse(await input(argument));
+      if (values.reattach && values.snapshot && values.snapshot !== info.snapshotRevision) snapshotStale();
+      if (values.reattach) return summary(await call('reattach', {document:update,compactResponse:true,
+        stateRevision:values.state || info.stateRevision}),url);
       if (update?.remove !== undefined && !metadata.analysisCapabilities?.remove)
         fail(
           'Restart the local Cthru service with this version to use analysis retraction.',
@@ -628,6 +651,11 @@ async function main() {
     }
     case 'analysis':
       if (values.snapshot && values.snapshot !== info.snapshotRevision) snapshotStale();
+      if (values.portable) {
+        if (values.kind || values.stale || values.query || values.offset || values.limit)
+          fail('Portable transfer exports all current groups, roles and relationships. Remove paging and filters.');
+        return call('analysis-transfer',{stateRevision:values.state || info.stateRevision});
+      }
       return {
         ...info,
         ...(await query('analysis', {

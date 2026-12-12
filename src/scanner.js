@@ -28,7 +28,6 @@ const IGNORED_DIRECTORIES = new Set([
   ".output",
   ".turbo",
   ".yarn",
-  "build",
   "coverage",
   "dist",
   "node_modules",
@@ -103,7 +102,9 @@ export async function scan(requestedRoot, options = {}) {
   const files = [];
   const referencesByFile = new Map();
   let analyzedBytes = 0;
+  let eligibleAnalyzedBytes = inventoryState.eligibleAnalyzedBytes ?? 0;
   let reusedParsedFiles = 0;
+  const budgetSkippedPaths = [];
 
   for (const entry of discovered) {
     if (files.length % 32 === 0) progress?.({ phase: 'reading', completed: files.length, total: discovered.length });
@@ -112,6 +113,7 @@ export async function scan(requestedRoot, options = {}) {
     const withinBudget = entry.size <= maxAnalyzedFileBytes
       && analyzedBytes + entry.size <= maxTotalAnalyzedBytes;
     const selected = inScope(entry.relative);
+    if (supportedType && selected && !withinBudget) budgetSkippedPaths.push(entry.relative);
     const compilerContext = compilerContextForFile(entry.relative, config);
     const bytes = supportedType && selected && withinBudget ? await readFile(entry.absolute) : null;
     const hash = bytes ? "sha256:" + createHash("sha256").update(bytes).digest("hex") : await hashFile(entry.absolute);
@@ -264,6 +266,7 @@ export async function scan(requestedRoot, options = {}) {
       ].join("|");
       const occurrence = edgeOccurrences.get(edgeKey) ?? 0;
       edgeOccurrences.set(edgeKey, occurrence + 1);
+      const externalKind = 'externalKind' in resolution ? resolution.externalKind : null;
       edges.push({
         id: `edge:${shortHash(`${edgeKey}|${occurrence}`)}`,
         from: filePath,
@@ -275,6 +278,7 @@ export async function scan(requestedRoot, options = {}) {
         line: reference.line,
         status: resolution.status,
         resolutionKind: resolution.resolutionKind,
+        ...(externalKind ? { externalKind } : {}),
         reason: resolution.reason ?? null,
         association: resolution.association ?? null,
         ...(resolution.conditionContext ? { conditionContext: resolution.conditionContext } : {}),
@@ -316,6 +320,7 @@ export async function scan(requestedRoot, options = {}) {
     .sort((left, right) => left.id.localeCompare(right.id));
 
   const revision = snapshotRevision(files, options, inventoryState);
+  const inventoryRevision = snapshotRevision(files, options, inventoryState, true);
   const countStatus = (status) => files.filter(file => file.analysisStatus === status).length;
   const knownInternalUnresolvedKinds = new Set([
     "internal-unresolved",
@@ -328,6 +333,8 @@ export async function scan(requestedRoot, options = {}) {
   const coverage = {
     inventoriedFiles: files.length,
     inventoryTruncated: collection.limitReached,
+    inventoryCandidates: inventoryState.inventoryCandidates ?? files.length,
+    omittedByInventoryLimit: Math.max(0, (inventoryState.inventoryCandidates ?? files.length) - files.length),
     parsedFiles: countStatus("parsed") + countStatus("partial"),
     partialParsedFiles: countStatus("partial"),
     excludedFiles: countStatus("excluded"),
@@ -345,6 +352,10 @@ export async function scan(requestedRoot, options = {}) {
     computedReferences: edges.filter(edge => edge.computed).length,
     externalReferences: edges.filter(edge => edge.status === "external").length,
     reusedParsedFiles,
+    eligibleAnalyzedBytes,
+    additionalBudgetBytes: Math.max(0, eligibleAnalyzedBytes - maxTotalAnalyzedBytes),
+    recommendedBudgetMiB: Math.max(1, Math.ceil(eligibleAnalyzedBytes / 1048576)),
+    budgetSkippedAreas: [...new Set(budgetSkippedPaths.map((item) => item.split('/').slice(0, 2).join('/')))].slice(0, 20),
   };
   const packages = [...packageDirectories]
     .map(([packagePath, details]) => ({
@@ -392,6 +403,7 @@ export async function scan(requestedRoot, options = {}) {
       )?.specifier ?? null,
     },
     revision,
+    inventoryRevision,
     coverage,
     files,
     components,
@@ -444,10 +456,10 @@ export async function readSource(snapshot, requestedPath) {
   if (!file) {
     throw new Error("Source path is not present in this snapshot");
   }
-  if (isSensitivePath(normalized)) {
+  if (isSensitivePath(normalized, snapshot.root)) {
     throw new Error("Source access is blocked for likely credential material");
   }
-  if (!isReadableSourcePath(normalized)) {
+  if (!isReadableSourcePath(normalized, snapshot.root)) {
     throw new Error("Source access is limited to known text file formats");
   }
   if (file.size > MAX_SOURCE_BYTES) {
@@ -534,10 +546,20 @@ async function inventory(requestedRoot, options) {
   if (!info.isDirectory()) throw new Error("Repository root must be a directory");
   const root = await realpath(input);
   const maxFiles = positiveLimit(options.maxFiles, MAX_FILES);
-  const discovered = [], warnings = [], collection = { limitReached: false };
+  const discovered = [], warnings = [], collection = {
+    limitReached: false,
+    priorityScores: new Map(),
+    candidateFiles: 0,
+    eligibleAnalyzedBytes: 0,
+    maxAnalyzedFileBytes: positiveLimit(options.maxAnalyzedFileBytes, MAX_ANALYZED_FILE_BYTES),
+    inScope: picomatch(options.scope ?? ["**"], { dot: true }),
+  };
   await collectFiles(root, root, discovered, warnings, maxFiles, collection);
   if (collection.limitReached)
-    warnings.push({ code: "file-limit-reached", message: `Only the first ${maxFiles} files were inventoried` });
+    warnings.push({
+      code: "file-limit-reached",
+      message: `${discovered.length} files were retained with requested source and configuration prioritized; ${Math.max(0, collection.candidateFiles - discovered.length)} other files were omitted by the ${maxFiles}-file limit`,
+    });
   discovered.sort((left, right) => left.relative.localeCompare(right.relative));
   const discoveryWarnings = warnings
     .map((warning) => [warning.code, warning.path ?? null])
@@ -549,12 +571,14 @@ async function inventory(requestedRoot, options) {
     collection,
     inventoryState: {
       inventoryTruncated: collection.limitReached,
+      inventoryCandidates: collection.candidateFiles,
+      eligibleAnalyzedBytes: collection.eligibleAnalyzedBytes,
       discoveryWarnings,
     },
   };
 }
 
-function snapshotRevision(files, options, inventoryState = {}) {
+function snapshotRevision(files, options, inventoryState = {}, includeUnsupported = false) {
   const identity = [
     SCANNER_VERSION,
     positiveLimit(options.maxFiles, MAX_FILES),
@@ -566,8 +590,16 @@ function snapshotRevision(files, options, inventoryState = {}) {
     inventoryState.discoveryWarnings ?? [],
   ];
   const hash = createHash("sha256").update(JSON.stringify(identity));
-  for (const file of files) hash.update(`\n${file.path}\0${file.hash}`);
+  for (const file of files) {
+    if (includeUnsupported || revisionRelevantPath(file.path))
+      hash.update(`\n${file.path}\0${file.hash}`);
+  }
   return `sha256:${hash.digest("hex")}`;
+}
+
+function revisionRelevantPath(relative) {
+  const extension = path.posix.extname(relative).toLowerCase();
+  return SUPPORTED_EXTENSIONS.has(extension) || isReadableSourcePath(relative);
 }
 
 /** Check the exact scanned inventory and settings before accepting an update, without rebuilding ASTs. */
@@ -581,16 +613,19 @@ export async function workingTreeRevision(requestedRoot, options = {}) {
     const location = failure.path ? ` at ${failure.path}` : "";
     throw new Error(`Cannot verify the current inventory${location}: ${failure.code}.`);
   }
+  // The source revision intentionally excludes unsupported, non-readable
+  // assets. Do not pay to stream those files during every optimistic
+  // pre-submit check. Full scans still hash the complete retained inventory
+  // and publish inventoryRevision for inventory-sensitive consumers.
   const files = [];
-  for (const entry of discovered) files.push({ path: entry.relative, hash: await hashFile(entry.absolute) });
+  for (const entry of discovered) {
+    if (!revisionRelevantPath(entry.relative)) continue;
+    files.push({ path: entry.relative, hash: await hashFile(entry.absolute) });
+  }
   return snapshotRevision(files, options, inventoryState);
 }
 
 async function collectFiles(root, directory, files, warnings, maxFiles, state) {
-  if (files.length >= maxFiles) {
-    state.limitReached = true;
-    return;
-  }
   let handle;
   try {
     handle = await opendir(directory);
@@ -608,13 +643,15 @@ async function collectFiles(root, directory, files, warnings, maxFiles, state) {
   entries.sort((left, right) => left.name.localeCompare(right.name));
 
   for (const entry of entries) {
-    if (files.length >= maxFiles) {
-      state.limitReached = true;
-      return;
-    }
     if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) continue;
     const absolute = path.join(directory, entry.name);
     const relative = toRelative(root, absolute);
+    // A root build folder is conventionally generated output. A workspace
+    // package may itself be named build, so do not discard nested source just
+    // because one path segment has that ordinary name.
+    if (entry.isDirectory() && entry.name === "build") {
+      if (relative === "build" || !(await hasPackageManifest(absolute))) continue;
+    }
     let entryStat;
     try {
       entryStat = await lstat(absolute);
@@ -636,9 +673,54 @@ async function collectFiles(root, directory, files, warnings, maxFiles, state) {
       if (isExcludedCthruDirectory(relative)) continue;
       await collectFiles(root, absolute, files, warnings, maxFiles, state);
     } else if (entryStat.isFile() && isInventoriedCthruFile(relative)) {
-      files.push({ absolute, relative, size: entryStat.size });
+      state.candidateFiles += 1;
+      const candidate = { absolute, relative, size: entryStat.size };
+      const priority = inventoryPriorityPath(relative, state.inScope);
+      if (priority === 2 && entryStat.size <= state.maxAnalyzedFileBytes)
+        state.eligibleAnalyzedBytes += entryStat.size;
+      if (files.length < maxFiles) {
+        files.push(candidate);
+        state.priorityScores.set(relative, priority);
+      } else if (priority) {
+        let replace = -1;
+        let lowest = priority;
+        for (let index = files.length - 1; index >= 0; index--) {
+          const score = state.priorityScores.get(files[index].relative) ?? 0;
+          if (score < lowest) {
+            replace = index;
+            lowest = score;
+          }
+        }
+        if (replace >= 0) {
+          state.priorityScores.delete(files[replace].relative);
+          files[replace] = candidate;
+          state.priorityScores.set(relative, priority);
+        }
+        state.limitReached = true;
+      } else {
+        state.limitReached = true;
+      }
     }
   }
+}
+
+async function hasPackageManifest(directory) {
+  try {
+    return (await lstat(path.join(directory, "package.json"))).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function inventoryPriorityPath(relative, inScope) {
+  const basename = path.posix.basename(relative).toLowerCase();
+  const extension = path.posix.extname(relative).toLowerCase();
+  if (SUPPORTED_EXTENSIONS.has(extension) && inScope(relative)) return 2;
+  return basename === "package.json" ||
+    basename === "pnpm-workspace.yaml" ||
+    basename === "pnpm-workspace.yml" ||
+    /^(?:jsconfig|tsconfig)(?:\.[^.]+)?\.json$/.test(basename) ||
+    (relative.startsWith(".cthru/rules/") && /\.ya?ml$/i.test(relative)) ? 1 : 0;
 }
 
 function isExcludedCthruDirectory(relative) {
@@ -669,7 +751,11 @@ async function findPackageDirectories(entries, warnings) {
         name: typeof parsed.name === "string" ? parsed.name : undefined,
         moduleType: ["module", "commonjs"].includes(parsed.type) ? parsed.type : null,
         manifestPath: entry.relative,
-        workspaceDeclared: directory === "." || !workspace.present || matchesWorkspace(directory, workspace.patterns),
+        // A nested manifest is a package candidate, but it is internal only
+        // when the repository declares it as part of the workspace. Without a
+        // workspace declaration, fixtures and examples must not masquerade as
+        // production dependencies merely because their package names match.
+        workspaceDeclared: directory === "." || (workspace.present && matchesWorkspace(directory, workspace.patterns)),
         workspaceKind: workspace.kind,
         workspacePatterns: workspace.patterns,
         legacyEntries: {
@@ -794,7 +880,11 @@ function declarationList(value) {
 
 function preferredDependencyDeclaration(value) {
   const declarations = declarationList(value);
-  return declarations.find((declaration) => declaration.workspaceProtocol) ?? declarations[0] ?? null;
+  return declarations.find(isLocalDependencyDeclaration) ?? declarations[0] ?? null;
+}
+
+function isLocalDependencyDeclaration(declaration) {
+  return /^(?:workspace:|file:|link:|portal:)/.test(declaration?.specifier ?? "");
 }
 
 function normalizePackageExports(exportsValue) {
@@ -1247,6 +1337,7 @@ function extractDeclarations(sourceFile, filePath) {
   const symbols = [];
   const exports = new Set();
   const occurrences = new Map();
+  const coalescedOverloads = new Set();
 
   function addSymbol(node, name, kind, parentId, inputs = [], output = "", parameterNodes = [], annotation = null) {
     const occurrenceKey = JSON.stringify([parentId, kind, name]);
@@ -1293,15 +1384,44 @@ function extractDeclarations(sourceFile, filePath) {
     const defaultDeclaration = node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
     if (ts.isFunctionDeclaration(node) && (node.name || defaultDeclaration)) {
       const inputs = node.parameters.map((parameter) => parameter.getText(sourceFile));
-      nextParent = addSymbol(
-        node,
-        node.name?.text ?? "default",
-        "function",
-        parentId,
-        inputs,
-        node.type?.getText(sourceFile) ?? "inferred",
-        node.parameters,
-      );
+      const name = node.name?.text ?? "default";
+      const siblings = node.name && "statements" in node.parent
+        ? node.parent.statements.filter((candidate) =>
+          ts.isFunctionDeclaration(candidate) && candidate.name?.text === name
+        )
+        : [node];
+      const implementation = siblings.find((candidate) => candidate.body);
+      const representative = implementation ?? siblings[0];
+      const overloadKey = siblings.length > 1 ? `${parentId ?? ""}:${name}` : null;
+      if (node === representative && (!overloadKey || !coalescedOverloads.has(overloadKey))) {
+        if (overloadKey) coalescedOverloads.add(overloadKey);
+        nextParent = addSymbol(
+          node,
+          name,
+          "function",
+          parentId,
+          inputs,
+          node.type?.getText(sourceFile) ?? "inferred",
+          node.parameters,
+        );
+        const overloads = siblings.filter((candidate) => candidate !== node).map((candidate) => ({
+          legacyId: `${symbols.at(-1).id.replace(/:\d+$/, "")}:${siblings.indexOf(candidate) + 1}`,
+          signature: signatureFor(
+            candidate,
+            name,
+            candidate.parameters.map((parameter) => parameter.getText(sourceFile)),
+            candidate.type?.getText(sourceFile) ?? "inferred",
+          ),
+          line: sourceFile.getLineAndCharacterOfPosition(candidate.getStart(sourceFile)).line + 1,
+          endLine: sourceFile.getLineAndCharacterOfPosition(candidate.getEnd()).line + 1,
+        }));
+        if (overloads.length) {
+          symbols.at(-1).overloads = overloads;
+          symbols.at(-1).aliases = siblings
+            .map((candidate, index) => `${symbols.at(-1).id.replace(/:\d+$/, "")}:${index + 1}`)
+            .filter((id) => id !== symbols.at(-1).id);
+        }
+      }
     } else if (ts.isClassDeclaration(node) && (node.name || defaultDeclaration)) {
       const name = node.name?.text ?? "default";
       nextParent = addSymbol(node, name, "class", parentId, [], name);
@@ -1334,6 +1454,35 @@ function extractDeclarations(sourceFile, filePath) {
           node, name, ts.isArrowFunction(value) ? "arrow" : "function", parentId,
           value.parameters.map((parameter) => parameter.getText(sourceFile)),
           declaredReturn?.getText(sourceFile) ?? "inferred", value.parameters, annotation,
+        );
+      }
+    } else if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      const call = ts.isCallExpression(node.parent) && node.parent.arguments.includes(node)
+        ? node.parent
+        : null;
+      const method = call && ts.isPropertyAccessExpression(call.expression)
+        ? call.expression.name.text
+        : call && ts.isIdentifier(call.expression)
+          ? call.expression.text
+          : "";
+      const handlerMethods = new Set([
+        "get", "post", "put", "patch", "delete", "head", "options", "use",
+        "on", "once", "subscribe", "handle", "addEventListener",
+      ]);
+      if (call && handlerMethods.has(method)) {
+        const first = call.arguments[0];
+        const operation = first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))
+          ? first.text
+          : "";
+        const name = `${method}${operation ? ` ${operation}` : ""} handler`;
+        nextParent = addSymbol(
+          node,
+          name,
+          "handler",
+          parentId,
+          node.parameters.map((parameter) => parameter.getText(sourceFile)),
+          node.type?.getText(sourceFile) ?? "inferred",
+          node.parameters,
         );
       }
     }
@@ -1480,6 +1629,24 @@ function extractReferences(sourceFile, compilerContext) {
       moduleLoadReason,
       synthetic,
       line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
+    });
+  };
+  const addTypeReferenceAt = (position, specifier, reason) => {
+    if (typeof specifier !== "string" || !specifier) return;
+    const line = sourceFile.getLineAndCharacterOfPosition(Math.max(0, position)).line + 1;
+    if (references.some((reference) =>
+      reference.specifier === specifier && reference.typeOnly && reference.line === line
+    )) return;
+    references.push({
+      specifier,
+      kind: "import",
+      typeOnly: true,
+      bindings: [],
+      computed: false,
+      moduleLoad: "erased",
+      moduleLoadReason: reason,
+      synthetic: true,
+      line,
     });
   };
 
@@ -1639,6 +1806,24 @@ function extractReferences(sourceFile, compilerContext) {
     ts.forEachChild(node, visit);
   }
   visit(sourceFile);
+
+  // TypeScript exposes triple-slash path directives outside the ordinary AST
+  // walk. They still affect the type dependency graph and must not disappear
+  // behind a misleading "complete" resolution summary.
+  for (const reference of sourceFile.referencedFiles ?? []) {
+    addTypeReferenceAt(reference.pos, reference.fileName, "triple-slash-reference");
+  }
+
+  // JSDoc import() types are also omitted from forEachChild. Restrict the
+  // search to documentation comments so executable dynamic imports retain
+  // their runtime classification through the normal visitor above.
+  const sourceText = sourceFile.getFullText();
+  for (const comment of sourceText.matchAll(/\/\*\*[\s\S]*?\*\//g)) {
+    const start = comment.index ?? 0;
+    for (const match of comment[0].matchAll(/\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g)) {
+      addTypeReferenceAt(start + (match.index ?? 0), match[2], "jsdoc-import-type");
+    }
+  }
   return references;
 }
 
@@ -1961,7 +2146,7 @@ function resolveReference(
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
   if (BUILT_INS.has(specifier)) {
-    return { to: null, status: "external", resolutionKind: "builtin", configContext };
+    return { to: null, status: "external", resolutionKind: "builtin", externalKind: "runtime-builtin", configContext };
   }
 
   if (specifier.startsWith(".")) {
@@ -2182,6 +2367,7 @@ function resolveReference(
       to: null,
       status: "external",
       resolutionKind: "package-dependency",
+      externalKind: "declared-package",
       configContext,
       dependencyDeclaration: { packageName, ...declaration },
       dependencyDeclarations: declarations.map((candidate) => ({ packageName, ...candidate })),
@@ -2208,7 +2394,13 @@ function resolveReference(
       reason: `unsupported-module-resolution:${moduleResolution}`,
     };
   }
-  return { to: null, status: "external", resolutionKind: "external", configContext };
+  return {
+    to: null,
+    status: "external",
+    resolutionKind: "external",
+    externalKind: "undeclared-or-virtual",
+    configContext,
+  };
 }
 
 function resolvePackageImport(
@@ -2428,16 +2620,20 @@ function resolveWorkspacePackage(
     if (details.workspaceDeclared === false && importer.path !== packagePath) {
       // A same-named package outside the declared workspace must not turn an
       // ordinary registry dependency into an internal edge.
-      if (declaration && !declaration.workspaceProtocol) return null;
-      return {
-        to: null,
-        status: "unresolved",
-        resolutionKind: "workspace-unresolved",
-        reason: details.workspaceKind === "pnpm"
-          ? "package-not-declared-by-pnpm-workspace"
-          : "package-not-declared-by-workspace",
-        workspaceDeclaration,
-      };
+      if (declaration && !isLocalDependencyDeclaration(declaration)) return null;
+      if (!isLocalDependencyDeclaration(declaration)) {
+        return {
+          to: null,
+          status: "unresolved",
+          resolutionKind: "workspace-unresolved",
+          reason: details.workspaceKind === "pnpm"
+            ? "package-not-declared-by-pnpm-workspace"
+            : "package-not-declared-by-workspace",
+          workspaceDeclaration,
+        };
+      }
+      // An explicit local protocol is sufficient evidence of the developer's
+      // intent even when no root workspace file is present.
     }
 
     if (details.publicExports) {
@@ -3655,9 +3851,18 @@ function normalizeRelativePath(value) {
   return normalized;
 }
 
-function isSensitivePath(relative) {
+function isSensitivePath(relative, root) {
   const lower = relative.toLowerCase();
   const basename = path.posix.basename(lower);
+  // A user may review one known source module under a protected directory.
+  // Keep credential names blocked and never accept a directory or pattern.
+  if (/(?:^|\/)(?:secrets?|credentials)(?:\.|\/|$)/.test(lower)) {
+    const allowed = process.env.CTHRU_REVIEW_SOURCE;
+    if (/^(?:secrets?|credentials)(?:\.|$)/.test(basename) ||
+        !root || !allowed || !path.isAbsolute(allowed) ||
+        !SUPPORTED_EXTENSIONS.has(path.posix.extname(lower)) ||
+        path.resolve(root, relative) !== path.resolve(allowed)) return true;
+  }
   return (
     basename === ".npmrc" ||
     basename === ".pnpmrc" ||
@@ -3667,6 +3872,7 @@ function isSensitivePath(relative) {
     basename === ".yarnrc.yml" ||
     basename === ".git-credentials" ||
     basename === "credentials" ||
+    basename === "secrets" ||
     basename === "id_rsa" ||
     basename === "id_dsa" ||
     basename === "id_ecdsa" ||
@@ -3675,14 +3881,13 @@ function isSensitivePath(relative) {
     basename.startsWith(".env.") ||
     /\.(?:key|pem|p12|pfx)$/.test(basename) ||
     /^(?:auth|client[-_]secret|service[-_]account|credentials)\.json$/.test(basename) ||
-    /(?:^|\/)\.docker\/config\.json$/.test(lower) ||
-    /(?:^|\/)(?:secrets?|credentials)(?:\.|\/|$)/.test(lower)
+    /(?:^|\/)\.docker\/config\.json$/.test(lower)
   );
 }
 
-export function isReadableSourcePath(relative) {
+export function isReadableSourcePath(relative, root) {
   const normalized = String(relative).replaceAll("\\", "/");
-  if (isSensitivePath(normalized)) return false;
+  if (isSensitivePath(normalized, root)) return false;
   const basename = path.posix.basename(normalized).toLowerCase();
   const extension = path.posix.extname(basename);
   return READABLE_TEXT_EXTENSIONS.has(extension) || READABLE_TEXT_NAMES.has(basename);

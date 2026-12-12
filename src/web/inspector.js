@@ -51,6 +51,8 @@ const assessmentText = (status) =>
 
 const sourceButton = (ref, idx, label) => {
   const file = idx.files.get(ref.fileId);
+  if (file?.readable === false) return '<small>' + esc(file.path) +
+    ' · Source unavailable under file access or size restrictions</small>';
   const start = Number(ref.startLine) || 1;
   const end = Number(ref.endLine) || start;
   return `<button type="button" class="source-link" ${action("source", ref.fileId)} data-line="${start}" data-end="${end}">${icon("code-xml", 14)}${esc(label ?? `${file?.path ?? ref.fileId}:${start}`)}${icon("arrow-up-right", 13)}</button>`;
@@ -200,12 +202,16 @@ const contractSideLabels = (type) =>
   })[type] ?? ["Source-side claim", "Target-side claim"];
 
 function endpointLink(id, idx, unresolvedLabel) {
+  if (id?.startsWith('external:')) return '<span>External · ' + esc(id.slice(9)) + '</span>';
   const item = id ? lookupItem(idx, id) : null;
   return item ? itemLink(item) : `<span class="contract-open-end">${esc(unresolvedLabel)}</span>`;
 }
 
 function contractRoute(record, idx) {
-  return `<div class="contract-route">${endpointLink(record.sourceId, idx, "Source not established")}${icon("arrow-right", 14)}${endpointLink(record.targetId, idx, "Provider not established")}</div>`;
+  const unknownTarget = record.targetStatus === "unresolved"
+    ? ({ event: "Receiver unknown", "data-access": "Data provider unknown", api: "Provider unknown" })[record.type] ?? "Target unknown"
+    : "Provider not established";
+  return `<div class="contract-route">${endpointLink(record.sourceId, idx, "Source not established")}${icon("arrow-right", 14)}${endpointLink(record.targetId, idx, unknownTarget)}</div>`;
 }
 
 function sideClaim(side, label, idx, missing) {
@@ -228,6 +234,7 @@ function relationshipContract(record, idx, { compact = false } = {}) {
     : "";
   return `<div class="agent-contract ${record.stale ? "stale" : ""}">
     <div class="row spread"><span>${badge(words(record.type), "blue")}${record.operation ? badge(record.operation, "slate") : ""}${evidenceLabel ? badge(evidenceLabel, "violet") : ""}</span><span>${badge(words(record.basis), basisTone(record.basis))}${record.stale ? badge("Needs refresh", "amber") : badge("Current", "teal")}</span></div>
+    ${record.mechanism ? row("Mechanism", record.mechanism) : ""}
     <h3>${esc(record.description || record.operation || "Investigated relationship")}</h3>
     ${contractRoute(record, idx)}
     ${claims}
@@ -381,6 +388,8 @@ function structuralFacts(item, idx, view, subjects) {
       const c = snapshot.coverage;
       const scanDetails = section("Scan coverage",
         row("Inventoried", c.inventoriedFiles) + row("Parsed JS / TS", c.parsedFiles) +
+        (c.inventoryCandidates !== undefined ? row("Eligible inventory / retained", `${c.inventoryCandidates} / ${c.inventoriedFiles}`) : "") +
+        (c.omittedByInventoryLimit ? row("Omitted by inventory limit", c.omittedByInventoryLimit) : "") +
         row("Outside parsing scope", c.excludedFiles) + row("Unsupported formats", c.unsupportedFiles) +
         row("Skipped by limits / errors", `${c.skippedByLimit} / ${c.skippedByError}`) +
         row("Resolved / unresolved internal references", `${c.resolvedInternal} / ${c.unresolvedInternal}`) +
@@ -389,6 +398,9 @@ function structuralFacts(item, idx, view, subjects) {
         row("Unresolved without compiler context", c.unresolvedConfig ?? 0) +
         row("External references", c.externalReferences) +
         row("Computed references", c.computedReferences) +
+        (c.eligibleAnalyzedBytes !== undefined ? row("Eligible source size", `${(c.eligibleAnalyzedBytes / 1048576).toFixed(1)} MiB`) : "") +
+        (c.additionalBudgetBytes ? row("Additional parse budget suggested", `${Math.ceil(c.additionalBudgetBytes / 1048576)} MiB`) : "") +
+        (c.budgetSkippedAreas?.length ? row("Areas skipped by budget", c.budgetSkippedAreas.join(", ")) : "") +
         row("Resolution coverage", resolutionSummary(snapshot)) +
         row("Parsing scope", (snapshot.scanSettings?.scope ?? ["**"]).join(", ")));
       html += `<details class="technical-details"><summary>Technical scan details · ${esc(resolutionSummary(snapshot))}</summary>${scanDetails}`;
@@ -396,6 +408,7 @@ function structuralFacts(item, idx, view, subjects) {
     const snapshotDetails = section(
       "Snapshot",
       row("Fingerprint", revision(snapshot.revision)) +
+        (view.workspace ? row("Local analysis workspace", view.workspace) : "") +
         (snapshot.compiler ? row("Scanner TypeScript", snapshot.compiler.scannerVersion) +
           row("Subject TypeScript declaration", snapshot.compiler.subjectDeclaration ?? "Undeclared at repository root") : "") +
         row(
@@ -418,6 +431,9 @@ function structuralFacts(item, idx, view, subjects) {
   }
 
   if (item.kind === "group") {
+    if (item.record.supportingFileIds?.length)
+      html += section("Shared support · outside membership", item.record.supportingFileIds
+        .map(id => itemLink(idx.get("file",id),idx.files.get(id)?.path ?? id)).join(""));
     html += `<p class="intro">Semantic feature containing ${ids.size} ${ids.size === 1 ? "file" : "files"} selected by the coding agent.</p>`;
     html += button(
       "Explore feature",
@@ -482,6 +498,7 @@ function structuralFacts(item, idx, view, subjects) {
     html += section(
       "File structure",
       row("Analysis", file.analysisStatus ? words(file.analysisStatus) : file.supported ? "Parsed source" : "Inventory only") +
+        row("Source evidence access", file.readable === false ? "Unavailable (format, size, or credential safety restriction)" : "Available") +
         (file.configContext?.path ? row("Compiler project", file.configContext.path) : "") +
         (file.configContext?.status === "missing" ? row("Compiler context", "No project configuration found") :
           file.configContext?.complete === false ? row("Compiler context", "Incomplete · see scanner notices") : "") +
@@ -529,8 +546,17 @@ function structuralFacts(item, idx, view, subjects) {
     html += section(
       "Declaration",
       `<pre class="signature">${esc(record.signature)}</pre>` +
-        row("Technical name", record.qualifiedName || record.name),
+        row("Technical name", record.qualifiedName || record.name) +
+        row("Declaration kind", words(record.kind)),
     );
+    if (record.overloads?.length) {
+      html += section(
+        `Overload signatures · ${record.overloads.length}${record.overloadCount > record.overloads.length ? ` of ${record.overloadCount}` : ""}`,
+        record.overloads.map((overload) =>
+          `<div class="overload-signature"><pre class="signature">${esc(overload.signature)}</pre><small>Declared at line ${esc(overload.line)}</small></div>`
+        ).join("") + (record.overloadsTruncated ? "<p>More overloads are available through the agent query.</p>" : ""),
+      );
+    }
     html += section(
       "Declared inputs",
       record.parameters?.length
@@ -582,6 +608,7 @@ function structuralFacts(item, idx, view, subjects) {
         row("Module load", moduleLoadLabel(record)) +
         (record.moduleLoadReason ? row("Load evidence", words(record.moduleLoadReason)) : "") +
         row("Resolution", record.resolution) +
+        (record.externalKind ? row("External classification", words(record.externalKind)) : "") +
         (record.resolutionKind ? row("Resolution method", words(record.resolutionKind)) : "") +
         (record.reason ? row("Limitation", words(record.reason)) : "") +
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
@@ -627,6 +654,8 @@ function structuralFacts(item, idx, view, subjects) {
         row("Suffix order", association.moduleSuffixes.map(suffix => suffix || "(no suffix)").join(" → ")) +
         row("Selected suffix", association.moduleSuffix || "(no suffix)"));
     }
+    if (record.externalKind)
+      html += "<p>This classification describes manifest evidence only; it does not establish installation or runtime availability.</p>";
     html += section(
       "Imported interface",
       list(
@@ -692,6 +721,8 @@ function structuralFacts(item, idx, view, subjects) {
       row(item.kind === "external" ? "Dependency" : "Specifier", item.title) + row("State", words(item.kind)),
     );
     const references = record.references?.length ? record.references : [record];
+    const classifications = [...new Set(references.map(ref=>ref.externalKind).filter(Boolean))];
+    if (classifications.length) html += row("Package evidence", classifications.map(words).join(" · "));
     const sources = references.map(reference => {
       const source = idx.get("file", reference.sourceId);
       if (!source) return "";

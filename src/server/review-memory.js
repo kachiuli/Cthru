@@ -153,7 +153,11 @@ export function captureReview(state, gitCommit = null) {
       hash: f.hash,
       status: f.analysisStatus,
     })),
-    edges: state.snapshot.edges.map(edgeRow),
+    // Compare operations independently, retaining the statement ID for navigation.
+    edges: state.snapshot.edges.flatMap(edge => edge.bindings.length > 1
+      ? edge.bindings.map(binding => edgeRow({ ...edge, bindings: [binding],
+          ...(binding.typeOnly && { typeOnly: true, moduleLoad: 'erased' }) }))
+      : [edgeRow(edge)]),
     interpretations: records(state).map((r) => ({
       id: reviewRecordId(r),
       title: r.operation || r.title || r.description || r.testCase || r.ruleId || reviewRecordId(r),
@@ -179,8 +183,9 @@ export function captureReview(state, gitCommit = null) {
 export function compareReviews(base, current) {
   if (!base) return [];
   const differences = [];
-  const add = (kind, status, title, detail, fileIds = [], id = null, previousRef = null) =>
-    differences.push({ kind, status, title, detail, fileIds, id, ...(previousRef && { previousRef }) });
+  const add = (kind, status, title, detail, fileIds = [], id = null, previousRef = null, currentRef = null) =>
+    differences.push({ kind, status, title, detail, fileIds, id,
+      ...(previousRef && { previousRef }), ...(currentRef && { currentRef }) });
   const fileId = (path) => 'file:' + encodeURIComponent(path);
   const currentFiles = new Map(current.files.map((f) => [f.path, f]));
   const oldFiles = new Map(base.files.map((f) => [f.path, f]));
@@ -217,7 +222,18 @@ export function compareReviews(base, current) {
   }
   const byBindings = (edges) => {
     const groups = new Map();
-    for (const e of edges) {
+    // Older baselines stored one row for a whole import. Normalize their
+    // display labels without inventing a source binding for a side-effect import.
+    const members = edges.flatMap(edge => {
+      if (edge.names.length < 2) return [edge];
+      const [kind, typeOnly, load] = JSON.parse(edge.bindingsKey);
+      return edge.names.map(name => ({
+        ...edge, names: [name], exportNames: edge.exportNames?.filter(value =>
+          name === value || name.startsWith(value + ' as ') || name.startsWith(value + ' (')),
+        bindingsKey: JSON.stringify([kind, typeOnly, load, [name]]),
+      }));
+    });
+    for (const e of members) {
       const key = JSON.stringify([e.from, e.bindingsKey]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(e);
@@ -259,7 +275,8 @@ export function compareReviews(base, current) {
               exportNames: a.exportNames,
               resolution: a.resolution,
             }
-          : null
+          : null,
+        b && {to:b.to, exportNames:b.exportNames ?? b.names, resolution:b.resolution}
       );
     };
     if (
@@ -414,12 +431,25 @@ export function updateReviewMemory(state, input, gitCommit = null) {
           targetId: record.targetId,
         };
       });
+      const gaps = strings(input.gaps ?? [], 'open questions', 20);
+      const uncertain = [];
+      for (const [i, step] of steps.entries()) {
+        const record = byId.get(step.id);
+        if (!record.targetId || record.stale || record.basis === 'unresolved' || !record.evidence?.length ||
+            (record.contractSides?.source && !record.contractSides.target)) uncertain.push('step ' + (i + 1));
+        if (i && steps[i - 1].targetId !== record.sourceId) uncertain.push('transition ' + i + ' → ' + (i + 1));
+      }
+      if (uncertain.length) {
+        if (!gaps.length) invalid('Describe the evidence gap for ' + uncertain.join(', ') + ' before saving.');
+        if (gaps.length === 20) invalid('Combine open questions to leave room for the evidence gap summary.');
+        gaps.push('Unverified ' + uncertain.join(', ') + '.');
+      }
       if (memory.workflows.length >= 100) invalid('Remove a workflow before saving another (100 maximum).');
       const workflow = {
         id: 'workflow:' + randomUUID(),
         title: label(input.title, 'workflow title'),
         steps,
-        gaps: strings(input.gaps ?? [], 'open questions', 20),
+        gaps,
         at,
       };
       return { ...memory, workflows: [workflow, ...memory.workflows] };
@@ -438,9 +468,13 @@ export function updateReviewMemory(state, input, gitCommit = null) {
         ? memberIds.map((id) => referenceById.get(id) ?? invalid('Unknown selected connection member ' + id))
         : [referenceById.get(selection.id)].filter(Boolean);
       if (memory.requests.filter((request) => !request.archived).length >= 500)
-        invalid('Archive a completed investigation before creating another.');
+        invalid('Archive an investigation before creating another.');
+      const supersedes = input.supersedes?.trim();
+      if (supersedes && !memory.requests.some(item => item.archived && item.id === supersedes))
+        invalid('Choose an archived investigation in this checkout to replace.');
       const item = {
         id: 'request:' + randomUUID(),
+        ...(supersedes ? {supersedes} : {}),
         selectionId: selection.id,
         memberIds,
         selectionRefs,
@@ -453,8 +487,8 @@ export function updateReviewMemory(state, input, gitCommit = null) {
       return { ...memory, requests: [item, ...memory.requests] };
     }
     case 'archive-request':
-      if (!memory.requests.some((r) => r.id === input.id && r.outcome !== 'open'))
-        invalid('Choose a completed investigation.');
+      if (!memory.requests.some((r) => r.id === input.id && !r.archived))
+        invalid('Choose an active investigation.');
       return {
         ...memory,
         requests: memory.requests.map((r) => r.id === input.id ? { ...r, archived: true, archivedAt: at } : r),
@@ -473,13 +507,14 @@ export function updateReviewMemory(state, input, gitCommit = null) {
     case 'answer': {
       const request = memory.requests.find((r) => r.id === input.id);
       if (!request) invalid('Unknown investigation request.');
+      if (request.archived) invalid('Restore this archived investigation before answering.');
       if (!['supported', 'partial', 'no-supported-connection'].includes(input.outcome))
         invalid('Choose a supported investigation outcome.');
       const results = strings(input.recordIds ?? [], 'submitted records').map(recordRef);
       if (input.outcome === 'supported' && !results.length)
         invalid('Link at least one saved analysis record to a supported answer.');
       if (input.outcome === 'no-supported-connection' && !results.length)
-        invalid('Link the unresolved role or another source-backed record documenting what you inspected.');
+        invalid('Link an unresolved record with citations documenting what you inspected.');
       const answer = label(input.answer, 'answer or evidence limit', 4000);
       const selection = resolveRequestSelection(request);
       const filesForNode = createFilesForNode(state.snapshot, state.agentAnalysis);
@@ -494,6 +529,10 @@ export function updateReviewMemory(state, input, gitCommit = null) {
         if (!relevant)
           invalid('Supporting analysis ' + ref.id + ' does not apply to the investigated selection.');
       }
+      if (input.outcome === 'no-supported-connection' && !results.some(({ id }) => {
+        const record = byId.get(id);
+        return (record.basis === 'unresolved' || record.assessment === 'unresolved') && record.evidence?.length;
+      })) invalid('Link an unresolved record with citations documenting what you inspected.');
       return {
         ...memory,
         requests: memory.requests.map((r) =>

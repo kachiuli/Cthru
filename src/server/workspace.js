@@ -392,6 +392,7 @@ export function createWorkspace(
     const { reviewMemory, ...publicState } = current;
     return {
       ...publicState,
+      hasReviewBaseline: Boolean(reviewMemory?.baseline),
       ...verificationView(),
       relationships,
       scannerVersion: SCANNER_VERSION,

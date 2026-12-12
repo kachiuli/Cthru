@@ -1,5 +1,53 @@
 # Cthru verification
 
+## Product review corrections · December 11, 2026
+
+These checks ran on Windows with Node 24.18.1, starting from `af042278e3810212bcdd11a90a4dd017d19abc0e` with the changes in this pass still uncommitted. [Review follow-up by finding](docs/review-fixes.md) covers G01–G03 and P01–P64. Earlier results below describe their own revisions.
+
+| Check | Result |
+|---|---|
+| `npm test` | 464 tests, 463 passed, zero failed. One Windows symlink-creation test skipped. |
+| `npm run typecheck` | Passed. Strict checking covered 18 of 68 JS/TS source files, up from 14 of 67. Other modules rely on behavior tests and bundling. |
+| `npm run build` | Passed. |
+| `node scripts/check-map-history-browser.mjs` | Passed in Chrome. Covered the first map at 390×844, browser history, a fresh load of a saved question, exact line 44, brace patterns, checkout-specific settings, the guided YAML editor, canceled discard and project patch preview. |
+| `node scripts/check-design-browser.mjs` | Passed in Chrome, including the 1280×800 editor, moving both endpoints, reference search, Fit, partial edits, recovery, Save As, service restart, comparison, drift and failed-test follow-up. This uses real browser downloads and imports. Native file-picker behavior has unit coverage only. |
+| `git diff --check` | Passed. |
+
+### Checkout
+
+The browser followed the two named imports on one statement. After a Fit, only `submitOrder` moved through Order Service. The design explicitly kept `readReceipt` direct. An isolated implementation passed its receipt check, then restoring the original order dependency triggered drift. A separate broken receipt implementation preserved the direct route but failed the assertion. The follow-up included the command `node check.mjs`, case `case:receipt-retrieval` and the affected route. The browser also retained a workflow title after adding a step, retained a disputed review through a depth change and required a fresh export after an edit. A supplementary Chrome check started at the receiving function and showed the caller. Starting a rule there selected the storage file only.
+
+A separate, no-key CLI check used disposable Checkout copies. It read the receipt source, submitted one role, a group with a shared supporting file and an investigated relationship, exported `analysis --portable`, then used `submit FILE --reattach` on the second copy. A scoped query returned the same operation. A repeated import into that occupied workspace failed as intended.
+
+The initial regressions included false receipt changes when combining imports, a missing scope check on linked evidence, and a continuation repeating an earlier line after insertion of an unrelated binary. Focused tests now cover named bindings in both directions, mixed type/value imports, rule membership and separate inventory pins. An independent code review also found the missing check on the last uncertain workflow step and the need for stricter transfer validation. These have regression coverage.
+
+### Large workspace smoke check
+
+A read-only scan used a clean local checkout of `kachiuli/shello-rewrite` at `bf1f67d462702e6178d5928a4e19798ceb494672` with scanner `workspace-scan-v16`. The checkout was behind its local tracking ref. This check did not fetch or update it. A temporary Cthru workspace outside the repository used scope `**` and a 128 MiB parsing budget. To repeat against your own checkout, run the following from a built Cthru tree.
+
+```powershell
+$env:CTHRU_WORKSPACE = Join-Path $env:TEMP ("cthru-review-" + [guid]::NewGuid())
+node ./src/cli.js scan "C:\dev\shello-rewrite" --budget-mib 128 --scope "**"
+node ./src/cli.js viewer "C:\dev\shello-rewrite" --view design
+```
+
+Use an unused Cthru port or stop the old viewer first. Open the printed local URL. The measurement used a cold workspace and browser resource timing. It is one observation, not a performance guarantee.
+
+| Measurement | Observed |
+|---|---:|
+| Workspace initialization with scan | 27.757 s |
+| Inventoried / parsed JS and TS | 4,157 / 2,292 |
+| Parsed bytes | 61,783,338 |
+| Unsupported / excluded / skipped by limit / skipped by error | 1,865 / 0 / 0 / 0 |
+| Resolved internal / external references | 13,046 / 3,942 |
+| Unresolved internal / workspace / configuration | 29 / 2 / 550 |
+| Computed references / uncertain module loads | 84 / 18 |
+| Initial Design catalog requests / decoded bytes | 1 / 16,881,681 |
+| Design entry to first observed node | 739 ms |
+| Drawn nodes visible after Fit / drawn connections | 14 of 14 / 45 |
+
+The previous review observed two initial catalog requests. One sizable catalog remains. This run assessed coverage and map display only. No Shello application, dependency install, deployment, test suite or CI ran. No private source or maps were copied into Cthru. The checkout remained clean. Unresolved references and inferred relationships still require investigation.
+
 ## Selective Checkout dependencies and failed acceptance checks
 
 Tested local changes based on `31c387b314ea69b89cd120f8ed90a3b72a29c847` with Node 24.18.1 on Windows. The Checkout browser walkthrough uses a disposable copy of the example and a separate analysis workspace.

@@ -213,8 +213,11 @@ test('recorded execution stays separate from architectural conformance', () => {
 test('author stage stays separate from requirement-linked acceptance evidence', () => {
   const doc = design(), observed = catalog([]);
   doc.status = 'verified';
+  const requirementFingerprint = designAction(doc, observed).results
+    .find(item => item.id === 'change:preserve-receipt').requirementFingerprint;
   doc.acceptanceChecks = [{
     id: 'acceptance:receipt', requirementId: 'change:preserve-receipt',
+    requirementFingerprint,
     title: 'Receipt behavior remains unchanged', level: 'required',
     executionId: 'verification:checkout', testCaseId: 'case:receipt',
   }];
@@ -238,15 +241,47 @@ test('author stage stays separate from requirement-linked acceptance evidence', 
   assert.notEqual(stale.evidenceVerdict.status, 'verified');
 });
 
+test('acceptance evidence is tied to the exact requirement text it checked', () => {
+  const doc = design(), observed = catalog([receipt]);
+  doc.modules = [];
+  doc.changes = [{ id:'change:preserve-receipt', kind:'preserve', refIds:[receipt.id],
+    description:'Keep receipt retrieval direct.' }];
+  for (const key of Object.keys(doc.intent)) doc.intent[key] = '';
+  doc.governance = { ruleIds: [], exceptions: [] };
+  observed.executions = [{
+    id:'verification:checkout', scope:{kind:'repository',fileIds:[],ruleIds:[]},
+    command:'node check.mjs', status:'passed', snapshotRevision:observed.snapshotRevision,
+    testCases:[{id:'case:receipt',title:'receipt retrieval',fileId:'file:check',status:'passed'}],
+  }];
+  const before = designAction(doc, observed);
+  doc.acceptanceChecks = [{
+    id:'acceptance:receipt', title:'Receipt stays direct', level:'required',
+    requirementId:'change:preserve-receipt', requirementFingerprint:
+      before.results.find(item => item.id === 'change:preserve-receipt').requirementFingerprint,
+    executionId:'verification:checkout', testCaseId:'case:receipt',
+  }];
+  assert.equal(designAction(doc, observed).acceptanceChecks[0].status, 'implemented');
+  doc.intent.notes = 'An unrelated working note.';
+  assert.equal(designAction(doc, observed).acceptanceChecks[0].status, 'implemented',
+    'unrelated design edits do not invalidate evidence for this exact requirement');
+  doc.changes[0].description = 'Keep order submission direct.';
+  doc.changes[0].refIds = [submit.id];
+  const changed = designAction(doc, observed).acceptanceChecks[0];
+  assert.equal(changed.status, 'requires-review');
+  assert.match(changed.reason, /requirement changed/i);
+});
+
 test('follow-up distinguishes a failed or missing required receipt check from a fully implemented direct route', () => {
   const doc = design(), observed = catalog([receipt]);
   doc.modules = [];
   doc.changes = [{id:'change:preserve-receipt', kind:'preserve', refIds:[receipt.id]}];
   for (const key of Object.keys(doc.intent)) doc.intent[key] = '';
   doc.governance = {ruleIds: [], exceptions: []};
+  const requirementFingerprint = designAction(doc, observed).results[0].requirementFingerprint;
   doc.acceptanceChecks = [{
     id:'acceptance:receipt', title:'Retrieve a stored receipt', level:'required',
-    requirementId:'change:preserve-receipt', executionId:'verification:checkout', testCaseId:'case:receipt',
+    requirementId:'change:preserve-receipt', requirementFingerprint,
+    executionId:'verification:checkout', testCaseId:'case:receipt',
   }];
   observed.executions = [{
     id:'verification:checkout', scope:{kind:'repository', fileIds:[], ruleIds:[]},
@@ -268,6 +303,55 @@ test('follow-up distinguishes a failed or missing required receipt check from a 
   const advisory = designAction(doc, observed, 'follow-up');
   assert.match(advisory.prompt, /Advisory acceptance evidence \(non-blocking\):[\s\S]*unavailable/);
   assert.doesNotMatch(advisory.prompt, /Required acceptance checks needing work/);
+});
+
+test('follow-up retains an implemented redirect when its required check fails', () => {
+  const doc = design();
+  doc.modules = [];
+  doc.changes = [{ id:'change:redirect-submit', kind:'redirect', targetId:service.id,
+    refIds:[submit.id], description:'' }];
+  for (const key of Object.keys(doc.intent)) doc.intent[key] = '';
+  doc.governance = { ruleIds: [], exceptions: [] };
+  doc.bindings[service.id] = service.id;
+  const redirected = { ...submit, id:'edge:redirected', targetId:service.id };
+  const observed = catalog([redirected], true);
+  observed.executions = [{ id:'verification:checkout', scope:{kind:'repository',fileIds:[],ruleIds:[]},
+    command:'node check.mjs', status:'failed', snapshotRevision:observed.snapshotRevision,
+    testCases:[{id:'case:submit',title:'order submission',fileId:'file:check',status:'failed'}] }];
+  const before = designAction(doc, observed);
+  doc.acceptanceChecks = [{ id:'acceptance:submit', title:'Order submission still works', level:'required',
+    requirementId:'change:redirect-submit', requirementFingerprint:before.results[0].requirementFingerprint,
+    executionId:'verification:checkout',testCaseId:'case:submit' }];
+  const followup = designAction(doc, observed, 'follow-up').prompt;
+  assert.match(followup, /change:redirect-submit/);
+  assert.match(followup, /Checkout.*Order Service|submitOrder/i);
+  assert.doesNotMatch(followup, /No individual architecture edits listed/);
+});
+
+test('two proposed modules cannot both claim one observed path as implemented', () => {
+  const doc = design();
+  doc.changes = [];
+  doc.intent = {objective:'',reasoning:'',constraints:'',preserve:'',questions:'',scope:'',notes:''};
+  doc.governance = {ruleIds:[],exceptions:[]};
+  doc.modules.push({id:'proposed:duplicate-service',name:'Duplicate service',path:'src/order-service'});
+  const report = verifyDesign(doc, catalog([], true));
+  const modules = report.results.filter(item => item.kind === 'module');
+  assert.equal(modules.length, 2);
+  assert.ok(modules.every(item => item.status === 'requires-review'));
+  assert.ok(modules.every(item => /same repository path|ambiguous/i.test(item.reason)));
+});
+
+test('implementation prompts distinguish saved design handoffs from unsaved browser state', () => {
+  const doc = design();
+  const observed = catalog([submit, receipt]);
+  const report = designAction(doc, observed);
+  const unsaved = designPrompt(doc, report, 'implementation');
+  assert.match(unsaved, /unsaved Cthru design/i);
+  assert.match(unsaved, /Export the current revision/i);
+  assert.doesNotMatch(unsaved, /Read the attached design/i);
+  const saved = designPrompt(doc, report, 'implementation', 'Checkout-order-service.cthru.json');
+  assert.match(saved, /Read the attached design/i);
+  assert.match(saved, /Checkout-order-service\.cthru\.json/);
 });
 
 test('verifies selected redirects and preserves the parallel receipt dependency', () => {

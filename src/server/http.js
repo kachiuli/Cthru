@@ -1,3 +1,5 @@
+import { previewScanSettings } from './scan-settings.js';
+import { searchArea, portableAnalysis, reattachUpdate } from './agent-tools.js';
 import http from 'node:http';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
@@ -155,7 +157,8 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
           if (url.pathname === '/api/updates') {
             const next = await workspace.reloadRules();
             const { snapshot, ...updates } = next;
-            if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision)
+            if (snapshot && next.repositoryId === data.repositoryId && snapshot.revision === data.revision &&
+                (!data.inventoryRevision || data.inventoryRevision === snapshot.inventoryRevision))
               return { ...updates, snapshotRevision: snapshot.revision, initialError };
             return data.browser
               ? compactBrowserState({ ...next, initialError })
@@ -169,7 +172,7 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               let design;
               if (data.design) {
                 const meta = workspace.metadata();
-                const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.stateRevision]);
+                const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.inventoryRevision, meta.stateRevision]);
                 if (designCache?.key !== key)
                   designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
                 workspace.guard(data);
@@ -181,7 +184,7 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
             case '/api/design-report':
             case '/api/design-prompt': {
               const meta = workspace.metadata();
-              const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.stateRevision]);
+              const key = JSON.stringify([meta.repositoryId, meta.snapshotRevision, meta.inventoryRevision, meta.stateRevision]);
               if (designCache?.key !== key)
                 designCache = { key, catalog: await buildDesignCatalog(workspace.state()) };
               workspace.guard(data);
@@ -247,6 +250,17 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
               );
             case '/api/context':
               return workspace.context(data.selection);
+            case '/api/scan-preview':
+              return previewScanSettings(workspace.state().snapshot,data.scanSettings);
+            case '/api/search-area': {
+              const page = await searchArea(workspace.state(),data);
+              workspace.guard(data);
+              return page;
+            }
+            case '/api/analysis-transfer':
+              return portableAnalysis(workspace.state());
+            case '/api/reattach':
+              return result(await workspace.submitAnalysis(await reattachUpdate(workspace.state(), data.document)));
             case '/api/query':
               return workspace.query(data);
             case '/api/analysis':

@@ -39,6 +39,7 @@ function referenceSummary(id, design) {
     approved ? 'explicitly approved current signature' : '',
     ref.type,
     ref.operation,
+    ref.mechanism,
     ref.specifier ? `specifier ${ref.specifier}` : '',
     ref.bindings?.length ? `bindings ${ref.bindings.map(dependencyBindingLabel).join(', ')}` : '',
     ref.line ? `line ${ref.line}` : '',
@@ -98,7 +99,11 @@ function changesFor(design, report, purpose) {
   const outstanding = new Set(
     (report?.results ?? []).filter(result => result.status !== 'implemented').map(result => result.id)
   );
-  return (design.changes ?? []).filter(change => outstanding.has(change.id));
+  const checksNeedingWork = new Set((report?.acceptanceChecks ?? [])
+    .filter(check => check.level === 'required' && check.status !== 'implemented')
+    .map(check => check.requirementId));
+  return (design.changes ?? []).filter(change =>
+    outstanding.has(change.id) || checksNeedingWork.has(change.id));
 }
 
 function modulesFor(design, report, purpose) {
@@ -180,7 +185,8 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
   if (!PURPOSES.has(purpose)) throw new Error(`Unknown design prompt purpose: ${purpose}.`);
   const changes = changesFor(design, report, purpose);
   const modules = modulesFor(design, report, purpose);
-  const designFile = /^[\w .-]+\.cthru\.json$/i.test(filename) ? filename : safeFileName(design.name || design.id);
+  const hasSavedDesignFile = /^[\w .-]+\.cthru\.json$/i.test(filename);
+  const designFile = hasSavedDesignFile ? filename : safeFileName(design.name || design.id);
   const readiness = designReadinessIssues(design);
   const openChecks = (report?.acceptanceChecks ?? []).filter(check =>
     check.level === 'required' && check.status !== 'implemented'
@@ -195,7 +201,9 @@ export function designPrompt(design, report = null, purpose = 'implementation', 
   const prompt = [
     `# Cthru architecture ${purpose} request`,
     '',
-    `Read the attached design as the complete architectural specification. For the commands below, use its actual filename (shown here as ${designFile}).`,
+    hasSavedDesignFile
+      ? `Read the attached design as the complete architectural specification. Its filename is ${designFile}.`
+      : `This prompt summarizes an unsaved Cthru design. Export the current revision as ${designFile} before asking an agent to consume the portable design directly.`,
     `Design ID: ${design.id}`,
     `Design revision: ${design.revision}`,
     `Design status: ${design.status}`,

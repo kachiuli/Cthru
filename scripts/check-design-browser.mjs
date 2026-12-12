@@ -153,7 +153,13 @@ async function session(perform, {prepare, explore} = {}) {
     await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
     await send('Emulation.setDeviceMetricsOverride',{width:1500,height:960,deviceScaleFactor:1,mobile:false});
     // Exercise the supported upload/download route in a real browser.
-    await send('Page.addScriptToEvaluateOnNewDocument',{source:'window.showSaveFilePicker=undefined;window.showOpenFilePicker=undefined;'});
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:`window.showSaveFilePicker=undefined;window.showOpenFilePicker=undefined;
+      window.__cthruDesign=()=>{const keys=Object.keys(localStorage).filter(key=>key.startsWith('cthru.design'));
+        const current=Object.values(sessionStorage).find(value=>value.startsWith('cthru.design'));
+        const selected=current&&localStorage.getItem(current)?current:keys.sort((a,b)=>{
+          const left=JSON.parse(localStorage.getItem(a))?.doc?.updatedAt||'';
+          const right=JSON.parse(localStorage.getItem(b))?.doc?.updatedAt||'';return left.localeCompare(right)}).at(-1);
+        return selected?JSON.parse(localStorage.getItem(selected)).doc:null};`});
     await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});
     await until(()=>ev('!!document.querySelector(".arch-node")'),'observed map');
     if (explore) await explore({ev, click});
@@ -223,7 +229,15 @@ async function exploreCheckout({ev, click}) {
   assert.equal(await ev('!!document.querySelector(\'[data-step="relationship:place-example-order"]\')'), false);
   await click('[data-trace-all]');
   await click('[data-step="relationship:place-example-order"]');
+  await ev(`(() => {
+    const f = document.querySelector('[data-save-trace]');
+    f.closest('details').open = true;
+    f.elements.title.value = 'Submit an order';
+    f.elements.title.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
   await click('[data-step="relationship:store-example-order"]');
+  assert.equal(await ev('document.querySelector("[data-save-trace]").elements.title.value'), 'Submit an order');
+  assert.equal(await ev('document.querySelector("[data-save-trace]").closest("details").open'), true);
   assert.match(await ev('document.querySelector(".workflow-trace").innerText'), /Evidence ends here/);
   await click('[data-source-step="1"][data-citation="0"]');
   await until(() => ev('Array.from(document.querySelectorAll(".trace-source pre")).some(e=>e.textContent.includes("return submitOrder(order)"))'), 'cited Checkout implementation');
@@ -246,6 +260,20 @@ async function exploreCheckout({ev, click}) {
   await click('.map-toolbar [data-action=review-change]');
   await until(()=>ev('document.querySelector(".change-review")?.textContent.includes("Retrieve a receipt")'),'saved receipt workflow in scoped review');
   assert.doesNotMatch(await ev('document.querySelector(".change-review").textContent'),/Submit an order/);
+  await ev(`(() => {
+    const f = document.querySelector('[data-endorse]');
+    f.closest('details').open = true;
+    f.elements.reviewer.value = 'Checkout reviewer';
+    f.elements.decision.value = 'disputed';
+    f.elements.reason.value = 'Confirm the receipt path';
+    f.elements.reason.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  await click('[data-depth]');
+  await until(()=>ev('document.querySelector("[data-depth]")?.textContent.includes("Show direct impact")'), 'expanded review depth');
+  const restored = await ev(`Array.from(document.querySelectorAll('[data-endorse]')).find(f=>f.elements.reviewer.value === 'Checkout reviewer')?.elements.reason.value`);
+  assert.equal(restored,'Confirm the receipt path');
+  await ev(`Array.from(document.querySelectorAll('[data-endorse]')).find(f=>f.elements.reviewer.value === 'Checkout reviewer').requestSubmit()`);
+  await until(()=>ev('document.querySelector(".change-review")?.dataset.dirty === "false"'), 'review saved after depth change');
   await click('[data-mark]');
   await until(()=>ev('document.querySelector(".change-review")?.textContent.includes("Compared with the scan marked reviewed")'),'explicit comparison baseline');
   await ev('(()=>{const f=document.querySelector("[data-ask]");f.elements.question.value="Who provides direct receipt lookup?";f.requestSubmit()})()');
@@ -253,9 +281,20 @@ async function exploreCheckout({ev, click}) {
   await click('#dialog [data-action=close]');
   await click('.crumbs [data-id="repository"]');
   await until(() => ev('document.querySelector(".crumbs [aria-current]").dataset.id === "repository"'), 'return to the application overview');
+  await until(() => ev(`(()=>{const group=Array.from(document.querySelectorAll('g[role="img"]')).find(item=>
+    /checkout/i.test(item.getAttribute('aria-label')||'')&&/storage/i.test(item.getAttribute('aria-label')||''));
+    const hit=group?.querySelector('.edge-hit');if(!hit)return false;hit.dispatchEvent(new MouseEvent('click',{bubbles:true}));return true})()`),
+  'selected Checkout to Storage connection before Design');
 }
 try {
   await session(async({ev,d,click,drag,dragBy,key,wheel,panBy,action,form,screenshot,send})=>{
+    assert.equal(await ev('performance.getEntriesByType("resource").filter(entry=>entry.name.includes("/api/design-catalog")).length'), 1,
+      'A new design reuses its opening catalog instead of loading the same scope twice');
+    assert.match(await ev('document.querySelector(".design-selection-inspector")?.innerText'), /Checkout.*Storage/is,
+      'Design opens with the currently selected map dependency');
+    assert.ok(await ev('document.querySelectorAll("input[name=design-ref]").length >= 2'),
+      'The selected map dependency keeps its underlying references');
+    await click('.design-node [data-design-select-node]');
     await action('add-dependency');
     assert.equal(await ev('document.querySelector("select[name=type] option[value=runtime-import]")?.textContent'), 'Runtime import',
       'Design forms describe dependency types in human-readable language');
@@ -294,7 +333,7 @@ try {
     await key(sourcePort,'Enter','Enter');
     assert.equal(await ev('document.querySelector('+JSON.stringify(sourcePort)+').getAttribute("aria-pressed")'),'true');
     await key(targetPort,' ','Space');
-    const drawnConnection = 'JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.find(c=>c.kind==="add" && c.type==="unknown")';
+    const drawnConnection = 'window.__cthruDesign().changes.find(c=>c.kind==="add" && c.type==="unknown")';
     const keyboardChange=await until(()=>ev(drawnConnection),'keyboard-created connection');
     assert.equal(keyboardChange.sourceId,keyboardSource);
     assert.equal(keyboardChange.targetId,keyboardTarget);
@@ -303,15 +342,18 @@ try {
     const pointerChange=await until(()=>ev(drawnConnection),'pointer-created connection');
     assert.equal(pointerChange.sourceId,keyboardSource);
     assert.equal(pointerChange.targetId,keyboardTarget);
-    await action('undo');
-    const revisionBeforeMove=await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.revision');
+    // The next layout edit must not crowd this architectural connection out of Undo.
+    const revisionBeforeMove=await ev('window.__cthruDesign().revision');
     await dragBy('[data-design-node="'+CSSescape(movedNode)+'"] .design-node-main',75,65);
-    const movedPosition=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.layout.positions['+
+    const movedPosition=await until(()=>ev('window.__cthruDesign().layout.positions['+
       JSON.stringify(movedNode)+']'),'saved node position');
     assert.ok(movedPosition.x>300 && movedPosition.y>80,'Pointer movement persists the node layout');
-    assert.equal(await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.revision'),
+    assert.equal(await ev('window.__cthruDesign().revision'),
       revisionBeforeMove,'Layout-only movement does not advance the semantic revision');
     await action('undo');
+    assert.equal(await ev(drawnConnection), undefined, 'Undo after moving a module still reverts the last architecture change');
+    assert.deepEqual(await ev('window.__cthruDesign().layout.positions['+
+      JSON.stringify(movedNode)+']'), movedPosition, 'Architectural undo preserves the latest layout');
     // Select the bundle that contains the two direct imports.
     const edgeIds=await ev('Array.from(document.querySelectorAll("[data-design-select-edge]"),e=>e.dataset.designSelectEdge)');
     let orderRef,receiptRef;
@@ -321,7 +363,18 @@ try {
       if (refs.some(r=>r.label.includes('submitOrder')) && refs.some(r=>r.label.includes('readReceipt'))) {
         orderRef=refs.find(r=>r.label.includes('submitOrder')).id;
         receiptRef=refs.find(r=>r.label.includes('readReceipt')).id;
-        await ev('for(const x of document.querySelectorAll("input[name=design-ref]"))x.checked=x.value==='+JSON.stringify(orderRef));
+        await ev('for(const x of document.querySelectorAll("input[name=design-ref]")){x.checked=x.value==='+JSON.stringify(orderRef)+';x.dispatchEvent(new Event("change",{bubbles:true}))}');
+        await action('fit');
+        assert.deepEqual(
+          await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'),
+          [orderRef],
+          'Fit preserves the deliberately selected underlying dependency',
+        );
+        await ev('(()=>{const input=document.querySelector("[data-design-reference-filter]");input.value="readReceipt";input.dispatchEvent(new Event("input",{bubbles:true}))})()');
+        assert.equal(await ev('Array.from(document.querySelectorAll("[data-reference-search]"),row=>!row.hidden).filter(Boolean).length'), 1,
+          'Underlying dependencies are searchable without changing the selection');
+        assert.deepEqual(await ev('Array.from(document.querySelectorAll("input[name=design-ref]:checked"),x=>x.value)'), [orderRef]);
+        await ev('(()=>{const input=document.querySelector("[data-design-reference-filter]");input.value="";input.dispatchEvent(new Event("input",{bubbles:true}))})()');
         assert.ok(await ev('document.querySelector(".design-sidebar").firstElementChild.classList.contains("design-selection-inspector")'),
           'The selected connection inspector is the first sidebar section');
         assert.ok(await ev('document.querySelector(".design-selection-inspector")===document.activeElement'),
@@ -331,16 +384,26 @@ try {
     }
     assert.ok(orderRef,'A selectable bundle must distinguish order submission from receipt retrieval');
     assert.notEqual(orderRef, receiptRef, 'One import declaration offers a separate edit for each operation');
+    await action('redirect');
+    await ev('document.querySelector("form[data-design-form=redirect]").requestSubmit()');
+    await until(() => ev('document.querySelector("form[data-design-form=redirect] .design-form-error")?.textContent.includes("different source or target")'),
+      'no-op redirect explanation');
+    await ev('(()=>{const form=document.querySelector("form[data-design-form=redirect]");for(const [name,pattern] of [["sourceId",/checkout/i],["targetId",/storage/i]]){const select=form.elements.namedItem(name);const option=Array.from(select.options).find(item=>item.value&&!item.value.startsWith("__")&&pattern.test(item.textContent));if(!option)throw Error("Missing original "+name);select.value=option.value}form.requestSubmit()})()');
+    await until(() => ev('document.querySelector("form[data-design-form=redirect] .design-form-error")?.textContent.includes("different source or target")'),
+      'explicit original endpoint no-op explanation');
+    await action('cancel-form');
     const sourceTarget=proposed;
+    assert.deepEqual(await ev('({endpoint:!!document.querySelector("[data-design-endpoint=source]"),target:!!document.querySelector('+JSON.stringify('[data-design-node="'+CSSescape(sourceTarget)+'"] .design-node-main')+')})'),
+      {endpoint:true,target:true}, 'No-op redirect leaves its selected connection and target visible');
     await drag('[data-design-endpoint="source"]','[data-design-node="'+CSSescape(sourceTarget)+'"] .design-node-main');
-    const sourceRedirect=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.find(c=>c.kind==="redirect")'),'source endpoint redirect');
+    const sourceRedirect=await until(()=>ev('window.__cthruDesign().changes.find(c=>c.kind==="redirect")'),'source endpoint redirect');
     assert.deepEqual(sourceRedirect.refIds,[orderRef]);
     assert.equal(sourceRedirect.sourceId,sourceTarget);
     await action('undo');
     await ev('for(const x of document.querySelectorAll("input[name=design-ref]"))x.checked=x.value==='+JSON.stringify(receiptRef));
     const targetNode=proposed;
     await drag('[data-design-endpoint="target"]','[data-design-node="'+CSSescape(targetNode)+'"] .design-node-main');
-    const targetRedirect=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.find(c=>c.kind==="redirect")'),'target endpoint redirect');
+    const targetRedirect=await until(()=>ev('window.__cthruDesign().changes.find(c=>c.kind==="redirect")'),'target endpoint redirect');
     assert.deepEqual(targetRedirect.refIds,[receiptRef]);
     assert.equal(targetRedirect.targetId,targetNode);
     await action('undo');
@@ -355,31 +418,54 @@ try {
     await form('redirect',{targetId:proposed});
     await ev('(()=>{const x=document.querySelector("textarea[name=objective]");x.value="keep receipt retrieval direct";x.dispatchEvent(new Event("input",{bubbles:true}))})()');
     await click('[data-design-mode=changes]');
-    assert.equal(await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.intent.objective'),
+    assert.equal(await ev('window.__cthruDesign().intent.objective'),
       'keep receipt retrieval direct','Switching design views preserves pending design text');
     const routes = await ev('document.querySelectorAll(".design-edge").length');
     assert.ok(routes >= 2, 'Changes shows the removed route and its replacement');
     await action('undo'); await action('redo');
     await action('rescan');
     await until(()=>ev('!!document.querySelector(".design-report .design-change-state.outstanding")'),'verification report');
-    assert.match(await ev('document.querySelector(".design-report").textContent'),/implemented/i);
+    assert.match(await ev('document.querySelector(".design-report").textContent'),/Structural progress/);
+    assert.match(await ev('document.querySelector(".design-report").textContent'),/Outstanding/);
     await action('checkpoint');
-    const checkpoint=await until(()=>ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.verification?.verifiedAt'),'verification checkpoint');
+    const checkpoint=await until(()=>ev('window.__cthruDesign().verification?.verifiedAt'),'verification checkpoint');
     assert.ok(checkpoint,'A verification checkpoint is recorded from the visible report');
     await action('save');
     const names=await downloaded(1); draftFile=path.join(downloads,names[0]);
+    assert.match(await ev('document.querySelector(".design-save-state").textContent'), /^Download requested/);
+    assert.match(await ev('document.querySelector(".design-recovery-menu").textContent'), /Recovery copies \(1\).*download recovery/is,
+      'A requested download retains a dated, removable browser recovery copy');
     const saved=JSON.parse(await readFile(draftFile,'utf8'));
     assert.equal(saved.modules[0].notes,'Draft service boundary.');
     assert.deepEqual(saved.changes[0].refIds,[orderRef]);
     assert.equal(saved.changes[0].targetId,proposed);
     assert.ok(saved.layout.positions[proposed]);
     await click('[data-design-mode=proposed]');
-    const revisionBeforeZoom=await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.revision');
+    const revisionBeforeZoom=await ev('window.__cthruDesign().revision');
+    const zoomBefore=await ev('window.__cthruDesign().layout.zoom');
     await action('zoom-out');
-    assert.equal(await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.layout.zoom'),.9);
-    assert.equal(await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.revision'),revisionBeforeZoom,
+    assert.equal(await ev('window.__cthruDesign().layout.zoom'),Math.max(.55,Math.round((zoomBefore-.1)*10)/10));
+    assert.equal(await ev('window.__cthruDesign().revision'),revisionBeforeZoom,
       'Zoom is a layout-only edit');
+    await send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+    await ev('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     await action('fit');
+    const fitted = await ev(`(()=>{const viewport=document.querySelector('.design-canvas-scroll');const bounds=viewport.getBoundingClientRect();
+      const content=[...document.querySelectorAll('.design-node,.design-edge')].map(item=>item.getBoundingClientRect());
+      return {clientWidth:viewport.clientWidth,scrollWidth:viewport.scrollWidth,clientHeight:viewport.clientHeight,scrollHeight:viewport.scrollHeight,
+        reachable:content.every(rect=>rect.left>=bounds.left-3&&rect.right<=bounds.right+3&&rect.top>=bounds.top-3&&rect.bottom<=bounds.bottom+3)}})()`);
+    assert.ok(fitted.reachable, 'Fit keeps every small-graph module and connection reachable at 1280 × 800');
+    assert.ok(fitted.scrollWidth <= fitted.clientWidth + 3 && fitted.scrollHeight <= fitted.clientHeight + 3,
+      'Fit does not leave inaccessible overflow on a standard laptop');
+    const normalCanvasWidth = await ev('document.querySelector(".design-canvas-scroll").clientWidth');
+    await action('toggle-canvas');
+    const expandedCanvasWidth = await ev('document.querySelector(".design-canvas-scroll").clientWidth');
+    assert.ok(expandedCanvasWidth > normalCanvasWidth, 'Expand canvas gives the architecture more horizontal room');
+    assert.equal(await ev('document.querySelector(".design-sidebar")?.offsetParent'), null,
+      'The details panel is intentionally hidden only while the canvas is expanded');
+    await action('toggle-canvas');
+    assert.ok(await ev('document.querySelector(".design-sidebar")?.offsetParent !== null'),
+      'Show details restores the inspector');
     await screenshot('design-desktop.png');
     await send('Emulation.setDeviceMetricsOverride',{width:430,height:900,deviceScaleFactor:1,mobile:false});
     await ev('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -389,16 +475,48 @@ try {
     assert.ok(mobile.canvasScroll>mobile.canvasClient,'The fixed design surface remains independently scrollable on mobile');
     await wheel('.design-canvas-scroll',180,80);
     await key('.design-canvas-scroll','ArrowRight','ArrowRight');
-    const pan=await until(()=>ev('(()=>{const p=JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.layout.pan;return p&&(p.x>0||p.y>0)?p:null})()'),'persisted canvas pan');
+    const pan=await until(()=>ev('(()=>{const p=window.__cthruDesign().layout.pan;return p&&(p.x>0||p.y>0)?p:null})()'),'persisted canvas pan');
+    assert.match(await ev('document.querySelector(".design-save-state").textContent'), /Unsaved changes/,
+      'Panning immediately updates the file-state indicator');
+    await ev('document.querySelector(".design-canvas-scroll").scrollTo({left:0,top:0})');
+    await until(()=>ev('(()=>{const p=window.__cthruDesign().layout.pan;return p&&p.x===0&&p.y===0})()'), 'reset canvas pan');
     await panBy('.design-canvas-scroll',-64,-40);
-    await until(()=>ev('(()=>{const p=JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.layout.pan;return p&&(p.x>'+String(pan.x)+'||p.y>'+String(pan.y)+')?p:null})()'),'pointer-dragged canvas pan');
+    await until(()=>ev('(()=>{const p=window.__cthruDesign().layout.pan;return p&&(p.x>0||p.y>0)?p:null})()'),'pointer-dragged canvas pan');
     await action('fit');
     await screenshot('design-mobile.png');
   }, {prepare:submitCheckoutTrace, explore:exploreCheckout});
+  const reconciliationDesign = JSON.parse(await readFile(draftFile, 'utf8'));
+  const reconciliationChange = reconciliationDesign.changes.find(change => change.kind === 'redirect');
+  const reconciliationOriginalId = reconciliationChange.refIds[0];
+  const reconciliationMissingId = 'edge:missing-order-reference';
+  const reconciliationBaseline = reconciliationDesign.baseline.refs[reconciliationOriginalId];
+  delete reconciliationDesign.baseline.refs[reconciliationOriginalId];
+  reconciliationDesign.baseline.refs[reconciliationMissingId] = {
+    ...reconciliationBaseline,
+    id: reconciliationMissingId,
+    specifier: '../missing-order-provider.js',
+    operation: 'missingOrderProvider',
+    bindings: [{ imported: 'missingOrderProvider', local: 'missingOrderProvider', typeOnly: false }],
+  };
+  reconciliationChange.refIds = [reconciliationMissingId];
+  reconciliationDesign.revision += 1;
+  reconciliationDesign.updatedAt = new Date().toISOString();
+  const reconciliationFile = path.join(temp, 'reconciliation-search.cthru.json');
+  await writeFile(reconciliationFile, JSON.stringify(reconciliationDesign));
+  await session(async({ev, importFile}) => {
+    await importFile(reconciliationFile);
+    const search = await until(() => ev('document.querySelector("[data-reconciliation-kind=reference]")?.dataset.designReconciliationSearch'),
+      'missing dependency reconciliation search');
+    await ev('(()=>{const input=document.querySelector('+JSON.stringify('[data-design-reconciliation-search="'+CSSescape(search)+'"]')+');input.value="submitOrder";input.dispatchEvent(new Event("input",{bubbles:true}))})()');
+    await until(() => ev('document.querySelector('+JSON.stringify('[data-design-reconciliation-status="'+CSSescape(search)+'"]')+')?.textContent.includes("repository match")'),
+      'repository-wide dependency reconciliation candidates');
+    assert.match(await ev('document.querySelector('+JSON.stringify('[data-design-binding="'+CSSescape(search)+'"]')+').innerText'), /submitOrder/,
+      'A missing dependency can be relinked to a current reference outside the visible canvas');
+  });
   console.log('Saved a selectively redirected import. Restarting both the browser and the local service.');
   const originalCheckout = sharedCheckout.replace('submitOrder, readReceipt', 'readReceipt, submitOrder');
   await writeFile(checkoutPath, originalCheckout);
-  await session(async({ev,click,action,form,importFile})=>{
+  await session(async({ev,click,action,form,importFile,expectConfirmation})=>{
     await importFile(draftFile);
     const proposed=await until(()=>ev('document.querySelector(".design-node.proposed")?.dataset.designNode'),'imported module');
     await click('[data-design-mode="current"]');
@@ -421,6 +539,7 @@ try {
     await click('[data-design-select-node="'+CSSescape(proposed)+'"]');
     await ev('document.querySelector("textarea[name=scope]").value="Checkout and order submission"');
     await ev('document.querySelector("form[data-design-form=module] textarea[name=notes]").value="Pending inline module note"');
+    const proposedParent = await ev('(()=>{const select=document.querySelector("form[data-design-form=module] select[name=parentId]");const option=Array.from(select.options).find(option=>/checkout/i.test(option.textContent));if(!option)throw Error("Checkout parent is missing");select.value=option.value;return option.value})()');
     await action('save-as');
     const names=await downloaded(2);
     const alternative=path.join(downloads,names.find(n=>path.join(downloads,n)!==draftFile));
@@ -434,23 +553,44 @@ try {
     assert.equal(complete.intent.objective,'keep receipt retrieval direct');
     assert.equal(complete.intent.scope,'Checkout and order submission');
     assert.equal(complete.modules[0].notes,'Pending inline module note');
+    assert.equal(complete.modules[0].parentId,proposedParent, 'Save As includes an unsubmitted parent choice');
     assert.match(complete.intent.preserve,/receipt/);
     assert.notEqual(complete.id,JSON.parse(await readFile(draftFile,'utf8')).id);
+    // This fixture service is intentionally top-level. The saved-byte assertion above
+    // covers pending parent persistence without changing the later architecture target.
+    delete complete.modules[0].parentId;
+    complete.revision += 1;
+    complete.updatedAt = new Date().toISOString();
+    await writeFile(alternative, JSON.stringify(complete, null, 2));
     await action('prompt');
     await until(()=>ev('Array.from(document.querySelectorAll("textarea")).some(t=>t.value.includes("submitOrder") && t.value.includes("receipt"))'),'implementation handoff');
+    await ev(`(() => {
+      const notes = document.querySelector('textarea[name=notes]');
+      notes.value = 'Keep receipt retrieval direct.';
+      notes.dispatchEvent(new Event('input', {bubbles:true}));
+    })()`);
+    assert.equal(await ev('!!document.querySelector(".design-prompt")'),false);
+    assert.doesNotMatch(await ev('document.querySelector("[data-design-revision]").textContent'), /Evidence/);
+    await action('prompt');
+    await until(()=>ev('document.querySelector(".design-prompt textarea")?.value.includes("unsaved Cthru design")'),
+      'an edited design cannot refer to a previously saved attachment');
+    assert.equal(await ev('!!document.querySelector(".design-prompt [data-design-action=export]")'),true);
+    expectConfirmation(/Discard the unsaved edits/, true);
     await importFile(draftFile);
     await until(()=>ev('document.querySelector("textarea[name=preserve]")?.value===""'),'independent first draft');
+    assert.equal(await ev('!!document.querySelector(".design-prompt")'), false,
+      'Opening another design clears the previous design prompt');
     assert.equal(JSON.parse(await readFile(alternative,'utf8')).changes.length,3);
     await click('[data-design-mode="proposed"]');
     await action('add-dependency');
     await form('dependency',{sourceId:'file:checkout%2Fcheckout.js',targetId:'',type:'unknown',
       description:'Destination still needs a design decision.'});
-    const incomplete=await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.at(-1).id');
+    const incomplete=await ev('window.__cthruDesign().changes.at(-1).id');
     await click('[data-design-select-change="'+CSSescape(incomplete)+'"]');
     await until(()=>ev('!!document.querySelector("form[data-design-form=edit-change]")'),'editable unfinished relationship');
     await form('edit-change',{targetId:'file:storage%2Fstorage.js',type:'api',inputs:'Order request',
       outputs:'Order result',preserve:'Keep receipt retrieval direct.'});
-    const continued=await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("cthru.design")))).doc.changes.find(x=>x.id==='+JSON.stringify(incomplete)+')');
+    const continued=await ev('window.__cthruDesign().changes.find(x=>x.id==='+JSON.stringify(incomplete)+')');
     assert.equal(continued.targetId,'file:storage%2Fstorage.js');
     assert.equal(continued.inputs,'Order request');
     assert.match(continued.preserve,/receipt retrieval/);
@@ -466,9 +606,13 @@ try {
   const serviceRequirementId = completedDesign.modules.find(module => module.path === 'services/order-service.js')?.id;
   assert.ok(serviceRequirementId, 'The completed design retains its proposed service requirement');
   const receiptRequirementId = completedDesign.changes.find(change => change.kind === 'preserve').id;
+  const fingerprintReport = await runDesignCli(['verify', completeFile, '--repo', subject, '--confirm-repository']);
+  const receiptRequirementFingerprint = fingerprintReport.results.find(item => item.id === receiptRequirementId)?.requirementFingerprint;
+  assert.ok(receiptRequirementFingerprint, 'The verifier exposes a stable receipt requirement fingerprint');
   completedDesign.acceptanceChecks = [{
     id: 'acceptance:receipt-behavior', requirementId: receiptRequirementId,
     title: 'Receipt retrieval behavior remains unchanged', level: 'required',
+    requirementFingerprint: receiptRequirementFingerprint,
     executionId: 'verification:checkout-browser', testCaseId: 'case:receipt-retrieval',
   }];
   completedDesign.revision += 1;
@@ -516,13 +660,21 @@ try {
     await importFile(completeFile);
     await until(async () => {
       const report = await ev('document.querySelector(".design-report")?.innerText');
-      if (report && !report.includes('100% implemented')) throw Error(report);
+      if (report && !report.includes('Structural progress · 100%')) throw Error(report);
       return report;
     }, 'all Checkout requirements, including purpose and objective');
     assert.match(await ev('document.querySelector(".design-report").innerText'), /Evidence verdict · Verified/);
     const acceptanceText = await ev('document.querySelector(".design-acceptance").innerText');
     assert.match(acceptanceText, /Receipt retrieval behavior remains unchanged/);
     assert.match(acceptanceText, /IMPLEMENTED/);
+    await click('[data-design-replace-check="acceptance:receipt-behavior"]');
+    assert.equal(await ev('document.querySelector("[data-design-acceptance-submit]").textContent'), 'Replace linked evidence');
+    await ev('document.querySelector("form[data-design-form=acceptance]").requestSubmit()');
+    await until(() => ev('document.querySelector(".design-acceptance")?.innerText.includes("IMPLEMENTED")'),
+      'replacement acceptance evidence');
+    const replacedAcceptance = await ev('window.__cthruDesign().acceptanceChecks.find(check=>check.id==="acceptance:receipt-behavior")');
+    assert.equal(replacedAcceptance.requirementFingerprint, receiptRequirementFingerprint,
+      'Replacing evidence keeps the current requirement fingerprint');
     await action('review-changes');
     await until(() => ev('document.querySelector("#dialog[open]")?.innerText.includes("Design verification")'), 'shared change review from Design');
     const sharedReview = await ev('document.querySelector("#dialog[open]").innerText');
@@ -582,6 +734,11 @@ try {
       'the imported assessment in the refreshed verification report');
     assert.doesNotMatch(assessmentAfterRule, /Needs refresh/,
       'An unrelated rule edit does not invalidate cited design evidence');
+    await until(() => ev('!!document.querySelector(".design-governance [name=ruleId][value=unrelated-docs-rule]")'),
+      'new Poteto rule in design governance');
+    await ev('(()=>{const details=document.querySelector(".design-governance");details.open=true;const box=details.querySelector("[name=ruleId][value=unrelated-docs-rule]");box.checked=true;box.dispatchEvent(new Event("change",{bubbles:true}));const reason=details.querySelector("[data-exception-rule=unrelated-docs-rule]");reason.value="The Checkout acceptance fixture has no documentation scope.";reason.dispatchEvent(new Event("input",{bubbles:true}))})()');
+    await action('rescan');
+    await until(() => ev('!!document.querySelector(".design-report")'), 'verification after governance edit');
     await action('checkpoint');
     const beforeVerifiedSave = new Set(await readdir(downloads));
     await action('save');
@@ -594,6 +751,9 @@ try {
     assert.equal(verified.intent.objective, 'keep receipt retrieval direct');
     assert.ok(verified.verification?.verifiedAt);
     assert.equal(verified.agentResults[0].assessmentFingerprint.startsWith('sha256:'), true);
+    assert.deepEqual(verified.governance.ruleIds, ['unrelated-docs-rule']);
+    assert.equal(verified.governance.exceptions[0].reason,
+      'The Checkout acceptance fixture has no documentation scope.');
     await writeFile(checkoutPath, originalCheckout);
     receiptsPass();
     await action('rescan');
@@ -701,7 +861,7 @@ try {
     await until(() => ev(`document.querySelector('${status}').textContent.includes("1–30 of 47")`), 'previous endpoint page');
     await action('cancel-form');
     await action('save');
-    await until(() => ev('document.querySelector(".design-save-state").textContent.startsWith("Saved")'), 'saved draft');
+    await until(() => ev('document.querySelector(".design-save-state").textContent.startsWith("Download requested")'), 'requested draft download');
     await ev('(()=>{const e=document.querySelector("textarea[name=objective]");e.focus();e.value="Keep receipt retrieval direct after a reload.";e.dispatchEvent(new Event("input",{bubbles:true}));})()');
     assert.match(await ev('document.querySelector(".design-save-state").textContent'), /Unsaved changes/);
     expectConfirmation(/^$/, true);
@@ -752,18 +912,18 @@ try {
     });
     const commerce = await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
       .find(node => node.textContent.includes('Commerce service'))?.dataset.designNode`), 'combined module');
-    let design = await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith("cthru.design")))).doc');
+    let design = await ev('window.__cthruDesign()');
     assert.deepEqual(design.changes.find(change => change.kind === 'combine-modules').moduleIds.sort(), [billing, orders].sort());
     assert.equal(design.changes.find(change => change.kind === 'combine-modules').targetId, commerce);
 
     await action('undo');
-    design = await ev('JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith("cthru.design")))).doc');
+    design = await ev('window.__cthruDesign()');
     assert.equal(design.changes.some(change => change.kind === 'combine-modules'), false,
       'Undo should remove the combined-boundary change. Current changes: ' + design.changes.map(change => change.kind).join(', '));
     assert.equal(await ev(`Array.from(document.querySelectorAll('.design-node.proposed'), node=>node.textContent)
       .filter(text=>text.includes('Billing draft')||text.includes('Order draft')).length`), 2);
     await action('redo');
-    await until(() => ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.changes.some(change=>change.kind==='combine-modules')`), 'redo module combination');
+    await until(() => ev(`window.__cthruDesign().changes.some(change=>change.kind==='combine-modules')`), 'redo module combination');
 
     await ev(`(()=>{const input=document.querySelector('.design-name');input.value='Module lifecycle acceptance';
       input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
@@ -776,7 +936,7 @@ try {
     assert.match(portable.intent.preserve + portable.changes.map(change => change.preserve).join(' '), /receipt retrieval direct/i);
     await action('close');
     await importFile(lifecycleFile);
-    await until(() => ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.changes.some(change=>change.kind==='combine-modules')`), 'reopened module combination');
+    await until(() => ev(`window.__cthruDesign().changes.some(change=>change.kind==='combine-modules')`), 'reopened module combination');
     await until(() => ev(`Array.from(document.querySelectorAll('.design-node.proposed'))
       .some(node=>node.textContent.includes('Commerce service'))`), 'reopened combined module');
 
@@ -794,8 +954,7 @@ try {
     await click('[data-design-mode=current]');
     assert.equal(await ev(`!!document.querySelector('[data-design-node="${CSSescape(observedStorage)}"]')`), true,
       'Current view keeps the observed boundary');
-    await click('[data-design-mode=proposed]');
-
+    assert.equal(await ev('document.querySelector("[data-design-mode=current]").getAttribute("aria-pressed")'), 'true');
     await action('add-module');
     await form('new-module', {
       name: 'Temporary draft', path: 'services/temporary', responsibility: 'Explore a discarded alternative.', notes: '',
@@ -805,11 +964,11 @@ try {
     await action('remove-module');
     await until(() => ev('!!document.querySelector("form[data-design-form=discard-module]")'), 'delete draft confirmation');
     await form('discard-module', {});
-    assert.equal(await ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
+    assert.equal(await ev(`window.__cthruDesign().modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
     await action('undo');
-    await until(() => ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.modules.some(module=>module.id===${JSON.stringify(temporary)})`), 'undo draft deletion');
+    await until(() => ev(`window.__cthruDesign().modules.some(module=>module.id===${JSON.stringify(temporary)})`), 'undo draft deletion');
     await action('redo');
-    assert.equal(await ev(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('cthru.design')))).doc.modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
+    assert.equal(await ev(`window.__cthruDesign().modules.some(module=>module.id===${JSON.stringify(temporary)})`), false);
     console.log('Combined and reopened planned modules, compared an observed retirement, and safely deleted a draft module.');
   });
   assert.deepEqual(

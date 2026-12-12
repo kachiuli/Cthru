@@ -43,6 +43,33 @@ function fixture() {
   return { view, analysis, snapshot, client, handler, clientSymbol, handlerSymbol, api };
 }
 
+test('function overloads remain visible as one declaration with alternate signatures', () => {
+  const { view, snapshot, analysis, client, clientSymbol } = fixture();
+  clientSymbol.overloads = [
+    { signature: 'loadPrivateBooks(userId: string): Promise<Book[]>', line: 1, endLine: 1 },
+    { signature: 'loadPrivateBooks(userId: number): Promise<Book[]>', line: 2, endLine: 2 },
+  ];
+  const idx = buildIndex(snapshot, analysis);
+  const html = inspector(view, idx.getAny(clientSymbol.id), idx);
+  assert.match(html, /Overload signatures · 2/);
+  assert.match(html, /userId: string/);
+  assert.match(html, /Declared at line 1/);
+});
+
+test('semantic groups show shared support without counting it as owned membership', () => {
+  const { view, snapshot, analysis, client, handler } = fixture();
+  const group = {
+    id: 'group:checkout', title: 'Checkout', parentId: 'repository',
+    fileIds: [client.id], supportingFileIds: [handler.id], evidence: [], stale: false,
+  };
+  analysis.groups = [group];
+  const idx = buildIndex(snapshot, analysis);
+  const html = inspector(view, idx.getAny(group.id), idx);
+  assert.match(html, /Shared support · outside membership/);
+  assert.match(html, /apps\/api\/routes\.ts/);
+  assert.match(html, /containing 1 file/);
+});
+
 test('an unexplained node keeps extracted structure visible and names the missing investigation', () => {
   const { view, snapshot, analysis, client } = fixture();
   analysis.relationships = [];

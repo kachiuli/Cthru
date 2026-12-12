@@ -7,13 +7,13 @@ const filesByCheckout = new Map();
 
 export function showDesignEditor(placeholder, options) {
   const { view, idx, focus, selected, mode } = options;
-  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.stateRevision, options.allAreas,
+  const key = JSON.stringify([view.repositoryId, view.snapshot.revision, view.snapshot.inventoryRevision, view.stateRevision, options.allAreas,
     options.includeExternal, options.nodeLimit]);
   const selection = JSON.stringify([focus.id, selected.id, mode]);
   if (active?.key === key) {
     placeholder.replaceWith(active.host);
     if (selection !== active.selection || options.entryFocusId)
-      active.controller?.setFocus?.(options.entryFocusId || focus.id, mode, selected.id);
+      active.controller?.setFocus?.(options.entryFocusId || focus.id, mode, selected);
     active.selection = selection;
     if (options.startModule) active.controller?.startModule?.();
     return;
@@ -57,6 +57,16 @@ export function showDesignEditor(placeholder, options) {
       : null;
     return { catalog, ids, matched: result.matched, nextOffset: result.nextOffset };
   }
+  async function searchReconciliation(kind, query, limit = 30) {
+    if (kind === 'node') return searchCatalog(query, limit, 0, false);
+    const pages = await Promise.all(['edges', 'relationships'].map(collection =>
+      options.request('query', { collection, query, offset: 0, limit })));
+    const ids = [...new Set(pages.flatMap(page => page.items.map(item => item.id)))].slice(0, limit);
+    const catalog = ids.length
+      ? await options.request('design-catalog', { scope: { nodeIds: [], refIds: ids, exactNodes: true } })
+      : null;
+    return { catalog, ids, matched: pages.reduce((total, page) => total + page.matched, 0), nextOffset: null };
+  }
   function filesFor(repository, checkDocument, recoveryOptions = {}) {
     let session = filesByCheckout.get(view.repositoryId);
     if (!session) {
@@ -65,7 +75,9 @@ export function showDesignEditor(placeholder, options) {
     } else session.setChecker(checkDocument);
     return session;
   }
-  Promise.resolve(mountDesignEditor(placeholder, { ...options, project, filesFor, loadCatalog, searchCatalog })).then(controller => {
+  Promise.resolve(mountDesignEditor(placeholder, {
+    ...options, project, filesFor, loadCatalog, searchCatalog, searchReconciliation,
+  })).then(controller => {
     if (active === entry) {
       entry.controller = controller;
       if (options.startModule) controller?.startModule?.();

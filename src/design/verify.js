@@ -902,9 +902,23 @@ export function verifyDesign(design, catalog, options = {}) {
       generatedAt: new Date().toISOString(),
     };
   }
-  const moduleResults = (design.modules ?? []).filter(module => !absorbedModuleIds.has(module.id)).map(module =>
-    applyAssessment(verifyModule(module, design, nodes, reconciliation), options, design, catalog)
-  );
+  const activeModules = (design.modules ?? []).filter(module => !absorbedModuleIds.has(module.id));
+  const modulesByPath = new Map();
+  for (const module of activeModules) {
+    if (!module.path) continue;
+    const claims = modulesByPath.get(module.path) ?? [];
+    claims.push(module.id);
+    modulesByPath.set(module.path, claims);
+  }
+  const ambiguousModulePaths = new Set([...modulesByPath]
+    .filter(([, ids]) => ids.length > 1).map(([modulePath]) => modulePath));
+  const moduleResults = activeModules.map(module => {
+    const current = ambiguousModulePaths.has(module.path)
+      ? { id: module.id, kind: 'module', status: REVIEW,
+        reason: `Several proposed modules claim the same repository path ${module.path}. Resolve their ownership before verifying either module.` }
+      : verifyModule(module, design, nodes, reconciliation);
+    return applyAssessment(current, options, design, catalog);
+  });
   const changeResults = (design?.changes ?? []).map(change => {
     let current;
     if (change.kind === 'add') current = verifyAdd(change, design, nodes, refs, reconciliation);

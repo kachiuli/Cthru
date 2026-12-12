@@ -21,8 +21,8 @@ function stableId(kind, value) {
   return `${kind}:${encodeURIComponent(value)}`;
 }
 
-function sourceMayBeRead(file) {
-  return file.size <= MAX_SOURCE_BYTES && isReadableSourcePath(file.path);
+function sourceMayBeRead(file, root) {
+  return file.size <= MAX_SOURCE_BYTES && isReadableSourcePath(file.path, root);
 }
 
 function componentPath(filePath) {
@@ -75,6 +75,15 @@ function normalizeSymbols(symbols) {
     ...symbol,
     id: symbolIds.get(symbol.id),
     legacyId: symbol.id,
+    ...(symbol.aliases?.length ? {
+      aliases: symbol.aliases.map((id) => stableId("symbol", id)),
+    } : {}),
+    ...(symbol.overloads?.length ? {
+      overloads: symbol.overloads.map((overload) => ({
+        ...overload,
+        legacyId: stableId("symbol", overload.legacyId),
+      })),
+    } : {}),
     ...(symbol.parentId ? { parentId: symbolIds.get(symbol.parentId) ?? null } : {}),
     qualifiedName: qualifiedName(symbol),
     startLine: symbol.line,
@@ -143,7 +152,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
       legacyId: file.id,
       componentId: stableId("component", component),
       packageId: stableId("package", file.package),
-      readable: sourceMayBeRead(file),
+      readable: sourceMayBeRead(file, legacySnapshot.root),
       symbols: normalizeSymbols(file.symbols),
       legacyExports: file.exports,
       exports: file.exportRecords,
@@ -196,6 +205,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
     root: legacySnapshot.root,
     name: legacySnapshot.name,
     revision: legacySnapshot.revision,
+    inventoryRevision: legacySnapshot.inventoryRevision ?? legacySnapshot.revision,
     scannedAt: new Date().toISOString(),
     languageFamily: "JavaScript/TypeScript",
     compiler: legacySnapshot.compiler,

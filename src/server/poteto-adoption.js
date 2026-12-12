@@ -404,6 +404,20 @@ export async function buildAdoptionPlan(context, options = {}) {
   if (options.ci) profile.ci = normalizedProfile({ ...profile, ci: options.ci }).ci;
 
   const requestedPromotions = selectPromoted(context.localRules, options.promote);
+  const declaredAuthority = new Set(profile.authority);
+  const undeclaredAuthority = requestedPromotions.flatMap(entry =>
+    (entryRuleValue(entry).authority ?? [])
+      .map(citation => citation.path)
+      .filter(authority => !declaredAuthority.has(authority))
+      .map(authority => ({ ruleId: entryId(entry), authority }))
+  );
+  if (undeclaredAuthority.length) {
+    const details = undeclaredAuthority.map(item => `${item.ruleId} cites ${item.authority}`).join('; ');
+    throw new PotetoAdoptionError(
+      `Promoted rule authority is not declared in the proposed project profile: ${details}. ` +
+      'Review and add each authority document to the profile before promoting the rule.'
+    );
+  }
   const projectRules = new Map((context.rules ?? []).map(entry => [entryId(entry), entry]));
   const conflicts = requestedPromotions.filter(entry => {
     const existing = projectRules.get(entryId(entry));

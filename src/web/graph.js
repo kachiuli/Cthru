@@ -581,8 +581,29 @@ export function projectGraph({
     const owners = new Set(item.record.fileIds.map((fileId) => fileToNode.get(fileId)));
     return owners.size === 1 ? [...owners][0] : null;
   }
+  let externalEndpoints;
   function endpointContext(id) {
     if (boundaryAliases.has(id)) return boundaryAnchorId;
+    if (id.startsWith('external:')) {
+      if (!includeExternal) {
+        hiddenExternal++;
+        return null;
+      }
+      // The aggregate represents the package. Keep the precise public
+      // subpath on the individual investigated relationship.
+      if (!externalEndpoints) {
+        externalEndpoints = new Map();
+        for (const edge of snapshot.edges) if (edge.resolution === 'external') {
+          externalEndpoints.set('external:' + edge.specifier, edge);
+          externalEndpoints.set('external:' + packageSpecifier(edge.specifier), edge);
+        }
+      }
+      const reference = externalEndpoints.get(id);
+      if (!reference) return null;
+      const node = externalNode(reference, idx);
+      if (!nodes.has(node.id)) nodes.set(node.id, node);
+      return node.id;
+    }
     const item = idx.getAny(id);
     if (focus.kind === 'symbol' && ['file', 'symbol'].includes(item?.kind)) {
       if (!nodes.has(id)) nodes.set(id, containerNode(item, { contextOnly: true }));

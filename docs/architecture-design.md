@@ -11,7 +11,7 @@ The normative schema is [cthru-design.schema.json](cthru-design.schema.json). Sc
 | `baseline.repository` | The normalized Git remote when available, an opaque local checkout identifier and an optional package-layout fingerprint. The fingerprint helps identify a possible match for manual confirmation. |
 | `baseline.snapshotRevision` | Source fingerprint when the design baseline was captured. |
 | `baseline.reproducibility` | Scanner version, effective scan settings, optional Git commit and dirty state, and linked rule fingerprints used for the baseline. |
-| `baseline.nodes` | Observed modules, files or declarations referenced by the design. A captured semantic group includes a bounded, repository-relative membership manifest, member count and membership fingerprint. |
+| `baseline.nodes` | Observed modules, files or declarations referenced by the design. A captured repository, package, component, directory or semantic group includes a bounded, repository-relative membership manifest, member count and membership fingerprint. The fingerprint covers the complete membership even when the visible manifest is truncated. |
 | `baseline.refs` | Individually selected imports, calls, API operations, events or data-access records. Bindings and operation names keep parallel references distinguishable. |
 | `intent` | Objective, reasoning, constraints, preserved behaviour, scope, notes and open questions. |
 | `modules` | User-created proposed modules. Their IDs start with `proposed:`. |
@@ -47,9 +47,15 @@ Every nonempty objective appears as `intent:objective`, including designs with c
 
 The author stage records where the team is in its workflow. New edits offer `draft`, `ready` and `implementing`; these are deliberately not evidence verdicts. Earlier schema-version 1 files that saved `partial` or `verified` remain valid and display that value as a **legacy saved stage** until the author chooses a current stage. A saved stage can never turn an outstanding requirement, stale check or failing execution green. Cthru computes the separate evidence verdict from current architecture, rules and required acceptance evidence. Required acceptance checks contribute to the verdict; advisory checks remain visible without blocking it. A named case proves only the recorded case outcome on its recorded source snapshot.
 
-**Acceptance checks** link one recorded execution—or one named case inside it—to one module, change or intent requirement. The browser shows the linked requirement, whether the check is required or advisory, and why the evidence is current, stale, absent or failing. Empty arrays mean no checks; older designs therefore reopen unchanged.
+**Acceptance checks** link one recorded execution—or one named case inside it—to one exact module, change or intent requirement. Cthru stores a `requirementFingerprint` with the link. Editing that requirement makes the old evidence require review, while editing an unrelated note or requirement leaves the link current. Version 1 files created before this field was introduced still open safely, but their older links must be relinked before they count as current evidence. The browser shows the linked requirement, whether the check is required or advisory, and why the evidence is current, stale, absent or failing. Empty arrays mean no checks.
+
+Structural progress and required behavior evidence are reported separately. A matching route can therefore be structurally complete while the overall evidence verdict remains conflicting because its required test failed. Follow-up prompts retain that requirement and its route context until the required check passes, so an agent can repair behavior without undoing the architecture. Advisory checks remain visible without becoming a completion gate.
 
 When you record a verification checkpoint, Cthru saves the computed verdict and bounded requirement results separately from the editable author stage. It also records the scanner version, effective scan budget and scope, Git commit and dirty state when available, and Poteto rule fingerprints. The browser exposes this under **Saved verification context**, making it possible to understand what a later comparison is actually comparing.
+
+A linked rule may include `governance.ruleSubjects`, keyed by rule ID. The editor stores the original governed file IDs for links of up to 5,000 subjects and shows which files entered or left that scope. Older links and larger scopes retain a fingerprint and may need a manual scope comparison. Review the change in the Poteto panel and explicitly accept the updated link. Saving another edit leaves the original fingerprint in place.
+
+Rule fingerprints cover the rule definition, reviewed authority records and the concrete included and excluded file membership. A new file entering a saved rule scope therefore invalidates linked verification even when the prose did not change. File-content edits that leave the rule and resolved membership unchanged do not change this governance fingerprint by themselves.
 
 Save As and Duplicate record the original design ID and revision in `lineage`. The alternative keeps an optional rationale and displays its parent in the design brief. This is ordinary provenance, not a merge or branching system; each `.cthru.json` remains independent.
 
@@ -73,8 +79,12 @@ Results use `matched`, `conflicting`, `missing-reference` and `requires-review` 
 
 A matching filename or module name alone does not establish implementation. Structural absence is conclusive only where the relevant scan scope and parser coverage are complete. Semantic responsibilities, communication details, constraints and preserved behaviour can require a source-backed coding-agent assessment. Every assessment citation must name a current inventoried file and an exact one-based line range within that file. A source citation does not establish that a behavioural test passed.
 
+One observed path cannot silently satisfy multiple active proposed modules. If two proposed modules claim the same path, both remain at **Requires review** until the author resolves their ownership. This keeps implementation progress from double-counting one observed boundary.
+
 ## Agent portability
 
 A coding agent can validate and inspect a design without the browser. The design contains the architectural objective, selected references, requested endpoints, preserved behaviour, rule IDs and prior verification. Generated prompts omit layout fields. The attachment step checks the design, source and workspace revisions. New assessments also carry an `assessmentFingerprint` covering the assessed requirement, cited source and linked rules. On reopening, Cthru uses this fingerprint and checks the current citation ranges. Refined prompts and older assessments retain their revision-based checks.
+
+Implementation prompts name an attached `.cthru.json` file only after the design has been saved or exported under that filename. A prompt generated from unsaved browser state says to export the current revision first, so a coding agent is not sent looking for a document that does not yet exist.
 
 The document contains repository-relative paths and compact evidence ranges. It excludes source text, credentials, absolute checkout paths and Cthru workspace paths.

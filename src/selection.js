@@ -36,7 +36,10 @@ export function createFilesForNode(snapshot, analysis = {}) {
   const direct = new Map();
   for (const file of snapshot.files ?? []) {
     direct.set(file.id, [file.id]);
-    for (const symbol of file.symbols ?? []) direct.set(symbol.id, [file.id]);
+    for (const symbol of file.symbols ?? []) {
+      direct.set(symbol.id, [file.id]);
+      for (const alias of symbol.aliases ?? []) direct.set(alias, [file.id]);
+    }
   }
   for (const component of snapshot.components ?? []) direct.set(component.id, component.fileIds ?? []);
   for (const pkg of snapshot.packages ?? []) direct.set(pkg.id, pkg.fileIds ?? []);
@@ -162,7 +165,10 @@ export function selectionFiles(selection, filesForNode, snapshot = {}, analysis 
   );
   const contextFileIds = unique([
     ...subjectFileIds,
-    ...(selection.kind === 'group' ? evidenceFileIds(selection.record) : []),
+    ...(selection.kind === 'group' ? [
+      ...(selection.record?.supportingFileIds ?? []),
+      ...evidenceFileIds(selection.record),
+    ] : []),
   ]);
   return { subjectFileIds, contextFileIds };
 }
@@ -210,6 +216,11 @@ export function recordRelevantToSelection(record, selection, selectedFileSet, fi
       );
   }
 
+  if (selection.kind === 'external') {
+    if (relationship) return record.sourceId === selection.id || record.targetId === selection.id;
+    return false;
+  }
+
   if (selection.kind === 'relationship') {
     const selected = selection.relationship ?? selection.record;
     if (relationship) return record.id === selection.id;
@@ -230,7 +241,9 @@ export function recordRelevantToSelection(record, selection, selectedFileSet, fi
     }
   }
 
-  if (group || assessment) return intersects(record.fileIds, selectedFileSet);
+  if (group)
+    return intersects([...(record.fileIds ?? []), ...(record.supportingFileIds ?? [])], selectedFileSet);
+  if (assessment) return intersects(record.fileIds, selectedFileSet);
   if (role) return intersects(filesForNode(record.nodeId), selectedFileSet);
   if (relationship)
     return (

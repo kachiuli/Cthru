@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { applyDesignGovernance, designGovernance } from '../src/web/design-governance.js';
 import test from 'node:test';
 
 import { approveReferenceBinding, newDesign, captureBaseline, validateDesign } from '../src/design/document.js';
@@ -13,6 +14,7 @@ import {
   designReferenceInspector,
   designReportHtml,
   findInternalReferenceEdge,
+  redirectChangesRoute,
 } from '../src/web/design-editor.js';
 import { renderDesignEdge, renderDesignNode } from '../src/web/design-canvas.js';
 import { discardDraftModule, saveModulePlan } from '../src/web/design-module-actions.js';
@@ -828,4 +830,101 @@ test('bounds a dense canvas while keeping proposed connections selectable', () =
   assert.equal(result.hiddenEdges, 16);
   assert.equal(result.edges[0].state, 'added');
   assert.equal(result.allEdges.length, 61);
+});
+
+test('connection reference selection is deliberate for large bundles and survives explicit choices', () => {
+  const refs = Array.from({ length: 7 }, (_, index) => ({
+    id: 'edge:bulk-' + index, sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /orders/' + index,
+  }));
+  const subject = { ...catalog, refs };
+  const item = {
+    id: 'bundle:bulk', state: 'unchanged', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', refIds: refs.map(ref => ref.id), changes: [],
+  };
+  const none = designReferenceInspector(item, subject, newDesign(subject));
+  assert.match(none, /0 of 7 selected/);
+  assert.equal((none.match(/ checked/g) ?? []).length, 0);
+  assert.match(none, /data-design-action="redirect" disabled/);
+  assert.match(none, /Select all/);
+
+  const chosen = designReferenceInspector(item, subject, newDesign(subject), new Set([refs[3].id]));
+  assert.match(chosen, /1 of 7 selected/);
+  assert.equal((chosen.match(/ checked/g) ?? []).length, 1);
+});
+
+test('redirect route validation rejects sentinel and explicit versions of the original route', () => {
+  const item = { sourceId: checkout.id, targetId: storage.id };
+  const refs = [{ sourceId: checkout.id, targetId: storage.id }];
+  assert.equal(redirectChangesRoute(item, refs, '__keep__', '__keep__'), false);
+  assert.equal(redirectChangesRoute(item, refs, checkout.id, storage.id), false);
+  assert.equal(redirectChangesRoute(null, refs, checkout.id, storage.id), false,
+    'editing a redirect cannot persist the original dependency as a conflict');
+  assert.equal(redirectChangesRoute(item, refs, checkout.id, 'proposed:service'), true);
+});
+
+test('module search keeps one-hop dependency context visible', () => {
+  const subject = { ...catalog, refs: [submit] };
+  const result = designEditorModel(subject, newDesign(subject), 'current', { nodes: [checkout, storage] }, 'storage');
+  assert.deepEqual(new Set(result.nodes.map(node => node.id)), new Set([checkout.id, storage.id]));
+  assert.ok(result.edges.some(edge => edge.sourceId === checkout.id && edge.targetId === storage.id));
+});
+
+test('reconciliation offers loaded symbols and references outside the current canvas', () => {
+  const symbol = { id: 'symbol:replacement', kind: 'symbol', name: 'replacement', fileId: 'file:replacement' };
+  const hiddenRef = { id: 'edge:hidden-current', sourceId: checkout.id, targetId: storage.id,
+    type: 'api', operation: 'POST /hidden' };
+  const html = designReconciliationHtml({
+    reconciliation: {
+      nodes: { 'symbol:old': { status: 'missing', detail: 'Choose the replacement symbol.' } },
+      refs: { 'edge:old': { status: 'missing', detail: 'Choose the replacement dependency.' } },
+    },
+    results: [],
+  }, { ...catalog, nodes: [...catalog.nodes, symbol], refs: [hiddenRef] }, { edges: [] });
+  assert.match(html, /value="symbol:replacement"/);
+  assert.match(html, /value="edge:hidden-current"/);
+  assert.match(html, /data-design-reconciliation-search="symbol:old"/);
+  assert.match(html, /placeholder="Search the repository for a replacement"/);
+});
+
+test('verification report separates structural progress from failed behavior evidence', () => {
+  const design = newDesign(catalog, 'Receipt-safe checkout');
+  design.acceptanceChecks.push({ id: 'acceptance:receipt', requirementId: 'intent:preserve',
+    title: 'Receipt retrieval remains direct', level: 'required' });
+  const html = designReportHtml({
+    summary: { total: 1, implemented: 1, percent: 100 },
+    evidenceVerdict: { status: 'conflicting' },
+    results: [{ id: 'intent:preserve', kind: 'intent', status: 'implemented', reason: 'The route is direct.',
+      requirementFingerprint: 'sha256:receipt' }],
+    acceptanceChecks: [{ ...design.acceptanceChecks[0], status: 'conflicting', reason: 'The receipt test failed.' }],
+    agentResults: [], warnings: [], executions: [], reconciliation: { compatible: true },
+  }, design, catalog);
+  assert.match(html, /Verification blocked/);
+  assert.match(html, /Evidence verdict · Conflicting/);
+  assert.match(html, /Structural progress · 100%/);
+  assert.match(html, /Required behavior checks · 0 of 1 passed/);
+  assert.doesNotMatch(html, /1 of 1 requirements verified/);
+  assert.match(html, /Replace evidence/);
+  assert.match(html, /data-requirement-fingerprint="sha256:receipt"/);
+});
+
+
+test('saving unrelated edits leaves a changed Poteto link open for explicit review', () => {
+  const doc = {governance:{ruleIds:[], exceptions:[]}, changes:[]};
+  const rule = {id:'storage', fingerprint:'before', title:'Storage', categories:['Codebase'],
+    evaluation:{includedFileIds:['file:checkout%2Fa.ts']}};
+  const catalog = {rules:[rule]};
+  let accepted = false;
+  const form = {querySelectorAll: q => q.includes('ruleId') || (q.includes('acceptRule') && accepted)
+    ? [{value:'storage'}] : []};
+  applyDesignGovernance(doc,form,catalog);
+  rule.evaluation.includedFileIds.push('file:checkout%2Fb.ts');
+  rule.fingerprint = 'after';
+  applyDesignGovernance(doc,form,catalog);
+  assert.equal(doc.governance.ruleFingerprints.storage, 'before');
+  assert.match(designGovernance(doc,catalog), /Added · checkout\/b.ts/);
+  accepted = true;
+  applyDesignGovernance(doc,form,catalog);
+  assert.equal(doc.governance.ruleFingerprints.storage, 'after');
+  assert.doesNotMatch(designGovernance(doc,catalog), /Linked rule changed/);
 });

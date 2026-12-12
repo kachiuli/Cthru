@@ -300,6 +300,10 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
     return named || verificationRecordApplies(run, selected, repositoryWide);
   }).reverse();
   return '<p class="lens-caveat">Recorded results are imported evidence. Cthru never executes their commands. Test-file discovery and coding-agent assessments remain separate.</p>'
+    + '<div class="lens-actions">' + button('Record results','execution-guide','list-checks') +
+      button('Review selection','review-change','clipboard-check') +
+      button('Investigate gaps','page','search','button','Needs investigation') +
+      button('Design verification','page','network','button','Architecture design') + '</div>'
     + listing("assertions", "Assertions linked to behavior", assertions, options, evidenceText,
       link => renderTestAssertionCard(link, runs, view),
       "No assertion has been linked to this behavior.")

@@ -14,7 +14,7 @@ For a change-impact question, use `cthru review --selection ID`. Use `--member R
 4. Run `cthru template`. Keep its checkout identity, snapshot fingerprint, and state revision. Fill only the record arrays you investigated. Save UTF-8 JSON in a temporary file **outside the subject**, or use stdin. Run `cthru submit <update.json>`. On success, query `cthru analysis --query <id>` and ask the user to refresh the viewer. Submissions upsert by stable record ID; empty arrays leave existing records in place.
 5. After a meaningful batch of source edits, run `cthru refresh <subject-path>` and inspect the `stale` flags in `cthru analysis`. Re-read affected source before submitting replacements. On a validation error, inspect the CLI error or `cthru errors`. On a revision conflict, inspect intervening updates and obtain a fresh template. Reconcile the records before resubmitting.
 
-Give the user a link to the selection you investigated with `cthru viewer --selection '<stable-node-or-relationship-id>'`. The returned `viewerUrl` opens that item's inspector. Use the same active checkout for the link. **Refresh** loads a submitted interpretation or YAML edit. **Rescan source** in the browser and `cthru refresh <path>` in the CLI rebuild structure after code changes.
+Give the user a link to the selection you investigated with `cthru viewer --selection '<stable-node-or-relationship-id>'`. The returned `viewerUrl` opens that item's inspector. Use the same active checkout for the link. **Reload analysis** loads a submitted interpretation or YAML edit. **Rescan code** in the browser and `cthru refresh <path>` in the CLI rebuild structure after code changes.
 
 A map update is complete when the submitted records can be queried from the shared workspace, the viewer link opens the intended selection, every interpretation has source evidence, and any uncertainty or stale status remains visible.
 
@@ -71,7 +71,22 @@ Edge results include a readable `description`, repository-relative `sourcePath`,
 
 Context embeds the first declarations in the same order as the scoped symbol query. It promotes an explicitly selected declaration to the front. Continue with `query symbols --selection <id> --offset <pages.symbols.nextOffset>`; the offset counts declarations actually delivered. The files page counts selected subject files. Citations outside that scope and neighboring dependency files provide additional context. Use the per-rule finding offset with both `--selection` and `--rule`.
 
+## Transfer interpretations
+
+When moving a checkout, keep the old viewer on the original checkout for the first command. Use a UTF-8 JSON file outside both checkouts. Scan the destination with the same settings before submitting. Run these commands with the same version of Cthru.
+
+```sh
+cthru analysis --portable > ../interpretations.json
+cthru scan /path/to/moved-checkout
+cthru submit ../interpretations.json --reattach
+cthru analysis
+```
+
+This explicit import revalidates current groups, roles and relationships. It requires a matching origin and manifest layout, source fingerprint and settings, and an empty destination analysis. If no Git remote exists, verify the project yourself as well. Remove or update stale records first. Keep the original workspace for local rules, assessments, evidence links, investigations and recorded tests. The transfer is limited to 7 MiB and may contain private notes and file names. A portable design is a separate document.
+
 ## Source and search windows
+
+If you don't know the file, use `cthru search "submitOrder"`. To narrow the search add `--selection <node-id>` from the map or query. Repeat the same literal and selection with `--cursor <nextCursor>` until the cursor is null. Even an empty page can have a continuation. Check the skipped paths on each page. An inventory, snapshot or workspace change requires a fresh search. When paging through `cthru query`, include `--inventory <inventoryRevision> --snapshot <snapshotRevision> --state <stateRevision>` from the first page. This also protects file offsets if an unrelated binary was added during a rescan. Add `--file <path>` for a specific file and line windows.
 
 `cthru source` reads 40 lines by default. A `--start` and `--end` pair selects up to 400 inclusive lines. Each page holds up to 32 KiB of UTF-8 text with normalized line endings. Pages preserve complete lines where possible. For an oversized line, the cursor resumes at the next UTF-8 boundary.
 
@@ -90,19 +105,23 @@ while ($true) {
 }
 ```
 
+A scanned declaration may be listed even when its file is protected. Check the file’s `readable` status first. When explicitly approved by the user, a person running Cthru locally can set `CTHRU_REVIEW_SOURCE` to one **absolute** JS/TS source path under a protected folder, restart the viewer and rescan. This makes that file available to local search and evidence tools. Check its contents privately before opting in. An environment file, key, credential filename, directory or glob is never an exception. Unset the variable and restart to revoke access.
+
 ## Record fields
 
 Every citation is `{"fileId":"<inventory ID>","startLine":12,"endLine":18}` with one-based inclusive lines. Use actual ranges supported by the source. Validation establishes traceability. The interpretation and its uncertainty remain the agent's responsibility.
 
 | Array | Fields |
 | --- | --- |
-| `groups` | `id` such as `group:session-storage`, `title`, `parentId` (`repository` or another group), `fileIds`, `evidence`. Child files belong to the parent; siblings have disjoint membership. |
+| `groups` | `id` such as `group:session-storage`, `title`, `parentId` (`repository` or another group), `fileIds`, `evidence` and optional `supportingFileIds`. Children belong to the parent. Siblings have disjoint membership. Shared support gives context without changing ownership or rule scope. |
 | `roles` | `nodeId`, human-readable `title`, `responsibility`, `basis`, arrays of strings for `inputs`, `outputs`, `effects`, `dependencies` and `consumers`, plus `evidence`. |
-| `relationships` | `id` such as `relationship:load-session`, `sourceId`, `targetId`, `type`, `operation`, `description`, `basis`, string arrays `inputs`, `outputs`, `effects`, `errors`, and `evidence`. Communication relationships can also carry `contractSides`. |
+| `relationships` | `id` such as `relationship:load-session`, `sourceId`, `targetId`, `type`, `operation`, `description`, `basis`, string arrays `inputs`, `outputs`, `effects`, `errors`, and `evidence`. Communication relationships can also carry `contractSides` and an optional `mechanism` such as WebSocket. |
 | `assessments` | `ruleId`, `fileIds` matching the complete resolved included scope, `assessment`, `reasoning`, `uncertainty`, and `evidence`. Record limitations when evidence covers only part of the scope. |
 | `evidenceLinks` | A stable `evidence:<slug>` ID, `kind`, `nodeId`, optional `ruleIds`, a `title`, `description` and verified source ranges in `evidence`. Use the additional fields below. |
 
 Relationship types are `import`, `call`, `api`, `event`, and `data-access`. Use `documented`, `inferred`, or `unresolved` for the basis of an interpretation. Describe effects and callers only when the evidence supports them. Assessment values are `violation-found`, `no-violation-found`, `not-evaluated`, and `unresolved`. They describe an agent's review; a discovered test file supplies no execution result.
+
+Use real node IDs for endpoints. A dependency cannot be the caller. A scanned external dependency can be named by its exact `external:<specifier>` or `external:<package>` ID. Never infer communication from a package name. For an event or data access with only source evidence, supply `targetId: null`, `targetStatus: "unresolved"`, and a cited `contractSides.source`. Leave out the unsupported target side. Cthru displays the open question without drawing a receiver.
 
 ### Cite each side of a communication contract
 
@@ -151,7 +170,7 @@ To replace a group with a different ID, retract the old ID in `remove.groups` an
 
 `cthru rules` lists saved requirements. Use `cthru rule <id>` for the saved YAML, exact resolved scope, findings and assessment. For a requested edit, prepare one YAML definition, run `cthru rule-preview <draft.yaml>`, and inspect `included`, `excluded`, `added`, `removed` and `findings`. For an authorized save, use `cthru rule-save <draft.yaml> --state <preview-stateRevision>`. A saved rule is shared immediately. Use **Refresh** after manually editing workspace YAML.
 
-If an external edit leaves invalid YAML, Refresh loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. Rule, `scope`, and `check` fields are strict: a misspelling is an error rather than an ignored requirement. If another edit has intervened, refresh and compare the new disk content before retrying.
+If an external edit leaves invalid YAML, Reload analysis loads the error and retains the last valid definition. Preview a correction and save against that refreshed state. Rule, `scope`, and `check` fields are strict: a misspelling is an error rather than an ignored requirement. If another edit has intervened, refresh and compare the new disk content before retrying.
 
 Read `preview.findingChanges` in the CLI response. Its `added`, `removed` and `changed` entries include the before/after finding, source, and reason. A removed finding caused by an exclusion describes the draft scope. For a new rule, `comparedWithSaved` is false until a baseline exists.
 

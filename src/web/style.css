@@ -2003,3 +2003,55 @@ marker#arrow-agent path {
   .edge-row { flex-direction: column; }
   .edge-row-actions { justify-content: flex-start; padding-top: 0; }
 }
+
+/* Keep the first decision and the map within the same viewport. */
+.start-here.quick-start, .lens-actions {
+  display: flex;
+  flex-flow: row wrap;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 10px;
+}
+.quick-start .subtle-button { padding: 7px 10px; color: #503da7; font-size: 13px; }
+.metrics-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.metrics-toggle strong { margin-right: auto; color: var(--ink); }
+.metrics-toggle[aria-expanded="false"] + .metrics { display: none; }
+.source-code > [aria-current="line"], .source-search-results [aria-current="true"] {
+  background: #fff0b4;
+  color: #382c0d;
+  box-shadow: inset 3px 0 #ad7100;
+}
+.source-code [aria-current="line"] code { color: inherit; }
+.source-search-results { max-height: 25vh; overflow: auto; }
+.scan-settings fieldset { padding: 0; margin: 6px 0; border: 0; min-width: 0; }
+.scan-settings fieldset:disabled { display: none; }
+#open-form .scan-settings input[type="checkbox"] { width: auto; }
+#map-window .graph-viewport { overscroll-behavior: contain; }
+@media (max-width: 740px) {
+  .page-head { display: flex; flex-wrap: wrap; gap: 7px; }
+  .page-head h1 { font-size: 23px; }
+  .page-head p { width: 100%; font-size: 12px; }
+  .page-head .page-actions { gap: 6px; }
+  .page-actions .button { padding: 6px 9px; font-size: 12px; }
+  .start-here.quick-start { gap: 0; justify-content: space-around; padding: 3px; }
+  .quick-start .subtle-button { padding: 6px 4px; font-size: 12px; }
+  .quick-start .icon { display: none; }
+  .metrics-toggle { min-height: 32px; padding: 6px 9px; font-size: 11px; }
+  #map-window, #map-window .graph-viewport { min-height: 310px; height: clamp(310px,46vh,420px); }
+}
+
+
+.metrics .metric-detail { grid-column: 1 / -1; color: var(--muted); }

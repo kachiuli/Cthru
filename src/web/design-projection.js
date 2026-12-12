@@ -391,11 +391,21 @@ export function designEditorModel(catalog, design, mode, base, filter = '', pref
     })),
     ...result.nodes.filter(node => changedIds.includes(node.id) && !baseIds.has(node.id)),
   ];
-  if (query) nodes = result.nodes.filter(node =>
-    [node.name, node.path, node.id, node.responsibility].some(value =>
-      String(value ?? '').toLowerCase().includes(query)
-    )
-  ).slice(0, 30);
+  if (query) {
+    const matches = result.nodes.filter(node =>
+      [node.name, node.path, node.id, node.responsibility].some(value =>
+        String(value ?? '').toLowerCase().includes(query)
+      )
+    ).slice(0, 30);
+    const matchIds = new Set(matches.map(node => node.id));
+    const neighborIds = [];
+    for (const edge of result.edges) {
+      if (matchIds.has(edge.sourceId)) neighborIds.push(edge.targetId);
+      if (matchIds.has(edge.targetId)) neighborIds.push(edge.sourceId);
+    }
+    const byId = new Map(result.nodes.map(node => [node.id, node]));
+    nodes = [...matches, ...unique(neighborIds).slice(0, 50).map(id => byId.get(id)).filter(Boolean)];
+  }
   nodes = [...new Map(nodes.map(node => [node.id, node])).values()]
     .slice(0, Math.max(80, baseNodes.length + changedIds.length));
   const ids = new Set(nodes.map(node => node.id));

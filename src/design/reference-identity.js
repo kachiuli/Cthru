@@ -116,6 +116,7 @@ export function referenceIdentityStatus(saved, current, mapped = {}) {
     return 'matched';
   }
 
+  if (saved.mechanism && saved.mechanism !== current.mechanism) return 'uncertain';
   if (saved.operation || current.operation)
     return saved.operation && current.operation && saved.operation === current.operation ? 'matched' :
       saved.operation && current.operation ? 'different' : 'uncertain';

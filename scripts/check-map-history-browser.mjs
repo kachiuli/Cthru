@@ -83,6 +83,7 @@ await writeFile(
 );
 
 const workspace = createWorkspace(path.join(temporaryRoot, 'analysis'));
+await workspace.scan(emptyRoot,{budgetMiB:85,scope:['checkout/**']});
 await workspace.scan(subjectRoot);
 const server = createApp(workspace);
 server.listen(0, '127.0.0.1');
@@ -175,6 +176,14 @@ try {
   }
 
   assert.equal(await evaluate(`!!document.querySelector('.start-here [data-action="start-trace"]')`), true);
+  const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', {
+    width, height, deviceScaleFactor: 1, mobile: false,
+  });
+  await resize(390,844);
+  await waitFor(() => evaluate(`Array.from(document.querySelectorAll('.arch-node')).some(el => {
+    const r=el.getBoundingClientRect();return r.top>=0 && r.bottom<innerHeight && r.left>=0 && r.right<innerWidth;
+  })`), 'visible architecture node on a phone');
+  await resize(1440,940);
   await evaluate('document.querySelector("[data-action=search]").click()');
   assert.equal(await evaluate(`document.querySelectorAll('[data-search-kind]').length >= 6`), true);
   await evaluate('document.querySelector("dialog [data-action=close]").click()');
@@ -185,6 +194,12 @@ try {
     () => evaluate(`document.querySelector('.change-review')?.textContent.includes('Compared with the scan marked reviewed')`),
     'saved comparison baseline',
   );
+  await evaluate(`(() => {const form = document.querySelector('[data-ask]');form.elements.question.value='Check the helper operation';form.requestSubmit()})()`);
+  await waitFor(() => evaluate('!!document.querySelector("[data-copy-request]")'), 'saved question');
+  assert.ok((await mapState()).request, 'Saved investigation is linkable');
+  await send('Page.reload');
+  await waitFor(() => evaluate('!!document.querySelector(".arch-node")'), 'reloaded map');
+  await waitFor(() => evaluate('!!document.querySelector("dialog[open] [data-copy-request]")'), 'reopened investigation link');
   await evaluate('document.querySelector("dialog [data-action=close]").click()');
   assert.deepEqual(
     await evaluate(`Array.from(document.querySelectorAll('.connections .edge-row-actions button'),
@@ -301,11 +316,18 @@ try {
     'in-file source result',
   );
   assert.equal(await evaluate(`!!document.querySelector('[data-copy-source]')`), true);
+  await evaluate('document.querySelector(".source-search-results button").click()');
+  await waitFor(() => evaluate('!!document.querySelector(".source-code [aria-current=line]")'), 'source hit');
+  assert.equal(await evaluate('document.querySelector(".source-search input").value'), 'value');
+  assert.match(await evaluate('document.querySelector(".source-head a").href'), /:44$/);
   await evaluate('document.querySelector("dialog [data-action=close]").click()');
 
   await evaluate(`document.querySelector('.workspace-menu summary').click(); document.querySelector('[data-action=scan-settings]').click()`);
   assert.equal(await evaluate(`!!document.querySelector('#scan-settings-form [name=scope]')`), true);
-  await evaluate('document.querySelector("dialog [data-action=close]").click()');
+  await evaluate(`(() => {const f=document.querySelector("#scan-settings-form");f.elements.scope.value="{src,other}/**";f.requestSubmit()})()`);
+  await waitFor(() => evaluate('!document.querySelector("dialog[open]")'), 'scope update');
+  assert.deepEqual(workspace.state().snapshot.scanSettings.scope,['{src,other}/**']);
+  assert.equal(workspace.state().snapshot.coverage.parsedFiles,2);
 
   await evaluate('document.querySelector("[data-action=open]").click()');
   await waitFor(() => evaluate('!!document.querySelector("#open-form")'), 'open repository form');
@@ -315,6 +337,7 @@ try {
     () => evaluate(`!!document.querySelector('.start-here.empty-project [data-action="start-design"]')`),
     'empty repository start actions',
   );
+  assert.deepEqual(workspace.state().snapshot.scanSettings,{budgetMiB:85,scope:['checkout/**']});
   await evaluate(`document.querySelector('.start-here [data-action="start-design"]').click()`);
   await waitFor(
     () => evaluate(`!!document.querySelector('form[data-design-form="new-module"]')`),
@@ -346,6 +369,20 @@ try {
     () => evaluate(`document.querySelector('.rule-editor .editor-preview')?.textContent.includes('Draft scope')`),
     'empty repository rule preview',
   );
+  await evaluate(`(() => {
+    const form = document.querySelector('.rule-editor');
+    form.querySelector('summary').click();
+    form.elements.draftTitle.value = 'Keep receipts direct';
+    form.elements.draftRequirement.value = 'Checkout reads receipts directly.';
+    form.elements.draftRequirement.dispatchEvent(new Event('input',{bubbles:true}));
+    const confirm = window.confirm;
+    try {
+      window.confirm = () => false;
+      form.querySelector('[data-action=close]').click();
+    } finally { window.confirm = confirm; }
+  })()`);
+  assert.match(await evaluate(`document.querySelector('dialog[open] .rule-editor textarea').value`),
+    /id: keep-receipts-direct/);
   await evaluate(`document.querySelector('.rule-editor').requestSubmit()`);
   await waitFor(
     () => evaluate(`!!document.querySelector('.rules-view [data-action="poteto-adoption-preview"]')`),

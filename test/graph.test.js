@@ -285,7 +285,16 @@ test('keeps unresolved targets source-specific while external packages retain ev
       },
     ]),
   };
-  const idx = buildIndex(contextSnapshot, { groups: [], roles: [], relationships: [] });
+  const analysisWithExternal = {groups:[],roles:[],relationships:[
+    {id:'relationship:event', sourceId:'file:b',targetId:'external:react/jsx-runtime',type:'event',basis:'inferred'},
+    {id:'relationship:open',sourceId:'file:b',targetId:null,type:'event',targetStatus:'unresolved'},
+  ]};
+  const idx = buildIndex(contextSnapshot, analysisWithExternal);
+  const withExternal = includeExternal => projectGraph({
+    snapshot:contextSnapshot,analysis:analysisWithExternal,idx,focus:idx.root,includeExternal,
+  }).edges.filter(edge => edge.origin === 'agent');
+  assert.deepEqual(withExternal(false), []);
+  assert.deepEqual(withExternal(true).map(e => [e.target, e.members]), [['external:react',['relationship:event']]]);
   const graph = projectGraph({
     snapshot: contextSnapshot,
     analysis: { groups: [], roles: [], relationships: [] },

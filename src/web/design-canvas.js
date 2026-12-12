@@ -72,21 +72,23 @@ export function renderDesignEdge(item, positions, selected, lanes, warning = '')
     '" data-design-edge="' + esc(item.id) + '"><path d="' + path.d + '"></path>' +
     '<path class="design-edge-hit" d="' + path.d + '" data-design-select-edge="' + esc(item.id) + '"></path>' +
     '<title>' + esc([visibleLabel, warning].filter(Boolean).join(' · ')) + '</title><text x="' + path.labelX + '" y="' + path.labelY +
-    '">' + (warning || impact ? '⚠ ' : '') + esc(visibleLabel.length > 18 ? visibleLabel.slice(0, 17) + '…' : visibleLabel) + '</text></g>';
+    '">' + (warning || impact ? '⚠ ' : '') + esc(visibleLabel.length > 28 ? visibleLabel.slice(0, 27) + '…' : visibleLabel) + '</text></g>';
 }
 
-export function renderEndpointHandles(item, positions, width, height) {
+export function renderEndpointHandles(item, positions, width, height, zoom = 1) {
   if (!item) return '';
   const source = positions[item.sourceId];
   const target = positions[item.targetId];
   if (!source || !target) return '';
   const path = designEdgeCurve(source, target);
+  const hitRadius = 14 / Math.max(.1, zoom);
+  const handleRadius = 8 / Math.max(.1, zoom);
   return '<svg class="design-handle-layer" width="' + width + '" height="' + height +
     '" aria-label="Redirect selected connection"><circle class="design-endpoint-hit" cx="' + path.start.x +
-    '" cy="' + path.start.y + '" r="14" data-design-endpoint="source" data-edge-id="' + esc(item.id) +
+    '" cy="' + path.start.y + '" r="' + hitRadius + '" data-design-endpoint="source" data-edge-id="' + esc(item.id) +
     '" aria-label="Redirect source endpoint"></circle><circle class="design-endpoint-handle" cx="' + path.start.x +
-    '" cy="' + path.start.y + '" r="8" aria-hidden="true"></circle><circle class="design-endpoint-hit" cx="' + path.end.x +
-    '" cy="' + path.end.y + '" r="14" data-design-endpoint="target" data-edge-id="' + esc(item.id) +
+    '" cy="' + path.start.y + '" r="' + handleRadius + '" aria-hidden="true"></circle><circle class="design-endpoint-hit" cx="' + path.end.x +
+    '" cy="' + path.end.y + '" r="' + hitRadius + '" data-design-endpoint="target" data-edge-id="' + esc(item.id) +
     '" aria-label="Redirect target endpoint"></circle><circle class="design-endpoint-handle" cx="' + path.end.x +
-    '" cy="' + path.end.y + '" r="8" aria-hidden="true"></circle></svg>';
+    '" cy="' + path.end.y + '" r="' + handleRadius + '" aria-hidden="true"></circle></svg>';
 }

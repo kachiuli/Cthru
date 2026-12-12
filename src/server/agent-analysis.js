@@ -7,6 +7,7 @@ import {
   recordRelevantToSelection,
   selectionFiles,
 } from '../selection.js';
+import { packageSpecifier } from '../dependency-description.js';
 
 export const AGENT_ANALYSIS_SCHEMA_VERSION = 1;
 
@@ -136,7 +137,7 @@ function directoryIds(snapshot) {
 
 function directoryDependencyState(snapshot) {
   const members = new Map();
-  for (const file of snapshot.files) {
+  for (const file of snapshot.files.filter(analysisRelevantFile)) {
     const parts = file.path.split('/').slice(0, -1);
     for (let index = 1; index <= parts.length; index++) {
       const id = `directory:${encodeURIComponent(parts.slice(0, index).join('/'))}`;
@@ -162,9 +163,33 @@ function knownStructuralIds(snapshot) {
   for (const pkg of snapshot.packages ?? []) ids.add(pkg.id);
   for (const file of snapshot.files) {
     ids.add(file.id);
-    for (const symbol of file.symbols ?? []) ids.add(symbol.id);
+    for (const symbol of file.symbols ?? []) {
+      ids.add(symbol.id);
+      for (const alias of symbol.aliases ?? []) ids.add(alias);
+    }
   }
   for (const edge of snapshot.edges) ids.add(edge.id);
+  return ids;
+}
+
+function knownEndpointIds(snapshot, analysis) {
+  const ids = new Set(['repository']);
+  for (const id of directoryIds(snapshot)) ids.add(id);
+  for (const component of snapshot.components) ids.add(component.id);
+  for (const pkg of snapshot.packages ?? []) ids.add(pkg.id);
+  for (const file of snapshot.files) {
+    ids.add(file.id);
+    for (const symbol of file.symbols ?? []) {
+      ids.add(symbol.id);
+      for (const alias of symbol.aliases ?? []) ids.add(alias);
+    }
+  }
+  for (const group of analysis.groups.filter((record) => !record.stale)) ids.add(group.id);
+  for (const edge of snapshot.edges ?? []) {
+    if (edge.resolution !== 'external' || !edge.specifier) continue;
+    ids.add('external:' + edge.specifier);
+    ids.add('external:' + packageSpecifier(edge.specifier));
+  }
   return ids;
 }
 
@@ -191,7 +216,9 @@ function incompleteInventory(snapshot) {
 
 function fileForNode(snapshot, nodeId) {
   for (const file of snapshot.files) {
-    if (file.id === nodeId || file.symbols?.some((symbol) => symbol.id === nodeId)) return file;
+    if (file.id === nodeId || file.symbols?.some((symbol) =>
+      symbol.id === nodeId || symbol.aliases?.includes(nodeId)
+    )) return file;
   }
   return null;
 }
@@ -287,25 +314,27 @@ function groupSemanticFingerprint(group) {
     group.title,
     group.parentId,
     sort(Array.isArray(group.fileIds) ? group.fileIds : []),
+    sort(Array.isArray(group.supportingFileIds) ? group.supportingFileIds : []),
     evidence,
   ]);
 }
 
 function membershipDependencyState(analysis, snapshot) {
   const state = directoryDependencyState(snapshot);
+  const relevantIds = new Set(snapshot.files.filter(analysisRelevantFile).map(file => file.id));
   state.set('repository', {
-    semanticFingerprint: hash(sort(snapshot.files.map((file) => file.id))),
+    semanticFingerprint: hash(sort([...relevantIds])),
     stale: false,
   });
   for (const component of snapshot.components) {
     state.set(component.id, {
-      semanticFingerprint: hash(sort(component.fileIds ?? [])),
+      semanticFingerprint: hash(sort((component.fileIds ?? []).filter(id => relevantIds.has(id)))),
       stale: false,
     });
   }
   for (const pkg of snapshot.packages ?? []) {
     state.set(pkg.id, {
-      semanticFingerprint: hash(sort(pkg.fileIds ?? [])),
+      semanticFingerprint: hash(sort((pkg.fileIds ?? []).filter(id => relevantIds.has(id)))),
       stale: false,
     });
   }
@@ -318,25 +347,38 @@ function membershipDependencyState(analysis, snapshot) {
   return state;
 }
 
+function analysisRelevantFile(file) {
+  return Boolean(file && (file.supported || file.readable));
+}
+
 function normalizeGroup(value, index, snapshot) {
   if (!isRecord(value)) throw new AgentAnalysisError(`groups[${index}] must be an object.`);
   const id = requiredString(value.id, `groups[${index}].id`, 120);
   if (!GROUP_ID.test(id)) throw new AgentAnalysisError(`groups[${index}].id must use group:<stable-slug>.`);
   const parentId = requiredString(value.parentId, `groups[${index}].parentId`, 120);
   const fileIds = unique(stringList(value.fileIds, `groups[${index}].fileIds`, 20_000));
+  const supportingFileIds = unique(stringList(
+    value.supportingFileIds ?? [],
+    `groups[${index}].supportingFileIds`,
+    20_000
+  ));
   const filesById = new Map(snapshot.files.map((file) => [file.id, file]));
-  if (fileIds.some((fileId) => !filesById.has(fileId))) {
+  if ([...fileIds, ...supportingFileIds].some((fileId) => !filesById.has(fileId))) {
     throw new AgentAnalysisError(`groups[${index}] contains an unknown file ID.`);
   }
+  if (supportingFileIds.some((fileId) => fileIds.includes(fileId)))
+    throw new AgentAnalysisError(`groups[${index}] lists the same file as both a member and supporting file.`);
   const evidence = validateEvidence(value.evidence, snapshot, `groups[${index}].evidence`);
   const group = {
     id,
     title: requiredString(value.title, `groups[${index}].title`, 300),
     parentId,
     fileIds,
+    supportingFileIds,
     evidence,
     sourceHashes: {
       ...Object.fromEntries(fileIds.map((fileId) => [fileId, filesById.get(fileId).hash])),
+      ...Object.fromEntries(supportingFileIds.map((fileId) => [fileId, filesById.get(fileId).hash])),
       ...evidenceHashes(evidence, snapshot),
     },
     snapshotRevision: snapshot.revision,
@@ -409,10 +451,20 @@ function normalizeRelationship(value, index, snapshot) {
     value.targetId === undefined || value.targetId === null
       ? null
       : requiredString(value.targetId, `relationships[${index}].targetId`, 1_000);
+  const targetStatus = value.targetStatus === undefined
+    ? (targetId ? '' : 'unresolved')
+    : requiredString(value.targetStatus, `relationships[${index}].targetStatus`, 30);
+  if (targetId && targetStatus)
+    throw new AgentAnalysisError(`relationships[${index}].targetStatus is only valid without targetId.`);
+  if (!targetId && targetStatus !== 'unresolved')
+    throw new AgentAnalysisError(`relationships[${index}].targetStatus must be unresolved without targetId.`);
   if (!targetId) {
-    if (type !== 'api' || !contractSides?.source || contractSides.target) {
+    const clientExpectation = type === 'api' && contractSides?.source && !contractSides.target;
+    const unresolvedProducer = ['event', 'data-access'].includes(type) && targetStatus === 'unresolved' &&
+      evidence.length > 0 && contractSides?.source && !contractSides.target;
+    if (!clientExpectation && !unresolvedProducer) {
       throw new AgentAnalysisError(
-        `relationships[${index}] without targetId must be an API client expectation with source contract evidence and no target claim.`
+        `relationships[${index}] without targetId must be a source-backed client, event, or data-access expectation with no target claim.`
       );
     }
   }
@@ -420,8 +472,10 @@ function normalizeRelationship(value, index, snapshot) {
     id,
     sourceId,
     targetId,
+    ...(!targetId ? { targetStatus } : {}),
     type,
     operation: optionalString(value.operation, `relationships[${index}].operation`, 500),
+    mechanism: optionalString(value.mechanism, `relationships[${index}].mechanism`, 300),
     description: requiredString(value.description, `relationships[${index}].description`),
     basis,
     inputs: stringList(value.inputs ?? [], `relationships[${index}].inputs`),
@@ -443,8 +497,10 @@ function relationshipSemanticFingerprint(record) {
     compactDefined({
       sourceId: record.sourceId,
       targetId: record.targetId,
+      targetStatus: record.targetStatus,
       type: record.type,
       operation: record.operation,
+      mechanism: record.mechanism,
       description: record.description,
       basis: record.basis,
       inputs: record.inputs,
@@ -728,6 +784,7 @@ function validateGroupHierarchy(groups) {
 
 function validateEndpoints(analysis, snapshot) {
   const ids = knownStructuralIds(snapshot);
+  const endpoints = knownEndpointIds(snapshot, analysis);
   const ambiguous = ambiguousSymbolIds(snapshot);
   const uncertifiable = incompleteInventory(snapshot) ? broadStructuralIds(snapshot) : new Set();
   for (const group of analysis.groups.filter((record) => !record.stale)) ids.add(group.id);
@@ -745,7 +802,7 @@ function validateEndpoints(analysis, snapshot) {
     }
   }
   for (const relationship of analysis.relationships.filter((record) => !record.stale)) {
-    if (!ids.has(relationship.sourceId) || (relationship.targetId && !ids.has(relationship.targetId))) {
+    if (!endpoints.has(relationship.sourceId) || (relationship.targetId && !endpoints.has(relationship.targetId))) {
       throw new AgentAnalysisError(`Relationship ${relationship.id} names an unknown endpoint.`);
     }
     if (relationship.targetId && relationship.sourceId === relationship.targetId) {
@@ -848,6 +905,7 @@ function symbolDependencyState(snapshot) {
           })
         )
       );
+      for (const alias of symbol.aliases ?? []) symbols.set(alias, symbols.get(symbol.id));
     }
   }
   return {
@@ -917,8 +975,10 @@ function createStructuralDependencyState(analysis, snapshot) {
               id: relationship.id,
               sourceId: relationship.sourceId,
               targetId: relationship.targetId,
+              targetStatus: relationship.targetStatus,
               type: relationship.type,
               operation: relationship.operation,
+              mechanism: relationship.mechanism,
               description: relationship.description,
               basis: relationship.basis,
               inputs: relationship.inputs,
@@ -930,6 +990,7 @@ function createStructuralDependencyState(analysis, snapshot) {
               stale: relationship.stale,
             }),
             supportingFiles(analysis, snapshot, nodeId)
+              .filter(analysisRelevantFile)
               .map((file) => [file.id, fileFingerprint(file)])
               .sort((left, right) => left[0].localeCompare(right[0])),
           ])
@@ -938,6 +999,7 @@ function createStructuralDependencyState(analysis, snapshot) {
           nodeId,
           applicablePackageFacts,
           (filesById.has(nodeId) ? [filesById.get(nodeId)] : supportingFiles(analysis, snapshot, nodeId))
+            .filter(analysisRelevantFile)
             .map((file) => [file.id, fileFingerprint(file)])
             .sort((left, right) => left[0].localeCompare(right[0])),
         ]);
@@ -1045,7 +1107,7 @@ function attachEndpointProvenance(
     ...record,
     sourceHashes: {
       ...(record.sourceHashes ?? {}),
-      ...Object.fromEntries(files.map((file) => [file.id, file.hash])),
+      ...Object.fromEntries(files.filter(analysisRelevantFile).map((file) => [file.id, file.hash])),
     },
     semanticDependencies: Object.fromEntries(
       endpointIds
@@ -1408,6 +1470,7 @@ export function markAgentAnalysisStale(
     return previousSymbolState.stamp(endpointIds);
   };
   const knownIds = new Set([...structuralIds, ...groups.map((group) => group.id)]);
+  const endpointIds = knownEndpointIds(snapshot, currentAnalysis);
   const refreshRecord = (record, endpointIds, endpointMissing, endpointStale) => {
     let migrationProven;
     const canMigrate = () => {
@@ -1475,8 +1538,8 @@ export function markAgentAnalysisStale(
     refreshRecord(
       relationship,
       [relationship.sourceId, relationship.targetId].filter(Boolean),
-      !knownIds.has(relationship.sourceId) ||
-        (relationship.targetId && !knownIds.has(relationship.targetId)),
+      !endpointIds.has(relationship.sourceId) ||
+        (relationship.targetId && !endpointIds.has(relationship.targetId)),
       Boolean(groupState.get(relationship.sourceId)?.stale) ||
         Boolean(relationship.targetId && groupState.get(relationship.targetId)?.stale)
     )
@@ -1540,6 +1603,7 @@ export function resolveAgentSelection(snapshot, analysis, selection) {
     else if (id.startsWith('symbol:')) kind = 'symbol';
     else if (id.startsWith('edge:')) kind = 'edge';
     else if (id.startsWith('relationship:')) kind = 'relationship';
+    else if (id.startsWith('external:')) kind = 'external';
   }
   if (kind === 'repository' && id === 'repository') {
     return {
@@ -1581,7 +1645,9 @@ export function resolveAgentSelection(snapshot, analysis, selection) {
   }
   if (kind === 'symbol') {
     const file = fileForNode(snapshot, id);
-    const symbol = file?.symbols?.find((candidate) => candidate.id === id);
+    const symbol = file?.symbols?.find((candidate) =>
+      candidate.id === id || candidate.aliases?.includes(id)
+    );
     if (symbol) return { kind, id, title: symbol.name, fileIds: [file.id], symbol };
   }
   if (kind === 'edge') {
@@ -1611,17 +1677,28 @@ export function resolveAgentSelection(snapshot, analysis, selection) {
       };
     }
   }
+  if (kind === 'external' && id.startsWith('external:') && knownEndpointIds(snapshot, analysis).has(id)) {
+    return { kind, id, title: id.slice('external:'.length), fileIds: [] };
+  }
   throw new AgentAnalysisError('Selection is missing from the current workspace.');
 }
 
 function compactSymbol(symbol, selectedSymbolId) {
   const parameters = (symbol.parameters ?? []).slice(0, 12);
+  const overloads = (symbol.overloads ?? []).slice(0, 20).map((overload) => ({
+    signature: String(overload.signature ?? '').slice(0, 1_500),
+    line: overload.line,
+    endLine: overload.endLine,
+  }));
   return {
     id: symbol.id,
     name: symbol.name,
     qualifiedName: symbol.qualifiedName,
     kind: symbol.kind,
     signature: String(symbol.signature ?? '').slice(0, 1_500),
+    overloads,
+    overloadCount: symbol.overloads?.length ?? 0,
+    overloadsTruncated: overloads.length < (symbol.overloads?.length ?? 0),
     parameters: parameters.map((parameter) => ({
       name: String(parameter.name ?? '').slice(0, 200),
       type: parameter.type === null ? null : String(parameter.type ?? '').slice(0, 500),
@@ -1754,6 +1831,12 @@ function publicAnalysisRecord(record) {
       result.fileIdsTruncated = true;
     }
   }
+  if (Array.isArray(value.supportingFileIds)) {
+    const bounded = boundedStrings(value.supportingFileIds, 250, 40_000);
+    result.supportingFileIds = bounded.items;
+    result.supportingFileCount = value.supportingFileIds.length;
+    result.supportingFileIdsTruncated = bounded.truncated;
+  }
   for (const field of ['inputs', 'outputs', 'effects', 'dependencies', 'consumers', 'errors']) {
     if (!Array.isArray(value[field])) continue;
     const bounded = boundedStrings(value[field]);
@@ -1792,6 +1875,13 @@ function compactSelection(selected, files) {
         qualifiedName: String(selected.symbol.qualifiedName ?? '').slice(0, 1_000),
         kind: selected.symbol.kind,
         signature: String(selected.symbol.signature ?? '').slice(0, 1_500),
+        overloads: (selected.symbol.overloads ?? []).slice(0, 20).map((overload) => ({
+          signature: String(overload.signature ?? '').slice(0, 1_500),
+          line: overload.line,
+          endLine: overload.endLine,
+        })),
+        overloadCount: selected.symbol.overloads?.length ?? 0,
+        overloadsTruncated: (selected.symbol.overloads?.length ?? 0) > 20,
         startLine: selected.symbol.startLine,
         endLine: selected.symbol.endLine,
       },
@@ -1807,6 +1897,7 @@ function compactSelection(selected, files) {
         type: selected.edge.type,
         specifier: String(selected.edge.specifier ?? '').slice(0, 1_000),
         resolution: selected.edge.resolution,
+        externalKind: selected.edge.externalKind ?? null,
         typeOnly: Boolean(selected.edge.typeOnly),
         moduleLoad: selected.edge.moduleLoad,
         moduleLoadReason: selected.edge.moduleLoadReason,
@@ -1991,6 +2082,7 @@ export async function buildAgentContext({
     repositoryId: id,
     repository: { name: snapshot.name, root: snapshot.root },
     snapshotRevision: snapshot.revision,
+    inventoryRevision: snapshot.inventoryRevision ?? snapshot.revision,
     stateRevision,
     selection: publicSelection,
     files: boundedFiles.items,

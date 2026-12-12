@@ -147,7 +147,7 @@ function nodeReference(value, path) {
     ['id', 'kind', 'name', 'path', 'filePath', 'hash', 'parentId', 'analysisStatus', 'supported',
       'analysisComplete', 'dependenciesConfigComplete', 'incompleteFileCount', 'unsupportedFileCount', 'lineCount',
       'responsibility', 'roleStale', 'responsibilityEvidence', 'memberFileIds', 'memberPaths',
-      'memberCount', 'membersOmitted'],
+      'memberCount', 'membersOmitted', 'membershipFingerprint'],
     ['id', 'kind', 'name']);
   identifier(value.id, `${path}.id`);
   identifier(value.kind, `${path}.kind`);
@@ -166,6 +166,7 @@ function nodeReference(value, path) {
       (entry, entryPath) => relativePath(entry, entryPath, { maximum: 4_000 }), 500);
   if (value.memberCount !== undefined) integer(value.memberCount, `${path}.memberCount`);
   if (value.membersOmitted !== undefined) integer(value.membersOmitted, `${path}.membersOmitted`);
+  text(value.membershipFingerprint, `${path}.membershipFingerprint`, { maximum: 1_000 });
   text(value.responsibility, `${path}.responsibility`);
   if (value.roleStale !== undefined && typeof value.roleStale !== 'boolean') fail(`${path}.roleStale must be a boolean.`);
   if (value.responsibilityEvidence !== undefined) evidence(value.responsibilityEvidence, `${path}.responsibilityEvidence`);
@@ -184,7 +185,7 @@ function contractSides(value, path) {
 
 function dependencyReference(value, path) {
   exactObject(value, path, [
-    'id', 'sourceId', 'targetId', 'type', 'kind', 'operation', 'specifier', 'line', 'bindings',
+    'id', 'sourceId', 'targetId', 'type', 'kind', 'operation', 'mechanism', 'specifier', 'line', 'bindings',
     'basis', 'stale', 'sourcePath', 'targetPath', 'sourceHash', 'targetHash', 'resolution',
     'moduleLoad', 'description', 'inputs', 'outputs', 'effects', 'errors', 'contractSides', 'evidence',
   ], ['id', 'sourceId', 'targetId', 'type']);
@@ -192,7 +193,7 @@ function dependencyReference(value, path) {
   identifier(value.sourceId, `${path}.sourceId`);
   if (value.targetId !== null) identifier(value.targetId, `${path}.targetId`);
   if (!REFERENCE_TYPES.has(value.type)) fail(`${path}.type is not supported.`);
-  for (const key of ['kind', 'operation', 'specifier', 'basis', 'sourceHash', 'targetHash', 'resolution', 'moduleLoad', 'description'])
+  for (const key of ['kind', 'operation', 'mechanism', 'specifier', 'basis', 'sourceHash', 'targetHash', 'resolution', 'moduleLoad', 'description'])
     text(value[key], `${path}.${key}`, { maximum: 4_000 });
   for (const key of ['sourcePath', 'targetPath']) relativePath(value[key], `${path}.${key}`, { maximum: 4_000 });
   if (value.line !== undefined) integer(value.line, `${path}.line`, { minimum: 1 });
@@ -257,10 +258,11 @@ function changeRecord(value, path) {
 
 function acceptanceCheck(value, path) {
   exactObject(value, path,
-    ['id', 'requirementId', 'title', 'level', 'executionId', 'testCaseId'],
+    ['id', 'requirementId', 'requirementFingerprint', 'title', 'level', 'executionId', 'testCaseId'],
     ['id', 'requirementId', 'title', 'level']);
   identifier(value.id, `${path}.id`);
   identifier(value.requirementId, `${path}.requirementId`);
+  text(value.requirementFingerprint, `${path}.requirementFingerprint`, { maximum: 1_000 });
   text(value.title, `${path}.title`, { required: true, maximum: 2_000 });
   if (!ACCEPTANCE_LEVELS.has(value.level)) fail(`${path}.level is not supported.`);
   for (const key of ['executionId', 'testCaseId']) text(value[key], `${path}.${key}`, { maximum: 1_000 });
@@ -315,10 +317,15 @@ function layoutRecord(value, path) {
 }
 
 function governanceRecord(value, path) {
-  exactObject(value, path, ['ruleIds', 'exceptions', 'ruleFingerprints'], ['ruleIds', 'exceptions']);
+  exactObject(value, path, ['ruleIds', 'exceptions', 'ruleFingerprints', 'ruleSubjects'], ['ruleIds', 'exceptions']);
   if (value.ruleFingerprints !== undefined) stringMap(value.ruleFingerprints, `${path}.ruleFingerprints`);
   strings(value.ruleIds, `${path}.ruleIds`, 5_000);
   if (new Set(value.ruleIds).size !== value.ruleIds.length) fail(`${path}.ruleIds contains duplicate IDs.`);
+  if (value.ruleSubjects !== undefined) {
+    const subjects = value.ruleSubjects;
+    exactObject(subjects, path + '.ruleSubjects', value.ruleIds);
+    for (const [id, ids] of Object.entries(subjects)) strings(ids, path + '.ruleSubjects.' + id, 5000);
+  }
   array(value.exceptions, `${path}.exceptions`, (entry, entryPath) => {
     exactObject(entry, entryPath, ['ruleId', 'reason', 'owner', 'approvedBy', 'issue', 'reviewAfter'], ['ruleId', 'reason']);
     identifier(entry.ruleId, `${entryPath}.ruleId`);
@@ -360,21 +367,24 @@ function verificationRecord(value, path) {
   }
   if (value.acceptanceChecks !== undefined) array(value.acceptanceChecks, `${path}.acceptanceChecks`, (entry, entryPath) => {
     exactObject(entry, entryPath,
-      ['id', 'requirementId', 'status', 'executionId', 'testCaseId', 'detail'],
+      ['id', 'requirementId', 'requirementFingerprint', 'status', 'executionId', 'testCaseId', 'detail'],
       ['id', 'requirementId', 'status']);
     identifier(entry.id, `${entryPath}.id`);
     identifier(entry.requirementId, `${entryPath}.requirementId`);
     if (!RESULT_STATUSES.has(entry.status)) fail(`${entryPath}.status is not supported.`);
-    for (const key of ['executionId', 'testCaseId', 'detail']) text(entry[key], `${entryPath}.${key}`);
+    for (const key of ['requirementFingerprint', 'executionId', 'testCaseId', 'detail'])
+      text(entry[key], `${entryPath}.${key}`);
   }, 2_000);
   array(value.results, `${path}.results`, (entry, entryPath) => {
     exactObject(entry, entryPath,
-      ['id', 'changeId', 'status', 'method', 'detail', 'evidence', 'referenceIds'], ['id', 'changeId', 'status']);
+      ['id', 'changeId', 'requirementFingerprint', 'status', 'method', 'detail', 'evidence', 'referenceIds'],
+      ['id', 'changeId', 'status']);
     identifier(entry.id, `${entryPath}.id`);
     identifier(entry.changeId, `${entryPath}.changeId`);
     if (!RESULT_STATUSES.has(entry.status)) fail(`${entryPath}.status is not supported.`);
     if (entry.method !== undefined && !['deterministic', 'agent'].includes(entry.method))
       fail(`${entryPath}.method is not supported.`);
+    text(entry.requirementFingerprint, `${entryPath}.requirementFingerprint`, { maximum: 1_000 });
     text(entry.detail, `${entryPath}.detail`);
     if (entry.evidence !== undefined) evidence(entry.evidence, `${entryPath}.evidence`);
     if (entry.referenceIds !== undefined) strings(entry.referenceIds, `${entryPath}.referenceIds`);
@@ -701,6 +711,7 @@ function compactNode(node, nodes = new Map()) {
     memberCount: memberFileIds.length || undefined,
     membersOmitted: memberFileIds.length > shownFileIds.length
       ? memberFileIds.length - shownFileIds.length : undefined,
+    membershipFingerprint: node.membershipFingerprint,
   }).filter(([, value]) => value !== undefined && value !== null && value !== ''));
 }
 
@@ -726,6 +737,7 @@ function compactRef(ref) {
     type: ref.type,
     kind: ref.kind,
     operation: ref.operation,
+    mechanism: ref.mechanism,
     specifier: ref.specifier,
     line: ref.line,
     bindings: ref.bindings ? portableDependencyBindings(ref.bindings) : undefined,
@@ -907,8 +919,18 @@ export function reconcileDesign(input, catalog, { confirmRepository = false } = 
     const complete = !(saved.membersOmitted ?? 0);
     const sameMembers = complete && saved.memberCount === currentIds.length &&
       JSON.stringify(savedIds) === JSON.stringify(currentIds);
-    const sameFingerprint = saved.hash && current.hash && saved.hash === current.hash;
-    if (sameMembers || sameFingerprint) return null;
+    const sameMembershipFingerprint = saved.membershipFingerprint && current.membershipFingerprint &&
+      saved.membershipFingerprint === current.membershipFingerprint;
+    const legacySameContent = !saved.membershipFingerprint && complete &&
+      saved.hash && current.hash && saved.hash === current.hash;
+    if (sameMembers || sameMembershipFingerprint || legacySameContent) return null;
+    if (saved.membershipFingerprint && current.membershipFingerprint &&
+        saved.membershipFingerprint !== current.membershipFingerprint)
+      return { status: 'requires-review', id: current.id,
+        detail: `Semantic membership changed from ${saved.memberCount} to ${currentIds.length} files. Review the affected module boundary.` };
+    if (!complete)
+      return { status: 'requires-review', id: current.id,
+        detail: `This older design omitted ${saved.membersOmitted} membership records and cannot prove that the ${saved.memberCount}-file boundary is unchanged. Review the affected module boundary.` };
     return { status: 'requires-review', id: current.id,
       detail: `Semantic membership changed from ${saved.memberCount} to ${currentIds.length} files. Review the affected module boundary.` };
   };

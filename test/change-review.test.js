@@ -23,6 +23,81 @@ async function createCheckout(t) {
 }
 const action = (ws, fields) => ws.reviewAction({ ...ws.metadata(), ...fields });
 
+test('review follows individual operations across shared, split and redirected imports', async t => {
+  const { ws, repo } = await createCheckout(t);
+  const file = path.join(repo, 'checkout/checkout.js');
+  const split = await readFile(file, 'utf8');
+  await writeFile(file, split.replace(/^import .*\r?\nimport .*\r?\n/,
+    "import { submitOrder, readReceipt } from '../storage/storage.js';\n"));
+  await ws.refresh();
+  await action(ws, { action: 'mark-reviewed' });
+  const receipt = ws.state().snapshot.files.flatMap(f => f.symbols).find(s => s.name === 'readReceipt');
+  const differences = async selectionId => (await ws.changeReview({ selectionId })).sections.changes.items
+    .filter(row => row.kind === 'dependency');
+  await writeFile(file, split);
+  await ws.refresh();
+  assert.deepEqual(await differences('repository'), []);
+  await writeFile(path.join(repo, 'service.js'), 'export function submitOrder() {}');
+  await writeFile(file, split.replace('../storage/storage.js', '../service.js'));
+  await ws.refresh();
+  assert.deepEqual(await differences(receipt.id), []);
+  assert.deepEqual((await differences('repository')).map(row => row.title), ['submitOrder · Runtime import']);
+  await action(ws, { action: 'mark-reviewed' });
+  await writeFile(file, split.replace(/^import .*\r?\nimport .*\r?\n/,
+    "import { submitOrder, readReceipt } from '../storage/storage.js';\n"));
+  await ws.refresh();
+  assert.deepEqual(await differences(receipt.id), []);
+});
+
+test('a negative answer needs unresolved evidence, abandoned investigations remain recoverable', async t => {
+  const { ws } = await createCheckout(t);
+  const file = ws.state().snapshot.files.find(f => f.path === 'checkout/checkout.js');
+  const role = { nodeId: file.id, basis: 'documented', title: 'Checkout', responsibility: 'Accept orders.',
+    evidence: [{fileId: file.id, startLine: 1, endLine: 3}] };
+  const submit = role => ws.submitAnalysis({schemaVersion: 1, ...ws.metadata(), roles: [role]});
+  await submit(role);
+  const {requestId} = await action(ws, {action:'ask', selectionId:file.id, question:'Is there another service?'});
+  const input = {action:'answer', id:requestId, outcome:'no-supported-connection', answer:'No evidence here.',
+    recordIds:['role:' + file.id]};
+  await assert.rejects(action(ws,input), /unresolved/);
+  await action(ws, {action:'archive-request', id:requestId});
+  assert.equal((await ws.changeReview({})).sections.requests.total,0);
+  assert.equal((await ws.changeReview({requestId})).sections.requests.items[0].archived,true);
+  const replacement = await action(ws,{action:'ask',selectionId:'repository',question:'Which services exist?',supersedes:requestId});
+  assert.equal((await ws.changeReview(replacement)).sections.requests.items[0].supersedes,requestId);
+  await action(ws, {action:'restore-request', id:requestId});
+  await submit({...role,basis:'unresolved',responsibility:'Inspected both imports. No other service was established.'});
+  await action(ws,input);
+});
+
+test('workflow steps need matching endpoints or a visible gap', async t => {
+  const { ws } = await createCheckout(t);
+  const [file,store] = ['checkout/checkout.js','storage/storage.js'].map(p=>ws.state().snapshot.files.find(f=>f.path===p));
+  const relationships = ['order','receipt'].map((name,i)=>({
+    id:'relationship:'+name, type:'call', sourceId:file.symbols[i].id, targetId:store.symbols[i].id,
+    basis:'inferred',description:'Calls storage for '+name, evidence:[{fileId:file.id,startLine:1,endLine:8}]
+  }));
+  await ws.submitAnalysis({schemaVersion:1,...ws.metadata(),relationships});
+  const input = {action:'save-workflow', steps:relationships.map(r=>r.id),title:'Order and receipt'};
+  await assert.rejects(action(ws,input), /gap/);
+  await action(ws,{...input,gaps:['The caller between these operations is unknown.']});
+  assert.match((await ws.changeReview({})).sections.workflows.items[0].gaps.join(' '), /unknown/);
+  await ws.submitAnalysis({schemaVersion:1,...ws.metadata(),
+    relationships:[{...relationships[0], basis:'unresolved'}]});
+  await assert.rejects(action(ws,{...input,steps:[relationships[0].id]}), /gap/);
+});
+
+test('review identifies type-only members separately from runtime bindings', async t => {
+  const { ws,repo } = await createCheckout(t);
+  await action(ws,{action:'mark-reviewed'});
+  await writeFile(path.join(repo,'consumer.ts'),
+    "import { type Receipt, readReceipt } from './storage/storage.js';\nexport const lookup = () => readReceipt();\n");
+  await ws.refresh();
+  const rows = (await ws.changeReview({})).sections.changes.items.filter(row=>row.kind==='dependency');
+  assert.match(rows.find(row=>row.title.startsWith('Receipt')).title, /Type-only/);
+  assert.match(rows.find(row=>row.title.startsWith('readReceipt')).title, /Runtime/);
+});
+
 test('the CLI and viewer share a marked baseline, versioned answers and an exportable report', async (t) => {
   const { ws, base, repo } = await createCheckout(t);
   const server = createApp(ws);
@@ -38,6 +113,12 @@ test('the CLI and viewer share a marked baseline, versioned answers and an expor
         windowsHide: true,
       })
     ).stdout;
+  const hits = JSON.parse(await cli('search','readReceipt','--selection','directory:checkout'));
+  assert.equal(hits.matches.length, 2);
+  assert.ok(hits.matches.every(m=>m.path==='checkout/checkout.js'));
+  assert.equal(hits.nextCursor,null);
+  const all = JSON.parse(await cli('search','readReceipt'));
+  assert.ok(all.matches.some(m=>m.path==='storage/storage.js'));
   await cli('mark-reviewed');
   const report = JSON.parse(await cli('review', '--selection', 'file:storage%2Fstorage.js'));
   const { root, revision, stateRevision } = {

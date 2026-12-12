@@ -569,6 +569,7 @@ export function renderRulePreview(preview, view, options = {}) {
     <h3>Draft scope ${badge(preview.statusLabel ?? statusText(preview.status), statusTone(preview.status))}</h3>
     <p class="quiet">Applies means the file is a subject of this requirement. Excluded means an explicit exclusion won. Missing information is never shown as a pass.</p>
     <dl class="kv"><div><dt>Governed</dt><dd>${fileCount(applied.length)}</dd></div><div><dt>Checked</dt><dd>${fileCount(checks.checked)}</dd></div><div><dt>Not evaluated</dt><dd>${fileCount(checks.unevaluated)}</dd></div><div><dt>Excluded</dt><dd>${fileCount(excluded.length)}</dd></div>${preview.comparedWithSaved ? `<div><dt>Newly included</dt><dd>${fileCount(preview.added.length)}</dd></div><div><dt>Removed from saved scope</dt><dd>${fileCount(preview.removed.length)}</dd></div>` : ""}</dl>
+    ${!applied.length ? '<p class="notice">No governed files. Check the include paths and exclusions against this checkout.</p>' : ''}
     <h4>Graph preview</h4><p class="quiet">Subjects, exceptions, changes, findings, unresolved results, and context targets use distinct graph states.</p><div class="rule-preview-graph" data-preview-revision="${esc(preview.evaluatedRevision ?? "")}"></div>
     <h4>Coverage by component</h4>${renderCoverage(view, preview)}
     <h4>Resolved subjects</h4>${renderScopeEntries(view, [...applied, ...excluded])}
@@ -601,6 +602,7 @@ export async function openRuleEditor({
   onSave,
   notice,
   renderGraphOverlay,
+  selection,
 }) {
   if (!dialog || typeof request !== "function")
     throw new TypeError("Rule editor requires a dialog and request function.");
@@ -608,8 +610,14 @@ export async function openRuleEditor({
   dialog.className = "wide";
   const controller = new AbortController();
   dialog.__ruleEditorAbort = controller;
+  const rootRule = view.snapshot.files.some(file => file.path.startsWith('src/'))
+    ? DEFAULT_RULE : DEFAULT_RULE.replace('    - src/**','    - "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"');
+  const selectionList = selection?.ids?.map(id=>'    - ' + JSON.stringify(id)).join('\n');
+  const scoped = selectionList ? DEFAULT_RULE.replace('    - src/**', () => selectionList)
+    .replace('  exclude:\n    - "**/*.test.js"','  exclude: []') : '';
+  const useScope = scoped && new TextEncoder().encode(scoped).length < 65536;
   const initialRaw =
-    typeof raw === "string" ? raw : (entry?.diskRaw ?? entry?.raw ?? DEFAULT_RULE);
+    typeof raw === "string" ? raw : (entry?.diskRaw ?? entry?.raw ?? (useScope ? scoped : rootRule));
   const title = entry
     ? `Edit ${entry.rule.title}`
     : raw
@@ -618,7 +626,16 @@ export async function openRuleEditor({
   const projectEdit = entry ? entry.source === 'project' : Boolean(view.potetoProject?.profile);
   dialog.innerHTML = `<form class="rule-editor" method="dialog">
     <header class="panel-head"><div><span class="eyebrow">Poteto requirement</span><h2>${esc(title)}</h2></div>${button("Close", "close", "x")}</header>
-    <div class="editor-grid"><div class="editor-source"><label class="field"><span>Rule YAML</span><textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">${projectEdit ? 'Prepare a patch for the project rule. Apply it in your checkout and refresh the map.' : 'This editor and manual edits use the same workspace file. Use Refresh after changing it outside Cthru.'}</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon(projectEdit ? "file-diff" : "save")}${projectEdit ? 'Prepare project patch' : 'Save rule'}</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
+    <div class="editor-grid"><div class="editor-source">${!raw && !entry ? `<details class="rule-starter">
+    <summary>Write your first requirement</summary>
+    <fieldset><label>Title<input name="draftTitle" placeholder="Keep receipts direct"></label>
+    <label>Lens<select name="draftLens"><option>Codebase</option><option>Static analysis</option><option>Verification</option><option>Prose</option></select></label>
+    <label>What should happen?<input name="draftRequirement" placeholder="Checkout must retrieve receipts directly."></label>
+    <label>Why?<input name="draftReason" placeholder="Keep receipt lookup independent of submission."></label></fieldset>
+    <small>These fields fill in the YAML. Edit it directly for paths, checks and additional lenses.</small></details>` : ''}<label class="field"><span>Rule YAML</span>${!raw && !entry ? '<small>' +
+      (useScope ? 'Starting with ' + esc(selection.title) + ' · ' + selection.ids.length + ' explicit files. ' :
+        selectionList ? 'Selection too large to list. Use an inclusion path. ' : '') +
+      'Edit the requirement and its include paths, then preview before saving.</small>' : ''}<textarea name="raw" spellcheck="false" aria-label="Rule YAML">${esc(initialRaw)}</textarea></label><p class="quiet">${projectEdit ? 'Prepare a patch for the project rule. Apply it in your checkout and refresh the map.' : 'This editor and manual edits use the same workspace file. Use Rescan code after changing it outside Cthru.'}</p><div class="editor-actions"><button type="button" class="button" data-editor-action="preview">${icon("scan-search")}Preview scope</button><button type="submit" class="button primary">${icon(projectEdit ? "file-diff" : "save")}${projectEdit ? 'Prepare project patch' : 'Save rule'}</button></div></div><section class="editor-preview" aria-live="polite">${renderRulePreview(null, view)}</section></div>
   </form>`;
 
   if (!dialog.open) dialog.showModal();
@@ -686,7 +703,9 @@ export async function openRuleEditor({
       event.target.closest(".draft-source-review")?.remove();
   }, { signal: controller.signal });
 
+  const original = textarea.value;
   function markPreviewStale() {
+    form.dataset.dirty = String(textarea.value !== original);
     previewGeneration += 1;
     previewResult = null;
     previewDependencyPage = 0;
@@ -720,7 +739,26 @@ export async function openRuleEditor({
   previewButton.addEventListener("click", preview, {
     signal: controller.signal,
   });
-  textarea.addEventListener("input", markPreviewStale, {
+  // Starter fields operate only while the generated template is intact.
+  // Never regenerate over free-form YAML or an imported rule.
+  const starter = form.querySelector(".rule-starter");
+  starter?.addEventListener("input", () => {
+    const title = form.elements.draftTitle.value.trim();
+    const id = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+    let draft = original.replace(/^id: .+$/m, 'id: ' + (id || 'new-rule'))
+      .replace('  - Codebase', '  - ' + form.elements.draftLens.value);
+    for (const [key, value] of [['title',title], ['requirement',form.elements.draftRequirement.value],
+        ['rationale',form.elements.draftReason.value]]) {
+      if (value.trim()) draft = draft.replace(new RegExp('^' + key + ': .+$', 'm'),
+        () => key + ': ' + JSON.stringify(value.trim()));
+    }
+    textarea.value = draft;
+    markPreviewStale();
+  }, {signal:controller.signal});
+  textarea.addEventListener("input", () => {
+    if (starter) starter.hidden = true;
+    markPreviewStale();
+  }, {
     signal: controller.signal,
   });
   form.addEventListener(
@@ -750,11 +788,17 @@ export async function openRuleEditor({
           });
           return;
         }
+        const saving = textarea.value;
         const saved = await request("rules", {
           ...requestData(textarea.value),
           previousRaw: entry?.diskRaw ?? entry?.raw ?? null,
           stateRevision: view.stateRevision,
         });
+        if (textarea.value !== saving) {
+          setNotice(notice, 'An earlier version was saved. Copy your new edits before reloading the rule.', 'error');
+          return;
+        }
+        form.dataset.dirty = 'false';
         const previousIds = new Set(
           (view.rules ?? []).map((item) => item.rule.id),
         );

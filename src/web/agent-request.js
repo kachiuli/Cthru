@@ -78,9 +78,14 @@ export function prepareAgentRequest(item, snapshot, viewer = {}, goal = 'explana
       ? 'Explain why this declaration exists, who uses it, what it receives and returns, and any supported effects. Investigate one relevant boundary if it helps explain the responsibility.'
       : 'Explain what this area owns and trace one useful workflow across its boundary. Attribute each hop to the file or function that actually performs it.';
   const settings = agentWorkspaceInstructions(snapshot.root, viewer);
+  if (goal === 'verification')
+    return `Use Cthru to check the recorded test evidence for ${item?.title || snapshot.name} in ${JSON.stringify(snapshot.root)}.
+${settings}
+${commands.join('\n')}
+Compare the active snapshot with ${snapshot.revision}. Inspect relevant assertions and actual test results. Use only already authorized test commands or matching recorded runs. If no run is available, state that limitation. Follow “Record an execution result” in AGENT-GUIDE.md to import the actual outcome with cthru verification-import run.json. Preserve failures and skipped tests. Never infer a passing result from a test definition. Do not edit the subject code.`;
   return `Use Cthru to investigate ${item?.title || snapshot.name} in ${JSON.stringify(snapshot.root)}. ${task}
 ${settings}${snapshot.revision ? 'Requested snapshot ' + snapshot.revision + '. Compare it with the current template and re-read changed source before submitting.\n' : ''}${detail}
 ${commands.join('\n')}
 
-Read the supporting ranges with cthru source. Start from cthru template. Reuse current record IDs and add roles only where an explanation helps. For each communication hop, submit one relationship with the actual endpoints. Put the source and target observations in contractSides.source and contractSides.target, each with a summary and its own citations also listed in evidence. A client request supports a client expectation. Leave unsupported sides open; use targetId: null for an API request whose provider is unknown. Keep calls, HTTP, events and data access distinct. Submit with cthru submit and refresh the browser.`;
+Read the supporting ranges with cthru source. Start from cthru template. Reuse current record IDs and add roles only where an explanation helps. For each communication hop, submit one relationship with the actual endpoints. Put the source and target observations in contractSides.source and contractSides.target, each with a summary and its own citations also listed in evidence. A client request supports a client expectation. Leave unsupported sides open; use targetId: null for an API request whose provider is unknown. For a one-sided event or data access, use targetStatus "unresolved", targetId null and a cited source side only. Keep calls, HTTP, events and data access distinct. Use mechanism for more detail. Submit with cthru submit and choose Reload analysis in the browser.`;
 }

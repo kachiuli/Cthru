@@ -53,6 +53,7 @@ function compactEdge(edge) {
     kind: edge.kind,
     resolution: edge.resolution,
     resolutionKind: edge.resolutionKind,
+    ...(edge.externalKind ? {externalKind:edge.externalKind} : {}),
     typeOnly: edge.typeOnly,
     moduleLoad: edge.moduleLoad,
     specifier: edge.specifier,

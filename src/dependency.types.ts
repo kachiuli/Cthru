@@ -33,6 +33,7 @@ export interface DependencyReference {
   path?: string;
   specifier?: string;
   operation?: string;
+  mechanism?: string;
   description?: string;
   basis?: string;
   stale?: boolean;

@@ -36,6 +36,7 @@ function upload() {
 
 export function createDesignFiles(repositoryKey, options = {}) {
   const env = options.platform || window;
+  const downloadFile = options.download ?? ((text, name) => download(text, name));
   const prefix = 'cthru.design.recovery.v2:' + encodeURIComponent(repositoryKey) + ':';
   const oldKey = 'cthru.design.recovery.v1:' + repositoryKey;
   let key = prefix + crypto.randomUUID();
@@ -53,6 +54,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
   const confirm = msg => env.confirm(msg);
   const backward = [], forward = [];
   let doc = null, filename = '', handle = null, diskText = null, dirty = false;
+  let fileDisposition = 'local';
   let recoveryError = null;
   let corruptKey = null;
   let lastEditGroup = null;
@@ -66,7 +68,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
   }
   function recoverable() {
     try {
-      if (doc && (dirty || filename)) env.localStorage.setItem(key, JSON.stringify({ doc, filename, dirty }));
+      if (doc && (dirty || filename)) env.localStorage.setItem(key, JSON.stringify({ doc, filename, dirty, fileDisposition }));
       else env.localStorage.removeItem(key);
       recoveryWarning = null;
       return true;
@@ -77,9 +79,35 @@ export function createDesignFiles(repositoryKey, options = {}) {
       return false;
     }
   }
+  function rotateRecoverySlot() {
+    key = prefix + crypto.randomUUID();
+    try { env.sessionStorage?.setItem(prefix, key); } catch { /* Recovery still uses the new local slot. */ }
+  }
   const permitSwitch = () => !dirty || confirm('Discard the unsaved edits to this design?');
-  function install(value, name, fileHandle = null, original = null, edited = true) {
+  function recoveryCopies() {
+    try {
+      const storage = env.localStorage;
+      return Array.from({ length: storage.length }, (_, index) => storage.key(index))
+        .filter(candidate => candidate?.startsWith(prefix))
+        .flatMap(candidate => {
+          try {
+            const saved = JSON.parse(storage.getItem(candidate));
+            return saved?.doc ? [{
+              key: candidate,
+              name: saved.doc.name,
+              updatedAt: saved.doc.updatedAt,
+              filename: saved.filename || '',
+              fileDisposition: saved.fileDisposition || '',
+              current: candidate === key,
+            }] : [];
+          } catch { return []; }
+        })
+        .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)));
+    } catch { return []; }
+  }
+  function install(value, name, fileHandle = null, original = null, edited = true, disposition = null) {
     doc = value; filename = name || ''; handle = fileHandle; diskText = original; dirty = edited;
+    fileDisposition = disposition ?? (fileHandle ? 'native' : name ? 'opened' : 'local');
     recoveryError = null;
     backward.length = forward.length = 0;
     lastEditGroup = null;
@@ -98,7 +126,8 @@ export function createDesignFiles(repositoryKey, options = {}) {
     const raw = await file.text();
     const value = check(JSON.parse(raw.replace(/^\uFEFF/, '')));
     if (!permitSwitch()) return false;
-    return install(value, file.name, nextHandle || null, nextHandle ? raw : null, false);
+    return install(value, file.name, nextHandle || null, nextHandle ? raw : null, false,
+      nextHandle ? 'native' : 'opened');
   }
   async function save(asNew) {
     if (!doc) return false;
@@ -119,13 +148,22 @@ export function createDesignFiles(repositoryKey, options = {}) {
       const writer = await target.createWritable();
       await writer.write(text);
       await writer.close();
-    } else download(text, proposedName);
+    } else downloadFile(text, proposedName);
     // A native picker can outlive a browser event. Never discard edits made while it was open.
     if (doc !== original) return true;
-    if (asNew) return install(next, target?.name || proposedName, target, target ? text : null, false);
+    if (asNew) {
+      if (!target) rotateRecoverySlot();
+      const installed = install(next, target?.name || proposedName, target, target ? text : null, false,
+        target ? 'native' : 'download');
+      if (!target && recoveryWarning) dirty = true;
+      if (!target) rotateRecoverySlot();
+      return installed;
+    }
     handle = target; filename = target?.name || proposedName; diskText = target ? text : null; dirty = false;
+    fileDisposition = target ? 'native' : 'download';
     lastEditGroup = null;
-    recoverable();
+    if (!recoverable() && !target) dirty = true;
+    if (!target) rotateRecoverySlot();
     return true;
   }
   async function fileOperation(fn) {
@@ -141,8 +179,16 @@ export function createDesignFiles(repositoryKey, options = {}) {
   env.addEventListener('beforeunload', warnOnExit);
   return {
     get doc() { return doc; }, get filename() { return filename; }, get dirty() { return dirty; },
+    get saveLabel() {
+      if (dirty) return 'Unsaved changes';
+      if (fileDisposition === 'native' && filename) return 'Saved · ' + filename;
+      if (fileDisposition === 'download' && filename) return 'Download requested · ' + filename + ' · Check your downloads';
+      if (fileDisposition === 'opened' && filename) return 'Opened copy · ' + filename;
+      return 'Local draft';
+    },
     get recoveryError() { return recoveryError; },
     get recoveryWarning() { return recoveryWarning; },
+    get recoveryCopies() { return recoveryCopies(); },
     get canUndo() { return !!backward.length; }, get canRedo() { return !!forward.length; },
     setChecker(fn) { checker = fn; },
     replace(value, name, edited = true) { const next = check(value); return permitSwitch() && install(next, name, null, null, edited); },
@@ -194,7 +240,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
           continue;
         }
         // Other tabs retain their original copy even after this copy is closed.
-        const recovered = install(next, saved.filename, null, null, Boolean(saved.dirty));
+        const recovered = install(next, saved.filename, null, null, Boolean(saved.dirty), saved.fileDisposition || null);
         if (candidateKey === oldKey && !recoveryWarning && storage.getItem(oldKey) === raw)
           storage.removeItem(oldKey);
         return recovered;
@@ -210,6 +256,14 @@ export function createDesignFiles(repositoryKey, options = {}) {
         return true;
       } catch {
         recoveryWarning = 'Automatic browser recovery could not be removed. Browser storage may be unavailable.';
+        return false;
+      }
+    },
+    removeRecoveryCopy(copyKey) {
+      if (!String(copyKey ?? '').startsWith(prefix)) return false;
+      try { env.localStorage.removeItem(copyKey); return true; }
+      catch {
+        recoveryWarning = 'The recovery copy could not be removed. Browser storage may be unavailable.';
         return false;
       }
     },
@@ -233,6 +287,28 @@ export function createDesignFiles(repositoryKey, options = {}) {
       lastEditTime = now;
       forward.length = 0; doc = next; dirty = true; recoverable(); return true;
     },
+    editPresentation(mutator) {
+      if (!doc) throw new Error('Open or create a design first.');
+      // A gesture only changes layout. Keep each revision's module positions
+      // without cloning or revalidating its entire baseline on every pan.
+      const updatedAt = new Date().toISOString();
+      const apply = value => {
+        const layout = structuredClone(value.layout);
+        mutator({ layout });
+        return { ...value, layout, updatedAt };
+      };
+      const next = apply(doc);
+      if (JSON.stringify(next.layout) === JSON.stringify(doc.layout)) return false;
+      validateDesign(next);
+      // Presentation follows the user across semantic history. It is deliberately
+      // excluded from the undo stack so panning cannot evict an architectural edit.
+      doc = next;
+      for (let index = 0; index < backward.length; index++) backward[index] = apply(backward[index]);
+      for (let index = 0; index < forward.length; index++) forward[index] = apply(forward[index]);
+      dirty = true;
+      recoverable();
+      return true;
+    },
     undo() { if (!backward.length) return false; lastEditGroup = null; forward.push(doc); doc = backward.pop(); dirty = true; recoverable(); return true; },
     redo() { if (!forward.length) return false; lastEditGroup = null; backward.push(doc); doc = forward.pop(); dirty = true; recoverable(); return true; },
     open: () => fileOperation(() => open(true)), importFile: () => fileOperation(() => open(false)),
@@ -241,7 +317,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
       if (!doc || !permitSwitch()) return false;
       const next = fork(doc); next.name += ' (alternative)'; return install(check(next), '');
     },
-    exportFile() { if (!doc) return false; download(designFileText(doc), filename || suggestedName(doc.name)); return true; },
+    exportFile() { if (!doc) return false; downloadFile(designFileText(doc), filename || suggestedName(doc.name)); return true; },
     close() { return permitSwitch() && install(null, '', null, null, false); },
     dispose() { env.removeEventListener('beforeunload', warnOnExit); },
   };

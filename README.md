@@ -6,6 +6,8 @@ Your existing coding agent can add feature groups, plain-language responsibiliti
 
 Open **Architecture design** from the map to draw a proposed module, change one dependency and keep the other connections intact. Save an unfinished proposal as a portable `.cthru.json` file. Your coding agent can implement it from that file, and Cthru can compare it with a fresh scan.
 
+For recent changes to the map, design editor, rule scopes and verification, see the [product review follow-up](docs/review-fixes.md).
+
 ## Start here
 
 You need Node.js 22.18 or later in the 22.x series, or Node.js 24 or newer. Run these commands in the Cthru checkout.
@@ -24,7 +26,7 @@ node ./src/cli.js viewer "C:\path\to\repository"
 
 Open the address printed in the terminal in a browser on the same machine. You can open it while Cthru is scanning. The page reports file discovery, files read, dependency resolution and saving. Piped commands and `--json` return machine-readable output, including `viewerUrl`.
 
-After upgrading Cthru, restart an older viewer process and choose **Rescan source** from the menu beside **Refresh** to rebuild the dependency map.
+After upgrading Cthru, restart an older viewer process and choose **Rescan code** to rebuild the dependency map.
 
 In the browser, choose **User guide** in the header whenever you need a walkthrough. It explains how to navigate the map, read evidence, use the four Poteto lenses, and keep the map current.
 
@@ -39,15 +41,15 @@ To try the design workflow on a small example, run `node src/cli.js viewer examp
 3. To understand a connection, select its arrow on the map. An import shows which module supplies a dependency. A call or HTTP contract can carry a separate explanation with its own evidence.
 4. For a function or connection you want explained, choose **Use coding agent** and paste the prepared request into your coding chat.
 
-The browser and CLI share one analysis workspace. **Refresh** loads saved agent analysis and rule edits. **Rescan source** rebuilds the structural map after code changes.
+The browser and CLI share one analysis workspace. **Reload analysis** loads saved agent analysis and workspace rule edits. **Rescan code** rebuilds the structural map after code changes.
 
 ## Review a change before or after coding
 
 In **Architecture design**, use **Add module** to sketch a boundary or **Combine modules** to bring two or more boundaries together. Keep a selected module as the destination or name a new one. To remove an existing boundary, select it and choose **Plan module removal**. **Current** still shows the original structure. **Proposed** shows the new boundaries and flags connections needing a route. Save the proposal as a `.cthru.json` file to reopen it or give it to your coding agent. [Design walkthrough](docs/architecture-design.md)
 
-Choose **Review my changes** on the map, or select a connection and choose **Review**. Pick an individual reference to focus on just that operation. **Mark reviewed** sets a local comparison point. Rescan after editing to see changed routes, rule coverage and interpretations that need attention. A second dependency hop shows files that import a direct participant. Its label explains how much that tells you about behavior.
+Choose **Set a baseline** before starting work, then **Review my changes** on the map, or select a connection and choose **Review**. Pick an individual reference to focus on just that operation. **Mark reviewed** sets a local comparison point. Rescan after editing to see changed routes, rule coverage and interpretations that need attention. A second dependency hop shows files that import a direct participant. Its label explains how much that tells you about behavior.
 
-In **Architecture design**, an import such as `import { submitOrder, readReceipt } from './storage.js'` offers two selections. Choose **Redirect selected** for `submitOrder`. Choose **Keep selected direct** for `readReceipt` to make its original route an explicit requirement. **Review changes** shows the route and its linked receipt test separately. If a required test fails, generate a **Follow-up** prompt to give the agent the failed case and its recorded command. **Download Markdown** exports the displayed review with its revision and counts. [Change review walkthrough](docs/change-review.md)
+In **Architecture design**, an import such as `import { submitOrder, readReceipt } from './storage.js'` offers two selections. Choose **Redirect selected** for `submitOrder`. Choose **Keep selected direct** for `readReceipt` to make its original route an explicit requirement. **Review changes** shows the route and its linked receipt test separately. If a required test fails, generate a **Follow-up** prompt to give the agent the failed case and its recorded command. For a long review, choose **Export displayed pages** or **Export all rows** (up to 5,000 total). Source excerpts are optional. [Change review walkthrough](docs/change-review.md)
 
 ## Ask your coding agent
 
@@ -105,7 +107,7 @@ When an expanded module has its own contract, the canvas keeps a module boundary
 
 For an HTTP request, read the **Client expectation** and the provider's observation separately. Each has its own citations. A client may expect a particular response while the handler's behavior is still unknown. An unlocated provider stays open on the client record. Older relationships retain their original evidence until an agent attributes it to a side.
 
-For a first walkthrough, select the repository and choose **Use coding agent**. Paste the prepared request into your coding chat. Ask it to explain the main applications and trace one user action. Later, use **Prepare explanation request** or **Prepare contract request** on the area you want to understand, then choose **Refresh** after the agent submits.
+For a first walkthrough, select the repository and choose **Use coding agent**. Paste the prepared request into your coding chat. Ask it to explain the main applications and trace one user action. Later, use **Prepare explanation request** or **Prepare contract request** on the area you want to understand, then choose **Reload analysis** after the agent submits.
 
 The **Poteto summary** compares applicable rules across all four lenses. A feature shows how many member files are governed. A function inherits file rules and can also have assertion-specific evidence. **Show all rules** clears an active rule filter.
 
@@ -191,13 +193,19 @@ Coverage cards count governed files for scope and individual findings for check 
 
 Selectors accept package names, repository-relative paths, and stable package IDs. For example, `package:packages%2Fdata` identifies `packages/data`. The preview follows the current **Structure** or **Features** map and shows partial coverage for features that span directories.
 
-Local workspace rules live in `~/.cthru-workspace/<checkout-directory>/rules/`. Adopted team rules live in `.poteto/rules/`. The UI identifies the source. Refresh after editing YAML outside the browser. `CTHRU_WORKSPACE` selects a different workspace location.
+Local workspace rules live in `~/.cthru-workspace/<checkout-directory>/rules/`. Adopted team rules live in `.poteto/rules/`. The UI identifies the source. Choose **Reload analysis** after editing workspace YAML outside the browser. `CTHRU_WORKSPACE` selects a different workspace location.
 
 The subject repository remains read-only during scanning. Cthru does not install its dependencies or run its application.
 
 </details>
 
+Moving the same checkout? See [transfer interpretations](AGENT-GUIDE.md#transfer-interpretations). Design files contain selected baseline evidence and your decisions. Local rules, runs and the full analysis stay in your workspace.
+
 ## Coverage
+
+Choose **Overview** to see how the main areas connect. **Trace a function** opens a filtered search. A zero beside an uninvestigated function means no calls have been established. Read its file dependencies or prepare an agent request. **Show external** includes built-ins and packages. An undeclared or virtual name needs investigation before you rely on it.
+
+When opening a different repository, Cthru uses that checkout’s settings unless you opt into overrides. In **Scan settings**, enter one pattern per line. A pattern like `{apps,packages}/**` stays intact. Check the estimated file count and budget before rescanning. Increasing the budget cannot recover files beyond the inventory limit.
 
 The scanner analyzes JS, JSX, TS, TSX, and modern module extensions. It inventories other files and reports excluded, unsupported, skipped, external, and unresolved references separately. Missing edges never establish independence.
 

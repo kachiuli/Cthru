@@ -1,4 +1,42 @@
-/** A recorded observation lets the next comparison identify regressions. */
+/** @typedef {{id: string, revision: number, baseline: {reproducibility?: object}}} CheckpointDesign */
+/** @typedef {{id: string, status: string, stale?: boolean}} CheckpointExecution */
+/** @typedef {{
+ * id: string,
+ * requirementId: string,
+ * requirementFingerprint?: string,
+ * status: string,
+ * reason?: string,
+ * executionId?: string,
+ * testCaseId?: string,
+ * }} CheckpointAcceptance */
+/** @typedef {{
+ * id: string,
+ * status: string,
+ * reason?: string,
+ * requirementFingerprint?: string,
+ * method?: string,
+ * assessment?: {evidence?: object[]},
+ * evidence?: {citations?: object[], referenceIds?: string[]},
+ * }} CheckpointResult */
+/** @typedef {{
+ * designId: string,
+ * designRevision: number,
+ * designFingerprint?: string,
+ * snapshotRevision?: string,
+ * reconciliation?: {compatible?: boolean},
+ * results: CheckpointResult[],
+ * executions?: CheckpointExecution[],
+ * acceptanceChecks?: CheckpointAcceptance[],
+ * summary?: object,
+ * evidenceVerdict?: object,
+ * reproducibility?: object,
+ * }} CheckpointReport */
+
+/**
+ * A recorded observation lets the next comparison identify regressions.
+ * @param {CheckpointDesign} design
+ * @param {CheckpointReport} report
+ */
 export function verificationCheckpoint(design, report) {
   if (report.designId !== design.id || report.designRevision !== design.revision || !report.reconciliation?.compatible)
     throw new Error('Verify this design revision against its repository first.');
@@ -17,6 +55,7 @@ export function verificationCheckpoint(design, report) {
     verdict: report.evidenceVerdict,
     acceptanceChecks: (report.acceptanceChecks ?? []).map(check => ({
       id: check.id, requirementId: check.requirementId, status: check.status,
+      ...(check.requirementFingerprint ? { requirementFingerprint: check.requirementFingerprint } : {}),
       executionId: check.executionId, ...(check.testCaseId ? { testCaseId: check.testCaseId } : {}),
       detail: check.reason,
     })),
@@ -24,6 +63,7 @@ export function verificationCheckpoint(design, report) {
     // Keep a bounded record of the reasons; a fresh comparison can reproduce every row.
     results: report.results.slice(0, 100).map(item => ({
       id: item.id, changeId: item.id, status: item.status, detail: item.reason,
+      ...(item.requirementFingerprint ? { requirementFingerprint: item.requirementFingerprint } : {}),
       ...(item.method && { method:item.method }),
       evidence: (item.assessment?.evidence ?? item.evidence?.citations ?? []).slice(0, 8),
       referenceIds: (item.evidence?.referenceIds ?? []).slice(0, 12),

@@ -243,7 +243,12 @@ export async function buildChangeReview(state, input, options = {}) {
   const exact = ['symbol', 'edge', 'relationship', 'connection'].includes(selection.kind);
   const changes = baselineDifferences(state).filter((d) => {
     if (exact && d.kind === 'dependency') {
-      if (directRefs.has(d.id)) return true;
+      // The same statement can include several exports. A route change for
+      // one export need not affect the other symbols imported alongside it.
+      const current = d.currentRef;
+      if (directRefs.has(d.id) && (selection.kind !== 'symbol' ||
+          current?.to !== impact.declarationFile?.path ||
+          current.exportNames.some(name => impact.exports.has(name)))) return true;
       const old = d.previousRef;
       return (
         old?.resolution === 'internal' &&
@@ -298,7 +303,7 @@ export async function buildChangeReview(state, input, options = {}) {
   );
   const requestRows = notes.requests.filter(
     (r) =>
-      (input.includeArchived === true || !r.archived) &&
+      (input.includeArchived === true || !r.archived || r.id === input.requestId) &&
       (all ||
         selectedIds.has(r.selectionId) ||
         r.memberIds?.some((id) => selectedIds.has(id)) ||
@@ -319,10 +324,14 @@ export async function buildChangeReview(state, input, options = {}) {
     requests: requestRows,
     endorsements: notes.endorsements.filter((e) => all || relevant.has(e.id)),
   };
+  // Export whole sections together, with a hard bound separate from interactive paging.
+  const exportRows = input.exportRows === true;
+  if (exportRows && Object.values(collections).reduce((sum,rows)=>sum+rows.length,0) > 5000)
+    throw new AgentAnalysisError('Over 5,000 rows. Select a smaller area or export displayed pages.');
   const sections = Object.fromEntries(
     Object.entries(collections).map(([name, items]) => [
       name,
-      paginate(items, offsets[name] ?? offset, limit),
+      exportRows ? paginate(items, 0, 5000) : paginate(items, offsets[name] ?? offset, limit),
     ])
   );
   const locations = new Map(interpretations.map((item) => [item.id, item.locateId]));
@@ -387,6 +396,7 @@ export async function buildChangeReview(state, input, options = {}) {
       (r) => r.evidence ?? []
     );
     const unique = new Map(references.map((r) => [[r.fileId, r.startLine, r.endLine].join('|'), r]));
+    report.excerptCount = unique.size;
     report.excerpts = [];
     for (const r of [...unique.values()].slice(0, 6)) {
       try {

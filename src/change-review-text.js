@@ -137,7 +137,7 @@ export function reviewMarkdown(report) {
       lines.push('- ' + literal(row.title) + ' — ' + literal(row.detail));
       for (const key of ['inputs', 'outputs', 'effects', 'errors'])
         if (item[key]?.length) lines.push('  - ' + key + ': ' + literal([item[key]].flat().join(', ')));
-      for (const ref of (item.evidence ?? []).slice(0, 3)) lines.push('  - ' + sourceLine(ref));
+      for (const ref of (item.evidence ?? [])) lines.push('  - ' + sourceLine(ref));
       if (item.testCase && !item.outcomeCount)
         lines.push('  - No recorded outcome for ' + literal(item.testCase) + '.');
       for (const outcome of item.outcomes ?? [])
@@ -158,6 +158,7 @@ export function reviewMarkdown(report) {
         lines.push('  - ' + literal(step.title) + ' — ' + literal(step.status));
       for (const result of item.results ?? [])
         lines.push('  - ' + literal(result.title) + ' — ' + literal(result.status));
+      if (item.supersedes) lines.push('  - Replaces archived investigation ' + literal(item.supersedes));
       for (const gap of item.gaps ?? []) lines.push('  - Open question: ' + literal(gap));
     }
     if (page.items.length < page.total)
@@ -165,6 +166,8 @@ export function reviewMarkdown(report) {
   }
   if (report.excerpts?.length) {
     lines.push('', '## Requested source excerpts', '');
+    if (report.excerptCount > report.excerpts.length)
+      lines.push('Selected excerpts · ' + report.excerpts.length + ' of ' + report.excerptCount + ' locations. See the citations for the remaining sources.');
     for (const ref of report.excerpts)
       lines.push(
         literal(ref.path || ref.fileId) + ' · line ' + ref.startLine,
