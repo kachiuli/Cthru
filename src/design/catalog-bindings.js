@@ -1,6 +1,14 @@
 import { splitDependencyReferenceBindings } from '../dependency-description.js';
 
-/** Expand the same compact statements in Design and during server-side verification. */
+/** @typedef {import('../dependency.types.js').Binding} Binding */
+/** @typedef {import('../dependency.types.js').DependencyReference & {bindings: Array<string | Binding>}} CatalogReference */
+
+/**
+ * Expand the same compact statements in Design and during server-side verification.
+ * @template {{statements?: boolean, refs: CatalogReference[]}} Catalog
+ * @param {Catalog} catalog
+ * @returns {Catalog | (Omit<Catalog, 'statements' | 'refs'> & {refs: CatalogReference[]})}
+ */
 export function expandCatalogBindings(catalog) {
   if (!catalog.statements) return catalog;
   const { statements, refs, ...rest } = catalog;

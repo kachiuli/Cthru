@@ -1,19 +1,29 @@
+/** @typedef {{workspaceBase?: string, cliPort?: number, cliPath?: string}} AgentViewer */
+/** @typedef {{members?: readonly string[], origin?: string, type?: string, source?: string, target?: string, sourceId?: string}} AgentSelectionRecord */
+/** @typedef {{id?: string, kind?: string, title?: string, record?: AgentSelectionRecord}} AgentSelection */
+/** @typedef {{root: string, name: string, revision?: string}} AgentSnapshot */
+
+/** @param {string} root */
 export const isWindowsRepository = root => /^[A-Za-z]:|^\\\\/.test(root);
 
+/** @param {unknown} value @param {boolean} windows */
 export function shellLiteral(value, windows) {
   return "'" + String(value).replaceAll("'", windows ? "''" : "'\\''") + "'";
 }
 
+/** @param {unknown} value @param {boolean} windows */
 function quoted(value, windows) {
   const text = String(value);
   if (/^[\w.:/%@+~-]+$/.test(text)) return JSON.stringify(text);
   return shellLiteral(text, windows);
 }
 
+/** @param {readonly unknown[] | null | undefined} values */
 const uniqueIds = (values) => [
   ...new Set((values ?? []).filter((value) => typeof value === 'string' && value)),
 ];
 
+/** @param {string} root @param {AgentViewer} [viewer] */
 export function agentWorkspaceInstructions(root, viewer = {}) {
   if (!viewer.workspaceBase || !Number.isInteger(viewer.cliPort)) return '';
   const windows = isWindowsRepository(root);
@@ -26,8 +36,12 @@ export function agentWorkspaceInstructions(root, viewer = {}) {
   ].join('\n');
 }
 
+/**
+ * @param {AgentSelection | null | undefined} item
+ * @param {(value: unknown) => string} quote
+ */
 function aggregateRequest(item, quote) {
-  const record = item.record ?? {};
+  const record = item?.record ?? {};
   const members = uniqueIds(record.members);
   const selected = members.slice(0, 6);
   const collection = record.origin === 'agent' ? 'relationships' : 'edges';
@@ -53,8 +67,15 @@ function aggregateRequest(item, quote) {
   };
 }
 
+/**
+ * @param {AgentSelection | null | undefined} item
+ * @param {AgentSnapshot} snapshot
+ * @param {AgentViewer} [viewer]
+ * @param {string} [goal]
+ */
 export function prepareAgentRequest(item, snapshot, viewer = {}, goal = 'explanation') {
   const windows = isWindowsRepository(snapshot.root);
+  /** @param {unknown} value */
   const quote = value => quoted(value, windows);
   const kind = item?.kind || 'repository';
   let commands;
@@ -63,7 +84,7 @@ export function prepareAgentRequest(item, snapshot, viewer = {}, goal = 'explana
     ({ commands, detail } = aggregateRequest(item, quote));
   } else {
     const selectionId =
-      ['external', 'unresolved'].includes(item?.kind) && item.record?.sourceId
+      ['external', 'unresolved'].includes(kind) && item?.record?.sourceId
         ? item.record.sourceId
         : item?.id || 'repository';
     commands = [`cthru context ${quote(selectionId)}`];
