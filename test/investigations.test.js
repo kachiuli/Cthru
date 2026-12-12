@@ -52,13 +52,14 @@ test('prepares one bounded no-key agent request with supplied evidence', () => {
     guidance: 'Read both endpoints.',
     evidence: [{ fileId: "file:src%2Fit's.ts", startLine: 7, endLine: 114 }],
   }, { id: file.id, snapshotRevision: 'sha256:pin', stateRevision: 'state:pin' },
-  { root: 'C:\\code\\fixture' }, { cliPort: 4321, workspaceBase: 'C:\\analysis files' });
+  { root: 'C:\\code\\fixture' }, { cliPort: 4321, workspaceBase: 'C:\\analysis files', cliPath: 'C:\\Cthru tools\\src\\cli.js' });
   assert.match(prompt, /\$env:CTHRU_PORT="4321"/);
   assert.ok(prompt.includes("$env:CTHRU_WORKSPACE='C:\\analysis files'"));
   assert.match(prompt, /query investigations --selection 'file:src%2Fclient.ts' --limit 20 --snapshot 'sha256:pin' --state 'state:pin'/);
   assert.match(prompt, /source 'file:src%2Fit''s.ts' --start 7 --end 46 --snapshot 'sha256:pin'/);
   assert.match(prompt, /one bounded queue item/);
-  assert.match(prompt, /cthru submit/);
+  for (const operation of ['query investigations', 'source', 'context', 'submit'])
+    assert.ok(prompt.includes("node 'C:\\Cthru tools\\src\\cli.js' " + operation));
 });
 
 test('renders matched, displayed and remaining queue counts with navigable actions', () => {

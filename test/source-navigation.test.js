@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { pageSourceText, searchSourceText } from '../src/server/source-navigation.js';
+import { encodeCursor, pageSourceText, searchSourceText } from '../src/server/source-navigation.js';
+
+test('source cursors preserve Unicode in unpadded base64url JSON', () => {
+  const cursor = encodeCursor({ selectionId: 'symbol:🙂', line: 3 });
+  assert.doesNotMatch(cursor, /[+/=]/);
+  assert.deepEqual(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')), {
+    version: 1,
+    selectionId: 'symbol:🙂',
+    line: 3,
+  });
+});
+
+test('a Unicode character at a page boundary remains part of the source', () => {
+  const text = '1234\uFEFFq';
+  const page = pageSourceText({ startLine: 1, endLine: 1, text }, 4, 4);
+  assert.equal(page.text, text.slice(4));
+  assert.equal(page.textBytes, Buffer.byteLength(page.text));
+});
 
 test('source pages preserve complete lines, separators, and UTF-8 cursor boundaries', () => {
   const excerpt = { startLine: 1, endLine: 2, text: 'abcd\nx' };

@@ -28,6 +28,88 @@ function record(state, overrides = {}) {
   };
 }
 
+test('CI verification provenance must match a clean checkout while local dirty results remain importable', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-verification-provenance-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  const sourcePath = path.join(repository, 'app.js');
+  await writeFile(sourcePath, 'export const value = 1;\n');
+  const subfolder = path.join(repository, 'package');
+  await mkdir(subfolder);
+  await writeFile(path.join(subfolder, 'index.js'), 'export const nested = true;\n');
+  await exec('git', ['init', '--initial-branch=main'], { cwd: repository });
+  await exec('git', ['add', '.'], { cwd: repository });
+  await exec(
+    'git',
+    ['-c', 'user.name=Cthru Test', '-c', 'user.email=cthru@example.test', 'commit', '-m', 'initial'],
+    { cwd: repository }
+  );
+  const sourceCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: repository })).stdout.trim();
+
+  const subfolderWorkspace = createWorkspace(path.join(temporary, 'subfolder-workspace'));
+  const subfolderState = await subfolderWorkspace.scan(subfolder);
+  await assert.rejects(
+    subfolderWorkspace.importVerification(record(subfolderState, {
+      id: 'verification:unverifiable-subfolder-commit',
+      sourceUrl: 'https://ci.example.test/runs/subfolder',
+      sourceCommit,
+    })),
+    (error) => error.code === 'SOURCE_CONTEXT_UNAVAILABLE'
+  );
+  assert.equal(
+    (await subfolderWorkspace.importVerification(record(subfolderState, {
+      id: 'verification:local-subfolder',
+    }))).imported,
+    true
+  );
+
+  const workspace = createWorkspace(path.join(temporary, 'workspace'));
+  let state = await workspace.scan(repository);
+  await assert.rejects(
+    workspace.importVerification(record(state, {
+      id: 'verification:other-ci-commit',
+      sourceUrl: 'https://ci.example.test/runs/other-commit',
+      sourceCommit: 'a'.repeat(40),
+    })),
+    (error) => error.code === 'SOURCE_COMMIT_MISMATCH'
+  );
+  const matchingRecord = record(state, {
+    id: 'verification:matching-ci-commit',
+    sourceUrl: 'https://ci.example.test/runs/current-commit',
+    sourceCommit,
+  });
+  const attached = await workspace.importVerification(matchingRecord);
+  assert.equal(attached.imported, true);
+  assert.equal((await workspace.importVerification(matchingRecord)).imported, false);
+
+  await writeFile(sourcePath, 'export const value = 2;\n');
+  await assert.rejects(
+    workspace.importVerification(matchingRecord),
+    (error) => error.code === 'SOURCE_WORKTREE_DIRTY'
+  );
+  state = await workspace.scan(repository);
+  await assert.rejects(
+    workspace.importVerification(record(state, {
+      id: 'verification:clean-ci-on-dirty-snapshot',
+      sourceUrl: 'https://ci.example.test/runs/clean-head',
+      sourceCommit,
+    })),
+    (error) => error.code === 'SOURCE_WORKTREE_DIRTY'
+  );
+
+  const local = await workspace.importVerification(record(state, {
+    id: 'verification:local-dirty-snapshot',
+  }));
+  assert.equal(local.imported, true);
+
+  const reopened = createWorkspace(path.join(temporary, 'workspace'));
+  await reopened.initialize(repository);
+  assert.ok(
+    reopened.state().verificationRuns.some((item) => item.id === 'verification:matching-ci-commit')
+  );
+});
+
 test('verification imports persist atomically, remain immutable, and round-trip through the CLI', async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-verification-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));

@@ -1,5 +1,5 @@
 import { action, badge, button, esc, icon, words } from './items.js';
-import { agentWorkspaceInstructions, isWindowsRepository, shellLiteral } from './agent-request.js';
+import { agentWorkspaceInstructions, cliCommand, isWindowsRepository, shellLiteral } from './agent-request.js';
 
 const categoryTone = {
   dependency: ['git-pull-request', 'amber'],
@@ -59,18 +59,20 @@ export function investigationNeedsWorkspaceRefresh(error) {
 }
 
 export function prepareInvestigationRequest(record, scope, snapshot, viewer = {}) {
-  const quote = (value) => shellLiteral(value, isWindowsRepository(snapshot.root));
+  const windows = isWindowsRepository(snapshot.root);
+  const quote = (value) => shellLiteral(value, windows);
+  const cli = cliCommand(viewer, windows);
   const evidence = (record.evidence ?? []).slice(0, 5);
   const pins = scope.snapshotRevision && scope.stateRevision
     ? ` --snapshot ${quote(scope.snapshotRevision)} --state ${quote(scope.stateRevision)}`
     : '';
   const commands = [
-    `cthru query investigations --selection ${quote(scope.id)} --limit 20${pins} --category ${quote(record.category)}`,
-    `cthru context ${quote(record.selectionId || scope.id)}`,
+    `${cli} query investigations --selection ${quote(scope.id)} --limit 20${pins} --category ${quote(record.category)}`,
+    `${cli} context ${quote(record.selectionId || scope.id)}`,
     ...evidence.map((reference) => {
       const endLine = Math.min(reference.endLine, reference.startLine + 39);
       const snapshotPin = scope.snapshotRevision ? ` --snapshot ${quote(scope.snapshotRevision)}` : '';
-      return `cthru source ${quote(reference.fileId)} --start ${reference.startLine} --end ${endLine}${snapshotPin}`;
+      return `${cli} source ${quote(reference.fileId)} --start ${reference.startLine} --end ${endLine}${snapshotPin}`;
     }),
   ];
   return `Use Cthru to investigate one bounded queue item in ${snapshot.root}.
@@ -84,7 +86,7 @@ ${record.guidance ? `Guidance: ${record.guidance}\n` : ''}
 Run these supported Cthru commands:
 ${agentWorkspaceInstructions(snapshot.root, viewer)}${commands.join('\n')}
 
-Read only the source needed to establish the answer. Submit source-backed roles, groups, relationships, contracts, or rule assessments with cthru submit. If no supported relationship exists, record that conclusion in the selected role with the evidence inspected. Refresh the structure first if the repository changed.`;
+Read only the source needed to establish the answer. Submit source-backed roles, groups, relationships, contracts, or rule assessments with ${cli} submit. If no supported relationship exists, record that conclusion in the selected role with the evidence inspected. Refresh the structure first if the repository changed.`;
 }
 
 function evidenceButtons(record, idx) {

@@ -105,7 +105,7 @@ test('symbol relevance is exact and aggregate connections admit only member rela
         id: 'relationship:line-overlap',
         sourceId: 'file:handler',
         targetId: 'file:docs',
-        evidence: [{ fileId: 'file:client', startLine: 4, endLine: 4 }],
+        evidence: [{ fileId: 'file:client', startLine: 4 }],
       },
       symbolSelection,
       selectedFiles,

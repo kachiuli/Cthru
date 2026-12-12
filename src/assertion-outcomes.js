@@ -34,8 +34,14 @@ export function createAssertionOutcomeIndex(runs = [], allLinks = []) {
   }
   return { runs, cases, ranges };
 }
+/** A file and title can identify several tests. Keep this hint separate from verified links.
+ * @param {NamedCase} item */
+export function nameOnlyMatch(item) {
+  return !item.evidenceLinkId && item.startLine === undefined;
+}
+
 /**
- * Return only named case outcomes that can be tied to this exact assertion.
+ * Return named case candidates, including name-only matches for older records.
  * Aggregate suite status is intentionally excluded.
  * @param {AssertionLink | null | undefined} link
  * @param {readonly VerificationRecord[]} runs

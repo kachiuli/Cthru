@@ -22,6 +22,7 @@ import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { updateReviewMemory } from './review-memory.js';
 import { buildChangeReview } from './change-review.js';
 import { INITIAL_VERIFICATION_LIMIT } from './browser-state.js';
+import { repositorySourceContext } from './design-context.js';
 import {
   AgentAnalysisError,
   buildAgentContext,
@@ -797,6 +798,41 @@ export function createWorkspace(
       verificationContext(),
       new Date().toISOString()
     );
+    // Commit-pinned retries must re-establish live provenance before taking the
+    // idempotent return. An unchanged record cannot make a moved checkout current.
+    const sourceContext = appended.record.sourceCommit
+      ? await repositorySourceContext(current.snapshot.root)
+      : null;
+    if (sourceContext) {
+      if (!sourceContext.sourceCommit)
+        throw new AgentAnalysisError(
+          'Verification sourceCommit cannot be checked against an exact Git checkout root. Open the tested checkout before importing this result.',
+          'SOURCE_CONTEXT_UNAVAILABLE'
+        );
+      if (sourceContext.dirty)
+        throw new AgentAnalysisError(
+          'A commit-pinned verification result cannot be attached to a dirty checkout. Import a local result without sourceCommit, or use a clean checkout of the tested commit.',
+          'SOURCE_WORKTREE_DIRTY'
+        );
+      if (sourceContext.sourceCommit.toLowerCase() !== appended.record.sourceCommit)
+        throw new AgentAnalysisError(
+          'Verification sourceCommit does not match the checked-out commit. Open a clean checkout of the tested commit before importing this result.',
+          'SOURCE_COMMIT_MISMATCH'
+        );
+    }
+    // Read Git provenance before the source fingerprint. If the checkout moves
+    // between those reads, the later fingerprint rejects the stale snapshot.
+    if (appended.changed || sourceContext) {
+      const liveRevision = await workingTreeRevision(
+        current.snapshot.root,
+        scannerOptions(scanSettings(current.snapshot.scanSettings))
+      );
+      if (liveRevision !== current.snapshot.revision)
+        throw new AgentAnalysisError(
+          'Repository files changed after this snapshot. Refresh Cthru before importing verification.',
+          'WORKTREE_STALE'
+        );
+    }
     if (!appended.changed)
       return {
         record: appended.record,
@@ -805,15 +841,6 @@ export function createWorkspace(
         snapshotRevision: current.snapshot.revision,
         stateRevision: current.stateRevision,
       };
-    const liveRevision = await workingTreeRevision(
-      current.snapshot.root,
-      scannerOptions(scanSettings(current.snapshot.scanSettings))
-    );
-    if (liveRevision !== current.snapshot.revision)
-      throw new AgentAnalysisError(
-        'Repository files changed after this snapshot. Refresh Cthru before importing verification.',
-        'WORKTREE_STALE'
-      );
     if (current.stateRevision !== appended.record.importedStateRevision)
       throw new AgentAnalysisError(
         'Workspace state changed. Read current metadata and retry the import.',

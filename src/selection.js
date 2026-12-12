@@ -1,5 +1,22 @@
-const unique = (values) => [...new Set(values.filter(Boolean))];
+/** @typedef {import('./selection.types.js').EvidenceLink} EvidenceLink */
+/** @typedef {import('./selection.types.js').FilesForNode} FilesForNode */
+/** @typedef {import('./selection.types.js').RelevantRecord} RelevantRecord */
+/** @typedef {import('./selection.types.js').Selection} Selection */
+/** @typedef {import('./selection.types.js').SelectionAnalysis} SelectionAnalysis */
+/** @typedef {import('./selection.types.js').SelectionConnectionRecord} SelectionConnectionRecord */
+/** @typedef {import('./selection.types.js').SelectionEvidenceReference} SelectionEvidenceReference */
+/** @typedef {import('./selection.types.js').SelectionSnapshot} SelectionSnapshot */
 
+/** @param {readonly (string | null | undefined)[]} values @returns {string[]} */
+const unique = (values) => {
+  /** @type {string[]} */
+  const present = [];
+  for (const value of values)
+    if (typeof value === 'string' && value.length > 0) present.push(value);
+  return [...new Set(present)];
+};
+
+/** @param {unknown} id */
 function decodedDirectory(id) {
   if (typeof id !== 'string' || !id.startsWith('directory:')) return null;
   try {
@@ -12,27 +29,42 @@ function decodedDirectory(id) {
   }
 }
 
+/**
+ * @param {Selection | null | undefined} selection
+ * @param {SelectionAnalysis} analysis
+ * @returns {SelectionConnectionRecord | null}
+ */
 function relationshipFor(selection, analysis) {
   if (selection?.relationship) return selection.relationship;
   if (selection?.kind === 'relationship' && selection.record) return selection.record;
   return (analysis?.relationships ?? []).find((record) => record.id === selection?.id) ?? null;
 }
 
+/**
+ * @param {Selection | null | undefined} selection
+ * @param {SelectionSnapshot} snapshot
+ * @returns {SelectionConnectionRecord | null}
+ */
 function edgeFor(selection, snapshot) {
   if (selection?.edge) return selection.edge;
   if (selection?.kind === 'edge' && selection.record) return selection.record;
   return (snapshot?.edges ?? []).find((edge) => edge.id === selection?.id) ?? null;
 }
 
+/** @param {SelectionConnectionRecord | null | undefined} record */
 const evidenceFileIds = (record) => (record?.evidence ?? []).map((reference) => reference.fileId);
 
 /**
  * Build the shared node-to-subject-files resolver used by service and browser
  * selection logic. Relationship evidence is deliberately excluded: a citation
  * supplies context, but it does not turn that file into a relationship subject.
+ * @param {SelectionSnapshot} snapshot
+ * @param {SelectionAnalysis} [analysis]
+ * @returns {FilesForNode}
  */
 export function createFilesForNode(snapshot, analysis = {}) {
   const allFileIds = (snapshot.files ?? []).map((file) => file.id);
+  /** @type {Map<string, readonly string[]>} */
   const direct = new Map();
   for (const file of snapshot.files ?? []) {
     direct.set(file.id, [file.id]);
@@ -47,11 +79,20 @@ export function createFilesForNode(snapshot, analysis = {}) {
 
   const edges = new Map((snapshot.edges ?? []).map((edge) => [edge.id, edge]));
   const relationships = new Map((analysis.relationships ?? []).map((record) => [record.id, record]));
+  /** @type {Map<string, readonly string[]>} */
   const directoryCache = new Map();
+  /** @type {Map<string, readonly string[]>} */
   const cache = new Map([['repository', allFileIds]]);
 
+  /**
+   * @param {string | null | undefined} nodeId
+   * @param {Set<string>} [visiting]
+   * @returns {readonly string[]}
+   */
   const resolve = (nodeId, visiting = new Set()) => {
-    if (cache.has(nodeId)) return cache.get(nodeId);
+    if (!nodeId) return [];
+    const cached = cache.get(nodeId);
+    if (cached) return cached;
     if (visiting.has(nodeId)) return [];
     visiting.add(nodeId);
     let ids = direct.get(nodeId);
@@ -76,7 +117,6 @@ export function createFilesForNode(snapshot, analysis = {}) {
       const relationship = relationships.get(nodeId);
       if (relationship)
         ids = [relationship.sourceId, relationship.targetId]
-          .filter(Boolean)
           .flatMap((id) => resolve(id, visiting));
     }
     const result = Object.freeze(unique(ids ?? []));
@@ -87,7 +127,12 @@ export function createFilesForNode(snapshot, analysis = {}) {
   return (nodeId) => resolve(nodeId);
 }
 
-/** Canonical declaration order, with an explicitly selected symbol promoted once. */
+/**
+ * Canonical declaration order, with an explicitly selected symbol promoted once.
+ * @param {SelectionSnapshot} snapshot
+ * @param {Iterable<string> | null | undefined} fileIds
+ * @param {string | null} [preferredSymbolId]
+ */
 export function orderedSymbols(snapshot, fileIds, preferredSymbolId = null) {
   const selected = fileIds instanceof Set ? fileIds : new Set(fileIds ?? []);
   const items = [];
@@ -103,18 +148,31 @@ export function orderedSymbols(snapshot, fileIds, preferredSymbolId = null) {
   return items;
 }
 
+/**
+ * @param {Selection | null | undefined} selection
+ * @param {SelectionSnapshot} snapshot
+ * @param {SelectionAnalysis} analysis
+ * @returns {SelectionConnectionRecord[]}
+ */
 function connectionRecords(selection, snapshot, analysis) {
   if (selection?.kind !== 'connection') return [];
   const members = selection.record?.members ?? selection.members ?? [];
   const edges = new Map((snapshot?.edges ?? []).map((edge) => [edge.id, edge]));
   const relationships = new Map((analysis?.relationships ?? []).map((record) => [record.id, record]));
-  return members.map((id) => edges.get(id) ?? relationships.get(id)).filter(Boolean);
+  return members.flatMap((id) => {
+    const record = edges.get(id) ?? relationships.get(id);
+    return record ? [record] : [];
+  });
 }
 
 /**
  * Resolve the files a selection governs separately from additional supporting
  * context. Browser items ({kind,id,record,file}) and resolved service selections
  * ({kind,id,symbol|edge|relationship,fileIds}) are both accepted.
+ * @param {Selection | null | undefined} selection
+ * @param {FilesForNode} filesForNode
+ * @param {SelectionSnapshot} [snapshot]
+ * @param {SelectionAnalysis} [analysis]
  */
 export function selectionFiles(selection, filesForNode, snapshot = {}, analysis = {}) {
   if (!selection || selection.kind === 'repository') {
@@ -173,28 +231,48 @@ export function selectionFiles(selection, filesForNode, snapshot = {}, analysis 
   return { subjectFileIds, contextFileIds };
 }
 
+/** @param {Selection | null | undefined} selection @param {FilesForNode} filesForNode */
 function symbolDetails(selection, filesForNode) {
   if (selection?.kind !== 'symbol') return null;
   const symbol = selection.symbol ?? selection.record;
   const fileId = selection.file?.id ?? filesForNode(selection.id)[0];
-  if (!fileId || !Number.isInteger(symbol?.startLine) || !Number.isInteger(symbol?.endLine)) return null;
+  if (
+    !fileId ||
+    typeof symbol?.startLine !== 'number' ||
+    !Number.isInteger(symbol.startLine) ||
+    typeof symbol.endLine !== 'number' ||
+    !Number.isInteger(symbol.endLine)
+  ) return null;
   return { fileId, startLine: symbol.startLine, endLine: symbol.endLine };
 }
 
+/**
+ * @param {readonly SelectionEvidenceReference[] | null | undefined} evidence
+ * @param {Selection | null | undefined} selection
+ * @param {FilesForNode} filesForNode
+ */
 export function evidenceOverlapsSymbol(evidence, selection, filesForNode) {
   const symbol = symbolDetails(selection, filesForNode);
   if (!symbol) return false;
   return (evidence ?? []).some(
     (reference) =>
       reference.fileId === symbol.fileId &&
+      typeof reference.startLine === 'number' &&
       reference.startLine <= symbol.endLine &&
-      reference.endLine >= symbol.startLine
+      (reference.endLine ?? reference.startLine) >= symbol.startLine
   );
 }
 
+/** @param {readonly string[]} values @param {ReadonlySet<string>} selectedFileSet */
 const intersects = (values, selectedFileSet) => values.some((id) => selectedFileSet.has(id));
 
-/** Selection-aware relevance for saved semantic records. */
+/**
+ * Selection-aware relevance for saved semantic records.
+ * @param {RelevantRecord | null | undefined} record
+ * @param {Selection | null | undefined} selection
+ * @param {ReadonlySet<string>} selectedFileSet
+ * @param {FilesForNode} filesForNode
+ */
 export function recordRelevantToSelection(record, selection, selectedFileSet, filesForNode) {
   if (!record || !selection) return false;
   if (selection.kind === 'repository') return true;
@@ -229,7 +307,7 @@ export function recordRelevantToSelection(record, selection, selectedFileSet, fi
 
   if (selection.kind === 'connection') {
     const members = new Set(selection.record?.members ?? selection.members ?? []);
-    if (relationship) return members.has(record.id);
+    if (relationship) return record.id !== undefined && members.has(record.id);
     if (role) {
       const endpoints = new Set([
         selection.record?.source,
@@ -243,7 +321,7 @@ export function recordRelevantToSelection(record, selection, selectedFileSet, fi
 
   if (group)
     return intersects([...(record.fileIds ?? []), ...(record.supportingFileIds ?? [])], selectedFileSet);
-  if (assessment) return intersects(record.fileIds, selectedFileSet);
+  if (assessment) return intersects(record.fileIds ?? [], selectedFileSet);
   if (role) return intersects(filesForNode(record.nodeId), selectedFileSet);
   if (relationship)
     return (
@@ -257,6 +335,10 @@ export function recordRelevantToSelection(record, selection, selectedFileSet, fi
 /**
  * Evidence links are governed by their attached node. Their citations add
  * traceability and freshness dependencies without expanding applicability.
+ * @param {EvidenceLink | null | undefined} link
+ * @param {Selection | null | undefined} selection
+ * @param {ReadonlySet<string>} selectedFileSet
+ * @param {FilesForNode} filesForNode
  */
 export function evidenceLinkRelevant(link, selection, selectedFileSet, filesForNode) {
   if (!link || !selection) return false;

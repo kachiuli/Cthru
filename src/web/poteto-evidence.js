@@ -1,4 +1,4 @@
-import { matchingCaseResults } from '../assertion-outcomes.js';
+import { matchingCaseResults, nameOnlyMatch } from '../assertion-outcomes.js';
 export { matchingCaseResults };
 import { verificationRecordIsStaleForRules } from '../verification-record.js';
 import { action, badge, esc, icon, words } from './items.js';
@@ -69,10 +69,13 @@ export function renderTestAssertionCard(link, runs, view, allLinks = view.agentA
   });
   const currentResults = results.filter(item => item.run.snapshotRevision === view.snapshot.revision);
   const historicResults = results.filter(item => item.run.snapshotRevision !== view.snapshot.revision);
-  const resultRows = values => values.map(({ run, testCase }) => `<div><span>${badge(words(testCase.status), caseTone(testCase.status))}${runFreshnessBadge(run, view, link.ruleIds ?? [])}${link.stale ? badge('Association needs review', 'amber') : ''}</span><strong>${esc(run.scope.label || run.command)}</strong><small>${esc(run.completedAt || run.importedAt)} · ${esc(run.command)}</small>${caseDetails(testCase)}</div>`).join('');
+  const resultRows = values => values.map(({ run, testCase }) => `<div><span>${nameOnlyMatch(testCase)
+    ? badge('File and title match only · assertion unconfirmed', 'amber') + badge('Case ' + testCase.status, 'slate')
+    : badge(words(testCase.status), caseTone(testCase.status))}${runFreshnessBadge(run, view, link.ruleIds ?? [])}${link.stale ? badge('Association needs review', 'amber') : ''}</span><strong>${esc(run.scope.label || run.command)}</strong><small>${esc(run.completedAt || run.importedAt)} · ${esc(run.command)}</small>${caseDetails(testCase)}</div>`).join('');
+  const hidden = Math.max(0, currentResults.length - 10) + Math.max(0, historicResults.length - 10);
   const outcome = results.length
     ? `<div class="poteto-case-results">${resultRows(currentResults.slice(0, 10))}${historicResults.length
-      ? `<details><summary>History · ${historicResults.length} older outcome${historicResults.length === 1 ? '' : 's'}</summary>${resultRows(historicResults.slice(0, 10))}</details>` : ''}${results.length > 20 ? `<p class="quiet">${results.length - 20} more outcomes remain available in Recorded execution results.</p>` : ''}</div>`
+      ? `<details><summary>History · ${historicResults.length} older outcome${historicResults.length === 1 ? '' : 's'}</summary>${resultRows(historicResults.slice(0, 10))}</details>` : ''}${hidden ? `<p class="quiet">${hidden} more outcomes remain available in Recorded execution results.</p>` : ''}</div>`
     : link.stale
       ? '<p class="poteto-evidence-empty">This assertion evidence needs refresh. It cannot establish current verification coverage.</p>'
       : view.verificationHistory?.hasMore

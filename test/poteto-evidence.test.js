@@ -71,6 +71,17 @@ test('named outcomes match exact assertion identity while aggregate results rema
   assert.ok(history.indexOf('Current source snapshot') < history.indexOf('Older source snapshot'));
 });
 
+test('matching file and title alone cannot prove which same-named assertion passed', () => {
+  const possible = run(currentRevision, [result({ evidenceLinkId: undefined })]);
+  const html = renderTestAssertionCard(link, [possible], view, [link]);
+  assert.match(html, /File and title match only · assertion unconfirmed/);
+  assert.doesNotMatch(html, />Passed</);
+  const other = { ...link, id: 'evidence:second', assertionRef: { ...link.assertionRef, startLine: 18, endLine: 20 } };
+  assert.deepEqual(matchingCaseResults(link, [possible], [link, other]), []);
+  const runs = Array.from({ length: 12 }, () => run(currentRevision, [result()]));
+  assert.match(renderTestAssertionCard(link, runs, view), /2 more outcomes/);
+});
+
 test('an assertion with unloaded history reports an incomplete search, not no result', () => {
   const partialView = { ...view, verificationHistory: { hasMore: true } };
   const html = renderTestAssertionCard(link, [run(currentRevision, [])], partialView);

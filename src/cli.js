@@ -153,9 +153,16 @@ async function manageViewer(command, url) {
   const response = await api(url, 'stop', { token: owner.token });
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    const raw = await readFile(lock, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (!raw || JSON.parse(raw).token !== owner.token) return { status: 'stopped', viewerUrl: url };
     await delay(100);
+    try {
+      const current = JSON.parse(await readFile(lock, 'utf8'));
+      if (current.token !== owner.token) return { status: 'stopped', viewerUrl: url };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { status: 'stopped', viewerUrl: url };
+      // Windows can briefly deny reads while the authenticated viewer deletes its lock.
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) ||
+          Date.now() >= deadline) throw error;
+    }
   }
   return { ...response, viewerUrl: url };
 }
