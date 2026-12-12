@@ -28,7 +28,7 @@ const usage = {
   repair: 'repair <repository-path>          Archive a damaged large-workspace manifest and rebuild structural facts',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
-  query: 'query <collection> [--inventory REVISION] [--selection NODE-ID] [--category CATEGORY] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+  query: 'query <collection> [--inventory REVISION] [--selection NODE-ID] [--category CATEGORY] [--rule RULE-ID] [--stale] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION] · edges also accepts --resolution all|gaps|literals|workspace|internal|config|computed|runtime and --purpose application|tests|fixtures|tooling|docs|generated',
   context: 'context <node-id>            Read bounded context, source and applicable rules',
   source:
     'source <file-id-or-path> [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
@@ -39,7 +39,7 @@ const usage = {
     'submit <json-file|-> [--reattach]          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments,evidenceLinks}',
   analysis: 'analysis [--portable] [--stale] [--kind group|role|relationship|assessment|evidence-link] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   'verification-import':
-    'verification-import <json-file|->    Import an inert recorded result pinned to this snapshot',
+    'verification-import <json-file|->    Import an inert recorded result; testCaseChunks may batch up to 200 named cases',
   verifications:
     'verifications [--offset N] [--limit N] [--state REVISION]    List recorded results',
   errors: 'errors                       Inspect recent submission validation errors',
@@ -313,6 +313,8 @@ async function main() {
       selection: { type: 'string' },
       view: { type: 'string' },
       category: { type: 'string' },
+      resolution: { type: 'string' },
+      purpose: { type: 'string' },
       rule: { type: 'string' },
       'budget-mib': { type: 'string' },
       scope: { type: 'string', multiple: true },
@@ -331,6 +333,8 @@ async function main() {
     fail('Use --view design, review or investigations with viewer.');
   if (values.category !== undefined && command !== 'query')
     fail('--category is only valid for query investigations.');
+  if ((values.resolution !== undefined || values.purpose !== undefined) && (command !== 'query' || argument !== 'edges'))
+    fail('Use --resolution and --purpose with query edges.');
   if (values.inventory && !['query', 'snapshot'].includes(command)) fail('--inventory is for paged snapshot and query commands.');
   if (values.portable && command !== 'analysis') fail('--portable is only valid for analysis.');
   if (values.reattach && command !== 'submit') fail('--reattach is only valid for submit.');
@@ -444,6 +448,8 @@ async function main() {
           ...pageOptions(),
           ...(values.selection && { selection: { kind: 'auto', id: values.selection } }),
           ...(values.category && { category: values.category }),
+          ...(values.resolution !== undefined && { resolution: values.resolution }),
+          ...(values.purpose !== undefined && { purpose: values.purpose }),
           ...(values.rule && { ruleId: values.rule }),
           ...(values.state && { stateRevision: values.state }),
         })),
@@ -675,6 +681,8 @@ async function main() {
       };
     case 'verification-import': {
       const record = JSON.parse(await input(argument));
+      if (record?.testCaseChunks !== undefined && !metadata.analysisCapabilities?.testCaseChunks)
+        fail('Restart the local Cthru service with this version to import grouped test cases.', 'VIEWER_MISMATCH');
       if (record?.testCases?.length && !metadata.analysisCapabilities?.namedTestCases)
         fail('Restart the local Cthru service with this version to import named test outcomes.', 'VIEWER_MISMATCH');
       return { ...info, ...(await call('verification-import', { record })) };

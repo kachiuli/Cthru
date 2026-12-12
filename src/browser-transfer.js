@@ -4,6 +4,27 @@
 /** @typedef {import('./server/browser-state.types.js').StructuralEdgeRecord} Edge */
 /** @typedef {{id:string}[]} Files */
 
+const overviewActions = new Set([
+  'open', 'open-design', 'rescan', 'refresh', 'mobile', 'close', 'user-guide',
+  'graph-zoom-out', 'graph-zoom-in', 'graph-fit', 'graph-read', 'toggle-totals',
+  'expand-map', 'search', 'scan-settings', 'first-task', 'start-understand',
+  'start-trace', 'overview-areas', 'browse-warnings', 'skip', 'dismiss-request',
+  'open-sample', 'scan-full', 'map-back',
+]);
+
+/** @param {string} action */
+export function openingActionNeedsStatements(action) {
+  return !overviewActions.has(action);
+}
+
+/** @param {{repositoryId?:string,snapshotRevision?:string,stateRevision?:string}|null|undefined} detail
+ * @param {{repositoryId?:string,snapshotRevision?:string,stateRevision?:string}|null|undefined} expected */
+export function browserDetailMatches(detail, expected) {
+  return detail?.repositoryId === expected?.repositoryId &&
+    detail?.snapshotRevision === expected?.snapshotRevision &&
+    (expected?.stateRevision === undefined || detail?.stateRevision === expected.stateRevision);
+}
+
 /** @param {string} sourceId @param {string} specifier @param {Partial<Edge>} facts */
 function prefix(sourceId, specifier, facts) {
   const kind = facts.kind === 're-export' ? 'reexport' : facts.kind === 'dynamic-import' ? 'dynamic' : facts.kind;

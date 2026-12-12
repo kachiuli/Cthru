@@ -77,9 +77,11 @@ If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the runnin
 
 The opening map shows the main applications and modules. **Show all areas** restores supporting areas. **Imports from** filters the arrows by the importing file’s purpose. Choose **All files** to include tests, fixtures, tooling and documentation. These path-based labels help you read the map. Rule scopes still use every inventoried file.
 
-On larger projects, the opening map starts with route counts. Select an area or arrow for the underlying statements. Choose **Fit** for the overview and **Focus** to read the selected route. In Design, search large connections and select the operations to change. Check the hidden selection count before continuing.
+On larger projects, the opening map starts with route counts. Select an area or arrow for the underlying statements. Choose **Fit** for the overview and **Focus** to read the selected route.
 
-For missing imports, open **Static analysis → Needs review → Review by cause**. Inspect the source and compiler context, then record a local review note if the reference is intentional. Notes never suppress findings. A package declaration matched to its pnpm lockfile can identify an external dependency even when the compiler project remains unknown.
+One import statement can contain several names. The same name can appear in several files. In Design you can select one occurrence, a statement or a whole file. **Add this file** includes its occurrences on other pages and outside the search. Check the hidden selection count before continuing. Split changes larger than 250 occurrences into smaller groups.
+
+In **Static analysis**, choose **Unresolved literals** for written paths that Cthru could not resolve. **Needs review** also includes computed imports, incomplete project settings and uncertain runtime loads. It counts each reference once, even when several filters match. Use **Review by cause** to check the source and compiler settings. A package declaration matched to its pnpm lockfile can identify an external dependency even when the compiler project remains unknown. Local review notes never suppress findings.
 
 Read a connection from left to right in its detail row. For example, Checkout **imports from** Storage. The two rows underneath name `submitOrder` and `readReceipt`, each with its source line. A module's **Uses** and **Used by** counts cover its boundary. **Internal references** stay inside the selected module. In **Static analysis**, the selected arrow's own references appear first, followed by related dependencies.
 
@@ -226,6 +228,10 @@ Choose **Overview** to see how the main areas connect. **Trace a function** open
 When opening a different repository, Cthru uses that checkout’s settings unless you opt into overrides. In **Scan settings**, enter one pattern per line. A pattern like `{apps,packages}/**` stays intact. Check the estimated file count and budget before rescanning. Increasing the budget cannot recover files beyond the inventory limit.
 
 The scanner analyzes JS, JSX, TS, TSX, and modern module extensions. It inventories other files and reports excluded, unsupported, skipped, external, and unresolved references separately. Missing edges never establish independence.
+
+For [Next.js App Router styles](https://nextjs.org/docs/app/getting-started/css), Cthru can link an exact relative CSS side-effect import or CSS Module under `app/` or `src/app/` when the owning package declares Next.js and its complete Bundler project uses the Next.js plugin. The stylesheet stays inventory-only. Cthru does not run a loader or verify class names. Nearby files suggested for extensionless Node ESM imports remain candidates.
+
+Design keeps individual results from a limited scan. A truncated inventory, partially parsed source or skipped file prevents an overall verified verdict. Deliberately excluded files are listed separately.
 
 For a larger repository, raise the parsing budget and optionally narrow the parsed source. The full file inventory remains available to rules and the Poteto lenses.
 

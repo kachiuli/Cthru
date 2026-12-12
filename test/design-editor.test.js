@@ -299,10 +299,20 @@ test('reference selection preflight reserves room for the change form before ope
     notes: '',
   }));
   assert.doesNotThrow(() => validateDesign(crowded), 'the current portable design still fits');
-  assert.throws(
-    () => preflightDesignReferenceSelection(crowded, catalog, [submit.id], { parallel: true }),
-    /room for the architectural change details/i,
+  assert.doesNotThrow(
+    () => preflightDesignReferenceSelection(crowded, catalog, [submit.id],
+      { parallel: true, change: { kind: 'redirect' } }),
+    'a valid pending record is not rejected by an arbitrary reserve',
   );
+  for (const kind of ['redirect', 'remove', 'preserve', 'insert-module'])
+    assert.doesNotThrow(() => preflightDesignReferenceSelection(roomy, catalog, [submit.id],
+      { parallel: kind !== 'preserve', change: { kind } }), `${kind} can open with a partial record`);
+  const almostFull = structuredClone(crowded);
+  for (const module of almostFull.modules) module.notes = 'x'.repeat(6_105);
+  assert.doesNotThrow(() => validateDesign(almostFull), 'the design itself remains valid near the exact limit');
+  assert.throws(() => preflightDesignReferenceSelection(almostFull, catalog, [submit.id],
+    { parallel: true, change: { kind: 'redirect' } }), /larger than 2 MiB/i,
+  'the exact baseline and pending record are rejected before the form');
   assert.equal(crowded.baseline.refs[submit.id], undefined,
     'preflight never mutates the open design');
 });
@@ -1186,7 +1196,7 @@ test('large connection pages render a bounded set while preserving off-page choi
   const refs = Array.from({ length: 95 }, (_, index) => ({
     id: 'edge:paged-' + index, sourceId: checkout.id, targetId: storage.id,
     type: 'api', operation: 'POST /orders/' + String(index).padStart(2, '0'),
-    sourcePath: 'src/checkout-' + index + '.js',
+    sourcePath: 'src/checkout.js',
   }));
   const subject = { ...catalog, refs };
   const item = {
@@ -1199,12 +1209,16 @@ test('large connection pages render a bounded set while preserving off-page choi
   assert.equal((page.match(/data-reference-search=/g) ?? []).length, 15);
   assert.match(page, /81–95 of 95 matching · 95 total/);
   assert.match(page, /2 of 95 selected/);
+  assert.match(page, /1 source file · 95 source statements/);
+  assert.match(page, /Add this file · 95 editable occurrences/);
+  assert.equal((page.match(/data-design-reference-group-kind="statement"/g) ?? []).length, 15,
+    'only statements represented on the 15-row page get controls');
   assert.match(page, /edge:paged-94[^>]* checked/);
   assert.doesNotMatch(page, /edge:paged-0"[^>]* checked/,
     'an off-page selection stays in state without being rendered');
 
   const filtered = designReferenceInspector(item, subject, newDesign(subject), selected, null,
-    { query: 'checkout-94', page: 0 });
+    { query: 'orders/94', page: 0 });
   assert.equal((filtered.match(/data-reference-search=/g) ?? []).length, 1);
   assert.match(filtered, /1–1 of 1 matching · 95 total/);
 });

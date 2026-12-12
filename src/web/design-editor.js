@@ -20,7 +20,9 @@ import { isModuleBoundary, isModuleChange, moduleChangeTitle, moduleActionFields
 import {
   dependencyBindingLabel,
   dependencyBundleCountLabel,
+  dependencyBundleCountExplanation,
   dependencyBundleLabel,
+  dependencyReferenceGroups,
   dependencyReferenceLabel,
   dependencyRoute,
   dependencyTypeLabel,
@@ -42,10 +44,6 @@ const MODES = ['current', 'proposed', 'changes'];
 const PARENT_KINDS = new Set(['repository', 'package', 'component', 'directory', 'group', 'proposed-module']);
 const REFERENCE_PAGE_SIZE = 40;
 const MAX_EXPLICIT_REFERENCE_SELECTION = 250;
-// The form can add eight independently bounded contract fields, endpoints and
-// a second copy of every selected reference ID. Keep a conservative quarter of
-// the portable-file limit available before asking the user to fill it in.
-const REFERENCE_CHANGE_DETAIL_BUDGET = 512 * 1024;
 // Confirmation is local to this page and this design/checkout comparison.
 const confirmedComparisons = new Set();
 const clone = value => structuredClone(value);
@@ -57,21 +55,33 @@ const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
  * will add. The returned document is deliberately discarded.
  * @param {object} design @param {object} catalog @param {string[]} refIds
  * @param {{parallel?:boolean}} [options] */
-export function preflightDesignReferenceSelection(design, catalog, refIds, { parallel = false } = {}) {
+export function preflightDesignReferenceSelection(design, catalog, refIds, { parallel = false, change = {} } = {}) {
   if (!Array.isArray(refIds) || refIds.length > MAX_EXPLICIT_REFERENCE_SELECTION)
     throw new Error(`Choose a narrower group. One architectural change can select at most ${MAX_EXPLICIT_REFERENCE_SELECTION} references.`);
   const preview = structuredClone(design);
   captureBaseline(preview, catalog, refIds, { parallel });
+  if (change.kind === 'insert-module') {
+    const refs = refIds.map(id => originalRef(catalog, preview, id)).filter(Boolean);
+    const sourceIds = unique(refs.map(ref => ref.sourceId));
+    const targetIds = unique(refs.map(ref => ref.targetId));
+    if (sourceIds.length !== 1 || targetIds.length !== 1 || !targetIds[0])
+      throw new Error('Insert a module on references that share one established source and target.');
+    const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
+    insertModuleOnRoute(preview, {
+      module: { id: 'proposed:preflight', name: 'Pending module', responsibility: '', notes: '' },
+      position: { x: 0, y: 0 }, refIds: unique(refIds), sourceId: sourceIds[0], targetId: targetIds[0],
+      operation: operations.length === 1 ? operations[0] : '',
+    });
+  } else preview.changes.push({
+    ...change,
+    id: 'change:preflight',
+    kind: change.kind ?? 'preserve',
+    refIds: unique(refIds),
+  });
   const serialized = JSON.stringify(preview);
   validateSerializedDesign(serialized);
   const encoder = new TextEncoder();
-  const selectedRecordBytes = encoder.encode(JSON.stringify({
-    id: 'change:preflight', kind: 'redirect', refIds: unique(refIds),
-  })).length;
-  const projectedBytes = encoder.encode(serialized).length +
-    REFERENCE_CHANGE_DETAIL_BUDGET + selectedRecordBytes;
-  if (projectedBytes > MAX_DESIGN_BYTES)
-    throw new Error('The captured selection fits, but it does not leave room for the architectural change details. Narrow it by file, operation, or search.');
+  const projectedBytes = encoder.encode(serialized).length;
   return { projectedBytes, availableBytes: MAX_DESIGN_BYTES - projectedBytes };
 }
 
@@ -193,15 +203,26 @@ export function designContractDetails(ref, catalog, showEvidence = true) {
     '</summary><dl>' + rows.join('') + '</dl>' + (citations.length ? '<ul>' + citations.join('') + '</ul>' : '') + '</details>';
 }
 
-export function designReferenceInspector(item, catalog, design, selectedRefIds = null, comparisonReport = null,
-  referenceView = {}) {
-  const refs = (item.refIds ?? []).map(selectionId => ({
+function designReferenceEntries(item, catalog, design) {
+  return (item.refIds ?? []).map(selectionId => ({
     selectionId,
     baselineSelection: item.state !== 'unchanged',
     ref: item.state === 'unchanged'
       ? catalogIndex(catalog).refById.get(selectionId) ?? originalRef(catalog, design, selectionId)
       : originalRef(catalog, design, selectionId),
   })).filter(item => item.ref);
+}
+
+function designReferenceGroups(item, entries) {
+  return dependencyReferenceGroups(entries.map(({ ref, selectionId }) => ({
+    ...ref,
+    selectionId: item.state === 'unchanged' ? ref.id : selectionId,
+  })));
+}
+
+export function designReferenceInspector(item, catalog, design, selectedRefIds = null, comparisonReport = null,
+  referenceView = {}) {
+  const refs = designReferenceEntries(item, catalog, design);
   const values = refs.map(({ ref, selectionId }) => item.state === 'unchanged' ? ref.id : selectionId);
   const selected = new Set(selectedRefIds == null ? (values.length > 5 ? [] : values) : selectedRefIds);
   const selectedCount = values.filter(id => selected.has(id)).length;
@@ -231,6 +252,24 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
   const page = Math.max(0, Math.min(Number(referenceView.page) || 0, pageCount - 1));
   const pageStart = page * pageSize;
   const pageRows = matchingRows.slice(pageStart, pageStart + pageSize);
+  const rowValue = row => item.state === 'unchanged' ? row.reference.id : row.id;
+  const pageValues = new Set(pageRows.map(rowValue));
+  const groups = designReferenceGroups(item, refs);
+  const pageGroups = groups.map(file => ({
+    ...file,
+    statements: file.statements.filter(statement => statement.referenceIds.some(id => pageValues.has(id))),
+  })).filter(file => file.statements.length);
+  const groupControls = pageGroups.length ? '<details class="design-reference-groups"><summary>Choose a smaller file or statement group · ' +
+    groups.length + ' source file' + (groups.length === 1 ? '' : 's') + '</summary>' + pageGroups.map(file =>
+      '<section><strong>' + esc(file.label) + '</strong><button type="button" class="subtle-button" ' +
+      'data-design-reference-group-kind="file" data-design-reference-group-key="' + esc(file.key) + '"' +
+      (file.referenceIds.length > MAX_EXPLICIT_REFERENCE_SELECTION ? ' disabled title="Choose individual rows or a source statement"' : '') +
+      '>Add this file · ' + file.referenceIds.length + ' editable occurrence' + (file.referenceIds.length === 1 ? '' : 's') + '</button><div>' +
+      file.statements.map(statement => '<button type="button" class="subtle-button" data-design-reference-group-kind="statement" ' +
+        'data-design-reference-group-file="' + esc(file.key) + '" data-design-reference-group-key="' + esc(statement.key) + '"' +
+        (statement.referenceIds.length > MAX_EXPLICIT_REFERENCE_SELECTION ? ' disabled' : '') + '>Add ' + esc(statement.label) + ' · ' +
+        statement.referenceIds.length + ' occurrence' + (statement.referenceIds.length === 1 ? '' : 's') + '</button>').join('') +
+      '</div></section>').join('') + '</details>' : '';
   const comparison = renderDependencyComparison(pageRows, {
     caption: 'Dependency plan',
     searchText,
@@ -261,11 +300,10 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
   const selectionSummary = `${selectedCount} selected · ${visibleSelectedCount} visible selected · ` +
     `${hiddenSelectedCount} hidden selected · ${referenceSummary}`;
   const bundleCounts = dependencyBundleCountLabel(refs.map(entry => entry.ref));
-  const purposeCounts = Object.entries(refs.reduce((counts, entry) => {
-    const purpose = sourcePurpose(entry.ref.sourcePath ?? entry.ref.path);
-    counts[purpose] = (counts[purpose] ?? 0) + 1;
-    return counts;
-  }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()}`).join(' · ');
+  const purposeFiles = new Map(groups.map(file => [file.key, sourcePurpose(file.sourcePath)]));
+  const purposeCounts = Object.entries([...purposeFiles.values()].reduce((counts, purpose) => {
+    counts[purpose] = (counts[purpose] ?? 0) + 1; return counts;
+  }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()} source file${count === 1 ? '' : 's'}`).join(' · ');
   const title = id => id?.startsWith('design-impact:') ? 'Undecided boundary' : nodeTitle(catalog,id,design);
   return '<section class="design-inspector-block design-selection-inspector" tabindex="-1"><h3>' + esc(title(item.sourceId)) + ' → ' +
     esc(title(item.targetId)) + '</h3><span class="design-change-state ' + esc(item.state) + '">' +
@@ -275,6 +313,7 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
       '" data-reference-summary="' + esc(referenceSummary) + '"><legend>Operations · <span data-design-reference-count aria-live="polite">' +
       selectedCount + ' of ' + values.length + ' selected</span></legend>' +
       '<p class="design-reference-counts">' + esc(bundleCounts + (purposeCounts ? ` · ${purposeCounts}` : '')) + '</p>' +
+      '<p class="dependency-count-explanation">' + esc(dependencyBundleCountExplanation(refs.map(entry => entry.ref))) + '</p>' +
       '<div class="design-reference-controls">' + (values.length <= MAX_EXPLICIT_REFERENCE_SELECTION
         ? '<button type="button" class="subtle-button" data-design-action="select-all-references">Select all ' + values.length + '</button>'
         : '<span class="design-reference-scope-note">Large connection · choose a page or narrow the search</span>') +
@@ -282,7 +321,7 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
       '<button type="button" class="subtle-button" data-design-action="use-visible-references">Use visible matches only · this page</button>' +
       '<input type="search" data-design-reference-filter placeholder="Find an operation or file" aria-label="Filter underlying references" value="' + esc(referenceView.query ?? '') + '"></div>' +
       '<p class="design-reference-selection" data-design-reference-selection aria-live="polite">' +
-      esc(selectionSummary) + '</p>' + comparison +
+      esc(selectionSummary) + '</p>' + groupControls + comparison +
       (pageCount > 1 ? '<div class="design-reference-pages" data-design-reference-pages><button type="button" class="subtle-button" data-design-reference-page="previous"' +
         (page === 0 ? ' disabled' : '') + '>Previous</button><span>' + esc(referenceSummary) + '</span><button type="button" class="subtle-button" data-design-reference-page="next"' +
         (page >= pageCount - 1 ? ' disabled' : '') + '>Next</button></div>' : '') +
@@ -1020,13 +1059,13 @@ export async function mountDesignEditor(host, options) {
     captureBaseline(design, catalog, unique([...(change.refIds ?? []), change.sourceId, change.targetId]),
       { parallel: change.kind === 'redirect' || change.kind === 'remove' });
   });
-  function preflightReferenceSelection(refIds, { parallel = false } = {}) {
+  function preflightReferenceSelection(refIds, { parallel = false, change = {} } = {}) {
     if (refIds.length > MAX_EXPLICIT_REFERENCE_SELECTION) {
       options.onNotice?.(`Choose a narrower group. One architectural change can select at most ${MAX_EXPLICIT_REFERENCE_SELECTION} references.`);
       return false;
     }
     try {
-      preflightDesignReferenceSelection(session.doc, catalog, refIds, { parallel });
+      preflightDesignReferenceSelection(session.doc, catalog, refIds, { parallel, change });
       return true;
     } catch (error) {
       options.onNotice?.('This selection cannot fit in the portable design. Narrow it by file, operation, or search. ' + error.message);
@@ -1803,7 +1842,7 @@ export async function mountDesignEditor(host, options) {
       const refIds = checkedRefs();
       if (!item || !refIds.length) return options.onNotice?.('Select at least one operation to route through the new module.');
       if (!confirmHiddenReferenceSelection()) return;
-      if (!preflightReferenceSelection(refIds, { parallel: true })) return;
+      if (!preflightReferenceSelection(refIds, { parallel: true, change: { kind: 'insert-module' } })) return;
       const selected = refIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
       const sourceIds = unique(selected.map(ref => ref.sourceId));
       const targetIds = unique(selected.map(ref => ref.targetId));
@@ -1832,7 +1871,7 @@ export async function mountDesignEditor(host, options) {
       const selectedRefIds = checkedRefs();
       if (!selectedRefIds.length) return options.onNotice?.('Select at least one reference to redirect.');
       if (!confirmHiddenReferenceSelection()) return;
-      if (!preflightReferenceSelection(selectedRefIds, { parallel: true })) return;
+      if (!preflightReferenceSelection(selectedRefIds, { parallel: true, change: { kind: 'redirect' } })) return;
       const refs = selectedRefIds.map(id => originalRef(catalog, session.doc, id)).filter(Boolean);
       const operations = unique(refs.map(ref => ref.operation).filter(Boolean));
       showForm('redirect', {
@@ -1843,12 +1882,14 @@ export async function mountDesignEditor(host, options) {
     } else if (name === 'preserve-references') {
       const refIds = checkedRefs();
       if (!refIds.length) options.onNotice?.('Select at least one reference to keep direct.');
-      else if (confirmHiddenReferenceSelection() && preflightReferenceSelection(refIds)) showForm('preserve', {refIds});
+      else if (confirmHiddenReferenceSelection() && preflightReferenceSelection(refIds,
+        { change: { kind: 'preserve' } })) showForm('preserve', {refIds});
     } else if (name === 'remove-references') {
       const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
       const refIds = checkedRefs();
       if (!item || !refIds.length) options.onNotice?.('Select at least one reference to remove.');
-      else if (confirmHiddenReferenceSelection() && preflightReferenceSelection(refIds, { parallel: true })) showForm('remove', {
+      else if (confirmHiddenReferenceSelection() && preflightReferenceSelection(refIds,
+        { parallel: true, change: { kind: 'remove' } })) showForm('remove', {
         refIds,
         description: 'Remove selected ' + words(item.type) + (refIds.length === 1 ? ' reference' : ' references'),
       });
@@ -1947,6 +1988,26 @@ export async function mountDesignEditor(host, options) {
       const field = page.closest('[data-endpoint-pages]').dataset.endpointPages;
       const input = host.querySelector('[data-design-endpoint-search="' + CSS.escape(field) + '"]');
       await updateEndpointSearch(input, page.dataset.endpointPage);
+      return;
+    }
+    const referenceGroup = event.target.closest('[data-design-reference-group-kind]');
+    if (referenceGroup && !referenceGroup.disabled) {
+      const item = model().allEdges.find(edge => edge.id === selectedEdgeId);
+      if (!item) return;
+      const groups = designReferenceGroups(item, designReferenceEntries(item, catalog, session.doc));
+      const file = groups.find(group => group.key === referenceGroup.dataset.designReferenceGroupFile ||
+        (referenceGroup.dataset.designReferenceGroupKind === 'file' &&
+          group.key === referenceGroup.dataset.designReferenceGroupKey));
+      const ids = referenceGroup.dataset.designReferenceGroupKind === 'file'
+        ? file?.referenceIds ?? []
+        : file?.statements.find(statement => statement.key === referenceGroup.dataset.designReferenceGroupKey)?.referenceIds ?? [];
+      const selected = referenceSelectionFor(item);
+      const combined = new Set([...selected, ...ids]);
+      if (combined.size > MAX_EXPLICIT_REFERENCE_SELECTION)
+        return options.onNotice?.(`This group would select ${combined.size} editable occurrences. Choose individual rows or a smaller group.`);
+      referenceSelections.set(item.id, combined);
+      render();
+      revealSelectionInspector();
       return;
     }
     const referencePage = event.target.closest('[data-design-reference-page]');

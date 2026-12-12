@@ -14,6 +14,8 @@ import ts from "typescript";
 import YAML from "yaml";
 import { SCANNER_VERSION } from "./scanner-version.js";
 import { matchPackageKey } from "./analysis/package-pattern.js";
+import { extensionCandidates, nextStylesheet } from "./analysis/resolution-evidence.js";
+import { needsDependencyReview, unresolvedLiteral } from "./resolution-status.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SOURCE_BYTES = MAX_ANALYZED_FILE_BYTES;
@@ -240,8 +242,8 @@ export async function scan(requestedRoot, options = {}) {
   const edges = [];
   const edgeOccurrences = new Map();
   for (const [filePath, references] of referencesByFile) {
+    const importerConfig = compilerContextForFile(filePath, config);
     for (const reference of references) {
-      const importerConfig = compilerContextForFile(filePath, config);
       const resolution = reference.computed
         ? {
           to: null,
@@ -261,7 +263,13 @@ export async function scan(requestedRoot, options = {}) {
           reference.kind,
           configuredConditions,
           reference.moduleLoad,
+          reference.moduleLoadReason === "side-effect-import",
         );
+      if (["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
+          !path.posix.extname(reference.specifier)) {
+        const base = path.posix.join(path.posix.dirname(filePath), reference.specifier);
+        resolution.association = extensionCandidates(base, knownFiles);
+      }
       if (resolution.reason === "relative-target-missing") {
         const expectedBase = path.posix.join(path.posix.dirname(filePath), reference.specifier);
         const base = expectedBase.toLowerCase();
@@ -366,6 +374,8 @@ export async function scan(requestedRoot, options = {}) {
     skippedByError: countStatus("skipped-error"),
     analyzedBytes,
     resolvedInternal: edges.filter(edge => edge.status === "resolved").length,
+    unresolvedLiterals: edges.filter(unresolvedLiteral).length,
+    reviewReferences: edges.filter(needsDependencyReview).length,
     unresolvedInternal: edges.filter(edge => knownInternalUnresolvedKinds.has(edge.resolutionKind)).length,
     unresolvedConfig: edges.filter(edge => ["config-incomplete", "missing-config"].includes(edge.resolutionKind)).length,
     incompleteConfigReferences: edges.filter(edge => (
@@ -380,6 +390,7 @@ export async function scan(requestedRoot, options = {}) {
       edge.resolutionKind === "ancestor-package-dependency"
     )).length,
     unsupportedAssetReferences: edges.filter(edge => edge.reason === "unsupported-asset-reference").length,
+    stylesheetReferences: edges.filter(edge => edge.resolutionKind === "stylesheet").length,
     unresolvedWorkspace: edges.filter(edge => ["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)).length,
     missingWorkspaceDeclarations: edges.filter(edge => edge.reason === "workspace-declaration-target-missing").length,
     uncertainConditionalReferences: edges.filter(edge => edge.conditionContext?.selectionCertain === false).length,
@@ -2407,6 +2418,7 @@ function resolveReference(
   referenceKind = "import",
   configuredConditions = [],
   moduleLoad = "runtime",
+  sideEffect = false,
 ) {
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
@@ -2463,7 +2475,7 @@ function resolveReference(
         compilerContext.config.options.moduleSuffixes,
         moduleLoad !== "erased",
       );
-    if (target) {
+    if (target && knownFiles.get(target.path)?.language !== "stylesheet") {
       return {
         to: target.path,
         status: "resolved",
@@ -2505,6 +2517,20 @@ function resolveReference(
     const exactRelativePath = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
     const exactUnsupportedAsset = knownFiles.get(exactRelativePath);
     if (!outputAssociation && exactUnsupportedAsset && !exactUnsupportedAsset.supported) {
+      if (useConfiguredResolution && referenceKind === "import" && !typeOnly &&
+          moduleLoad === "runtime" && exactRelativePath.endsWith(".css")) {
+        const importer = packageDetailsForFile(fromFile, packageDirectories);
+        const next = preferredDependencyDeclaration(importer.details?.dependencyDeclarations.get("next"));
+        const association = nextStylesheet({
+          file: fromFile, sourcePath: exactRelativePath, sideEffect,
+          packagePath: importer.path, manifestPath: importer.details?.manifestPath,
+          nextVersion: next?.specifier, configPath: compilerContext.path,
+          plugins: compilerContext.config.options.plugins,
+        });
+        if (association) return {
+          to: exactRelativePath, status: "resolved", resolutionKind: "stylesheet", configContext, association,
+        };
+      }
       return {
         to: null,
         status: "unresolved",
@@ -2785,7 +2811,7 @@ function resolvePackageImport(
     return {
       to: null,
       status: "unresolved",
-      resolutionKind: "conditional-unresolved",
+      resolutionKind: "package-import-unresolved",
       reason: "conditional-environment-unknown",
       conditionContext,
       association: packageImportDetails(importer, importMatch, specifier, activeConditions),

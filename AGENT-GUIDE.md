@@ -61,11 +61,15 @@ cthru query files --selection 'package:apps%2Fapi' --offset 0 --limit 25
 cthru query files --selection 'package:apps%2Fapi' --offset 25 --limit 25
 cthru query symbols --selection '<file-id>' --limit 10
 cthru query edges --selection '<file-id>' --limit 10
+cthru query edges --resolution literals --purpose tests --limit 10
+cthru query edges --resolution gaps --limit 25
 cthru query findings --rule '<rule-id>' --limit 10
 cthru query warnings --limit 10
 cthru query roles --selection '<directory-id>'
 cthru query relationships --selection '<directory-id>'
 ```
+
+Use `--resolution literals` for unresolved literal paths and `gaps` for the distinct review queue. Other choices are `workspace`, `internal`, `config`, `computed`, `runtime` and `all`. Runtime uncertainty can overlap another cause. Combine with `--purpose application|tests|fixtures|tooling|docs|generated` to filter by the importing path. Keep the filters and revision pins unchanged when following `nextOffset`. Suggested files need investigation before you describe them as dependencies.
 
 Edge results include a readable `description`, repository-relative `sourcePath`, and `targetPath` when the target is internal. The `bindings` list identifies imported names and local aliases. Its count and truncation flag show how much detail was returned. Use the source line to inspect the full declaration. A context excerpt has a 16 KiB budget. When it returns a `continuation` array, pass those arguments to `cthru` to resume at the exact source byte in the same snapshot. Append the returned `text` and follow `nextCursor` until the window is complete.
 
@@ -203,6 +207,8 @@ When the runner reports individual outcomes, add an optional `testCases` array t
 ```
 
 Include this field only when the execution record names the case and its outcome. An aggregate CI result can still be imported on its own.
+
+If the runner groups cases, send `testCaseChunks` instead of `testCases` in the same JSON document. Each chunk is an array of up to 50 cases. The limit is 20 chunks, 200 cases total and 64 KiB per execution. The service validates the complete submission and stores one run. Never merge cases from different runs. For a large module, use its exact node scope. Child files can show the result while membership matches. A new member cannot inherit the earlier result.
 
 For a named failure you can supply `expected`, `observed` and `assertion` inside that test case. Each is optional plain text up to 2,000 characters. Quote only results actually reported by the runner and redact secrets. Design includes a short excerpt of each field in a follow-up prompt. Here is an illustrative case inside `testCases`.
 

@@ -433,6 +433,7 @@ function endpointLabel(visible, endpoint) {
 }
 
 function extractedEdgeType(edge) {
+  if (edge.resolutionKind === 'stylesheet') return 'stylesheet import';
   const syntax = ({
     're-export': 're-export',
     'dynamic-import': 'dynamic import',

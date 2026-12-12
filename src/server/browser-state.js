@@ -7,6 +7,8 @@
 /** @typedef {import('./browser-state.types.js').RuleRelationshipConflict} RuleRelationshipConflict */
 /** @typedef {import('./browser-state.types.js').RuleRelationships} RuleRelationships */
 
+import {needsDependencyReview} from '../resolution-status.js';
+
 export const INITIAL_VERIFICATION_LIMIT = 20;
 
 /** @param {StructuralSymbolRecord} symbol */
@@ -73,8 +75,9 @@ function compactEdge(edge) {
     ).filter(Boolean) } : {}),
     line: edge.line,
     reason: edge.reason,
-    ...((edge.resolution === 'unresolved' || edge.configurationContextIncomplete) ? {
+    ...(needsDependencyReview(edge) ? {
       configurationContextIncomplete:edge.configurationContextIncomplete,
+      ...(edge.conditionContext?.selectionCertain === false && {conditionContext:{selectionCertain:false}}),
       importerProject: edge.configContext?.path,
       declaredIn: edge.dependencyDeclarationCandidates?.[0]?.manifestPath,
     } : {}),
@@ -122,8 +125,7 @@ function compactRuleRelationships(relationships) {
 export function compactBrowserState(state) {
   if (!state.snapshot) return { ...state, browser: { schemaVersion: 1, staged: true } };
   const snapshot = state.snapshot;
-  const reviewSources = new Set(snapshot.edges.filter(edge => edge.resolution === 'unresolved'
-    || edge.configurationContextIncomplete || edge.moduleLoad === 'uncertain').map(edge => edge.sourceId));
+  const reviewSources = new Set(snapshot.edges.filter(needsDependencyReview).map(edge => edge.sourceId));
   /** @type {Set<string>} */
   const retainedSymbolIds = new Set();
   /** @param {unknown} value */

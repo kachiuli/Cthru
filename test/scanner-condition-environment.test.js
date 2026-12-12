@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { build } from "esbuild";
 import ts from "typescript";
+import { resolutionGap } from "../src/resolution-status.js";
 import { scanRepository } from "../src/analysis/scanner.js";
 
 const execFileAsync = promisify(execFile);
@@ -324,6 +325,7 @@ test("uses TypeScript's implicit module resolution instead of the scanner defaul
     roots.push(root);
     await write(root, "package.json", JSON.stringify({
       name: `@fixture/implicit-${module.toLowerCase()}`,
+      imports: { "#local": { import: "./import.ts", require: "./require.cts" } },
       exports: { ".": { import: "./import.ts", require: "./require.cts" } },
     }));
     await write(root, "tsconfig.json", JSON.stringify({
@@ -332,12 +334,15 @@ test("uses TypeScript's implicit module resolution instead of the scanner defaul
     }));
     await write(root, "import.ts", "export default 'import';\n");
     await write(root, "require.cts", "export = 'require';\n");
-    await write(root, "entry.ts", `import value from '@fixture/implicit-${module.toLowerCase()}'; export default value;\n`);
+    await write(root, "entry.ts", `import value from '@fixture/implicit-${module.toLowerCase()}'; import '#local'; export default value;\n`);
 
     const snapshot = await scanRepository(root);
-    const edge = snapshot.edges.find((candidate) => candidate.from === "entry.ts");
+    const edge = snapshot.edges.find(candidate => candidate.specifier.startsWith("@fixture/implicit-"));
     assert.equal(edge.resolutionKind, "conditional-unresolved");
     assert.equal(edge.targetId, null);
+    assert.equal(snapshot.coverage.unresolvedWorkspace, 1, "only the package export is a workspace gap");
+    const local = snapshot.edges.find(candidate => candidate.specifier === "#local");
+    assert.equal(resolutionGap(local), "config", "uncertain package-local imports need compiler context");
     assert.equal(edge.conditionContext.moduleResolution, expectedResolution);
     assert.equal(edge.conditionContext.moduleResolutionSource, "typescript-default:tsconfig.json");
     assert.equal(edge.conditionContext.supported, false);

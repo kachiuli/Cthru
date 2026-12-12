@@ -138,7 +138,7 @@ test('rule detail uses the latest completed execution and selected-rule freshnes
         stale: false, staleRuleIds: [], untrackedRuleIds: [] },
       { id: 'run:latest-pass', command: 'node current.mjs', status: 'passed',
         completedAt: '2026-12-11T10:00:00Z', importedAt: '2026-12-11T11:00:00Z',
-        snapshotRevision: snapshot.revision, scope: { ruleIds: [rule.id, other.id] },
+        snapshotRevision: snapshot.revision, scope: { kind: 'repository', ruleIds: [rule.id, other.id] },
         stale: true, staleRuleIds: [other.id], untrackedRuleIds: [] },
     ],
     rules: [{ name: 'boundary.yaml', rule, evaluation: evaluateRule(snapshot, rule) }],
@@ -148,6 +148,22 @@ test('rule detail uses the latest completed execution and selected-rule freshnes
   assert.doesNotMatch(html, /node old\.mjs/);
   assert.match(html, />Passed</);
   assert.doesNotMatch(html, /Older evidence/);
+});
+
+test('rule detail labels a narrower passing run as scoped evidence', () => {
+  const rule = parseRule(ruleText);
+  const view = {
+    snapshot, workspace: '/analysis/review',
+    verificationRuns: [{ id: 'run:scoped', command: 'node server-only.mjs', status: 'passed',
+      completedAt: '2026-12-11T10:00:00Z', snapshotRevision: snapshot.revision,
+      scope: { kind: 'files', nodeId: 'component:server', memberCount: 630, fileIds: [], ruleIds: [rule.id] },
+      stale: false, staleRuleIds: [], untrackedRuleIds: [] }],
+    rules: [{ name: 'boundary.yaml', rule, evaluation: evaluateRule(snapshot, rule) }],
+  };
+  const html = renderRules(view, rule.id);
+  assert.match(html, /Scoped Passed/);
+  assert.match(html, /630 files/);
+  assert.doesNotMatch(html, /badge green[^>]*>Passed/);
 });
 
 test('unresolved evaluation is attempted but never shown as conclusively clean', () => {

@@ -5,8 +5,10 @@ import {
   dependencyBindingLabel,
   dependencyBindingNames,
   dependencyBundleCountLabel,
+  dependencyBundleCountExplanation,
   dependencyBundleCounts,
   dependencyBundleLabel,
+  dependencyReferenceGroups,
   dependencyDetail,
   dependencyReferenceLabel,
   dependencyRoute,
@@ -54,8 +56,8 @@ test('An import shows which file uses what, on which line, and whether it can ru
 
 test('One import of three names is counted differently from three imports', () => {
   const imports = [
-    { type: 'runtime-import', bindings: ['one', 'two', 'three'] },
-    { type: 'runtime-import', bindingNames: ['four', 'five'] },
+    { id: 'edge:one', sourceId: 'file:a', sourcePath: 'src/a.js', type: 'runtime-import', bindings: ['one', 'two', 'three'] },
+    { id: 'edge:two', sourceId: 'file:b', sourcePath: 'src/b.js', type: 'runtime-import', bindingNames: ['four', 'five'] },
   ];
   assert.equal(dependencyBundleLabel(imports), '2 imports · 5 members');
   assert.equal(dependencyBundleLabel([
@@ -63,14 +65,26 @@ test('One import of three names is counted differently from three imports', () =
     { type: 'runtime-import', bindings: ['readReceipt'] },
   ]), '2 imports · submitOrder, readReceipt');
   assert.deepEqual(dependencyBundleCounts(imports), {
+    sourceFiles: 2,
     statements: 2,
     distinctMembers: 5,
     editableOccurrences: 5,
   });
   assert.equal(dependencyBundleCountLabel(imports),
-    '2 source statements · 5 distinct names · 5 editable occurrences');
+    '2 source files · 2 source statements · 5 distinct names · 5 editable occurrences');
+  assert.match(dependencyBundleCountExplanation(imports),
+    /Selecting “one, two, three” changes only that row/);
+  assert.deepEqual(dependencyReferenceGroups([
+    { ...imports[0], id: 'edge:one:binding:one', bindings: ['one'] },
+    { ...imports[0], id: 'edge:one:binding:two', bindings: ['two'] },
+    imports[1],
+  ]).map(file => ({ label: file.label, occurrences: file.referenceIds.length,
+    statements: file.statements.map(statement => statement.referenceIds.length) })), [
+    { label: 'src/a.js', occurrences: 2, statements: [2] },
+    { label: 'src/b.js', occurrences: 1, statements: [1] },
+  ]);
   assert.deepEqual(dependencyBundleCounts([
     { id: 'relationship:submit', type: 'api', operation: 'POST /orders' },
     { id: 'relationship:receipt', type: 'api', operation: 'GET /receipts' },
-  ]), { statements: 2, distinctMembers: 2, editableOccurrences: 2 });
+  ]), { sourceFiles: 2, statements: 2, distinctMembers: 2, editableOccurrences: 2 });
 });

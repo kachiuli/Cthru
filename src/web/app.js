@@ -10,7 +10,7 @@ import './user-guide.css';
 import './design-editor.css';
 import { selectionFragment } from '../viewer-link.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
-import { unpackEdges } from '../browser-transfer.js';
+import { browserDetailMatches, openingActionNeedsStatements, unpackEdges } from '../browser-transfer.js';
 import { sourcePurpose, purposeNames } from '../source-purpose.js';
 import {
   captureMapViewState,
@@ -314,12 +314,14 @@ async function request(endpoint, data) {
 
 async function workspaceUpdates() {
   const { repositoryId, snapshot, browser } = view;
-  const next = await request('updates', { repositoryId, scannedAt: snapshot.scannedAt });
+  const overview = snapshot.openingRoutes ? '?overview=1' : '';
+  const next = await request('updates' + overview, { repositoryId, scannedAt: snapshot.scannedAt });
   if (Object.hasOwn(next, 'snapshot')) return next;
-  if (snapshot.openingRoutes && view.stateRevision !== next.stateRevision) return request('browser-state');
+  if (snapshot.openingRoutes && view.stateRevision !== next.stateRevision)
+    return request('browser-state?overview=1');
   return next.repositoryId === repositoryId && next.snapshotRevision === snapshot.revision
     ? { ...next, snapshot, browser }
-    : request('browser-state');
+    : request('browser-state' + overview);
 }
 
 async function accept(next, reset = false, fragment = '', revealVerification = false) {
@@ -422,6 +424,9 @@ async function accept(next, reset = false, fragment = '', revealVerification = f
     graphTransform = null;
     lensRepositoryWide = false;
   }
+  if (!reset && view.snapshot?.openingRoutes &&
+      (page !== mapPage || activeRule || resolutionFilter || includeExternal))
+    await ensureStatements();
   if (fragment) {
     if (view.snapshot) {
       await restoreSelection(fragment);
@@ -623,11 +628,13 @@ function detailTarget(item) {
 async function ensureItemDetails(item) {
   const target = view.snapshot && view.browser?.staged ? detailTarget(item) : null;
   if (!target || item.record?.detailState === 'full') return item;
+  const requestedSnapshot = view.snapshot;
+  const requestedRepository = view.repositoryId;
   if (detailSnapshotRevision !== view.snapshot.revision) {
     detailCache.clear();
     detailSnapshotRevision = view.snapshot.revision;
   }
-  const key = `${view.snapshot.revision}:${target.kind}:${target.id}`;
+  const key = `${requestedRepository}:${requestedSnapshot.revision}:${target.kind}:${target.id}`;
   let pending = detailCache.get(key);
   if (!pending) {
     pending = request('browser-detail', target);
@@ -640,7 +647,10 @@ async function ensureItemDetails(item) {
     detailCache.delete(key);
     throw error;
   }
-  if (detail.snapshotRevision !== view.snapshot.revision)
+  if (requestedSnapshot !== view.snapshot || requestedRepository !== view.repositoryId ||
+      !browserDetailMatches(detail, {
+        repositoryId:requestedRepository, snapshotRevision:requestedSnapshot.revision,
+      }))
     throw new Error('The repository changed while detail was loading. Choose Reload analysis and retry.');
   lastProjection = null;
   return applyBrowserDetail(detail, item, idx);
@@ -649,8 +659,10 @@ async function ensureItemDetails(item) {
 async function ensureIndexedItem(kind, id) {
   let item = idx?.get(kind, id) ?? idx?.getAny(id);
   if (item || kind !== 'symbol' || !view?.browser?.staged) return item;
-  const revision = view.snapshot.revision;
-  const symbolKey = `${revision}:symbol:${id}`;
+  const requestedSnapshot = view.snapshot;
+  const requestedRepository = view.repositoryId;
+  const revision = requestedSnapshot.revision;
+  const symbolKey = `${requestedRepository}:${revision}:symbol:${id}`;
   let symbolDetail = detailCache.get(symbolKey);
   if (!symbolDetail) {
     symbolDetail = request('browser-detail', { kind: 'symbol', id });
@@ -663,7 +675,8 @@ async function ensureIndexedItem(kind, id) {
     detailCache.delete(symbolKey);
     throw error;
   }
-  if (detail.snapshotRevision !== view.snapshot.revision)
+  if (requestedSnapshot !== view.snapshot || requestedRepository !== view.repositoryId ||
+      !browserDetailMatches(detail, {repositoryId:requestedRepository, snapshotRevision:revision}))
     throw new Error('The repository changed while the declaration was loading. Choose Reload analysis and retry.');
   const file = idx.get('file', detail.fileId);
   if (!file) return null;
@@ -679,6 +692,7 @@ async function ensureIndexedItem(kind, id) {
 async function restoreSelection(fragment) {
   if (!fragment || !idx) return;
   const fields = new URLSearchParams(fragment.slice(1));
+  if (view.snapshot.openingRoutes) await ensureStatements();
   const source = idx;
   brokenLink = null;
   if (fields.get('repository') === view.repositoryId) {
@@ -972,6 +986,7 @@ function openPath(withDesign = false, task = '') {
     async opened({ next, confirmed }, file) {
       if (next) await accept(next, true, pendingMapFragment);
       if (!file) return resumeTask(task);
+      if (view.snapshot?.openingRoutes) await ensureStatements();
       page = designPage;
       const editor = await render();
       if (!editor || page !== designPage) return;
@@ -1154,7 +1169,8 @@ async function rescanActive(revealVerification = false) {
     showCheckoutChange(active);
     throw new Error('The active checkout changed. Review this tab and choose Reload analysis.');
   }
-  return accept(await request('refresh', {
+  const endpoint = view.snapshot.openingRoutes ? 'refresh?overview=1' : 'refresh';
+  return accept(await request(endpoint, {
     root: active.root,
     revision: active.snapshotRevision,
     inventoryRevision: active.inventoryRevision,
@@ -1169,15 +1185,21 @@ async function ensureStatements() {
   if (!snapshot?.openingRoutes) return;
   if (loadingStatements?.snapshot === snapshot) return loadingStatements.promise;
   const revision = view.stateRevision;
+  const priorFocus = focus && {kind:focus.kind,id:focus.id};
+  const priorSelection = selected && {kind:selected.kind,id:selected.id};
+  const priorProjectedSelectionId = projectedSelectionId;
   const promise = request('browser-edges', {scannedAt:snapshot.scannedAt}).then(table => {
     if (snapshot !== view?.snapshot || revision !== view.stateRevision)
       throw new Error('The map changed while opening dependencies. Select the area again.');
     snapshot.edges = unpackEdges(snapshot.files, table);
     delete snapshot.openingRoutes;
     idx = buildIndex(snapshot, view.agentAnalysis);
-    selected = focus = idx.root;
+    focus = priorFocus && (idx.get(priorFocus.kind, priorFocus.id) ?? idx.getAny(priorFocus.id)) || idx.root;
+    projectedSelectionId = priorProjectedSelectionId;
     lastProjection = null;
     currentGraph = projectCurrentGraph();
+    selected = priorSelection && (idx.get(priorSelection.kind, priorSelection.id) ??
+      idx.getAny(priorSelection.id) ?? currentGraph.items.get(priorSelection.id)) || focus;
   }).finally(() => {
     if (loadingStatements?.snapshot === snapshot) loadingStatements = null;
   });
@@ -1189,13 +1211,13 @@ async function act(el) {
   const generation = ++actionGeneration;
   restoringMapHistory = false;
   const { action: a, id, kind } = el.dataset;
-  if (view?.snapshot?.openingRoutes && !['open','rescan','refresh','mobile','close','user-guide',
-    'graph-zoom-out','graph-zoom-in','graph-fit','graph-read','toggle-totals','expand-map'].includes(a)) {
+  let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
+  if (view?.snapshot?.openingRoutes && openingActionNeedsStatements(a)) {
     await ensureStatements();
     if (generation !== actionGeneration) return;
+    item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   }
   if (['page', 'retry-link', 'locate', 'select'].includes(a) && !allowWorkspaceChange()) return;
-  let item = idx?.get(kind, id) ?? currentGraph?.items.get(id) ?? idx?.getAny(id);
   if (!item && a === 'locate') item = await ensureIndexedItem(kind, id);
   if (a === 'skip') {
     document.querySelector('main h1').focus();
@@ -1244,7 +1266,7 @@ async function act(el) {
     if (!await permitCheckoutChange(view, samplePath)) return;
     if (dialog.open) dialog.close();
     if (!samplePath) throw new Error('Open the examples/checkout/subject directory in your Cthru installation.');
-    await accept(await request('open', { path: samplePath }), true);
+    await accept(await request('open?overview=1', { path: samplePath }), true);
     return resumeTask(id);
   }
   if (a === 'scan-settings') return showScanSettings();
@@ -1260,7 +1282,7 @@ async function act(el) {
     const budgetMiB = snapshot.coverage.recommendedBudgetMiB;
     el.disabled = true;
     try {
-      await accept(await request('open', {path:snapshot.root, scanSettings:{...snapshot.scanSettings, budgetMiB}}));
+      await accept(await request('open?overview=1', {path:snapshot.root, scanSettings:{...snapshot.scanSettings, budgetMiB}}));
     } finally { el.disabled = false; }
     return;
   }

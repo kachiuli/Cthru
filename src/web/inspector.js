@@ -19,9 +19,11 @@ import {
   dependencyBindingLabel,
   dependencyBindingNames,
   dependencyBundleCountLabel,
+  dependencyBundleCountExplanation,
   dependencyBundleLabel,
   dependencyDetail,
   dependencyOperation,
+  dependencyReferenceGroups,
   dependencySourceReferenceId,
   splitDependencyReferenceBindings,
   packageSpecifier,
@@ -135,13 +137,20 @@ function dependencyComparison(item, idx, comparisonPlan) {
   const first = matched.length ? start + 1 : 0;
   const last = Math.min(start + INSPECTOR_DEPENDENCY_PAGE_SIZE, matched.length);
   const summary = `${first}–${last} of ${matched.length} matching · ${rows.length} total`;
-  const purposes = Object.entries(entries.reduce((counts, reference) => {
-    const purpose = sourcePurpose(reference.sourcePath ?? reference.path);
+  const allGroups = dependencyReferenceGroups(entries);
+  const purposes = Object.entries(allGroups.reduce((counts, file) => {
+    const purpose = sourcePurpose(file.sourcePath);
     counts[purpose] = (counts[purpose] ?? 0) + 1;
     return counts;
-  }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()}`).join(' · ');
+  }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()} source file${count === 1 ? '' : 's'}`).join(' · ');
   const counts = `<p class="dependency-counts">${esc(dependencyBundleCountLabel(entries) +
-    (purposes ? ` · ${purposes}` : ''))}</p>`;
+    (purposes ? ` · ${purposes}` : ''))}</p><p class="dependency-count-explanation">${esc(dependencyBundleCountExplanation(entries))}</p>`;
+  const shownGroups = dependencyReferenceGroups(shown.map(row => row.reference));
+  const shownStatements = shownGroups.reduce((total, file) => total + file.statements.length, 0);
+  const grouping = `<details class="inspector-dependency-groups"><summary>${shown.length} shown operation${shown.length === 1 ? '' : 's'} grouped by ` +
+    `${shownGroups.length} file${shownGroups.length === 1 ? '' : 's'} and ${shownStatements} statement${shownStatements === 1 ? '' : 's'}</summary>` +
+    shownGroups.map(file => `<section><strong>${esc(file.label)}</strong><span>${file.referenceIds.length} editable occurrence${file.referenceIds.length === 1 ? '' : 's'}</span>` +
+      `<ul>${file.statements.map(statement => `<li>${esc(statement.label)} · ${statement.referenceIds.length} occurrence${statement.referenceIds.length === 1 ? '' : 's'}</li>`).join('')}</ul></section>`).join('') + '</details>';
   const table = renderDependencyComparison(shown, {
     caption: design.id ? "Dependency plan" : "Dependency comparison",
     showVerification: Boolean(design.id),
@@ -169,14 +178,14 @@ function dependencyComparison(item, idx, comparisonPlan) {
       }, idx, "View source") + '</div>';
     },
   });
-  if (rows.length <= INSPECTOR_DEPENDENCY_PAGE_SIZE && !query) return counts + table;
+  if (rows.length <= INSPECTOR_DEPENDENCY_PAGE_SIZE && !query) return counts + grouping + table;
   return counts + `<div class="inspector-dependency-controls"><label>${icon('search', 13)}<input type="search" ` +
     `data-inspector-dependency-filter="${esc(item.id)}" value="${esc(state.query)}" ` +
     `placeholder="Find an operation or file" aria-label="Filter dependency operations"></label>` +
     `<div><button type="button" class="subtle-button" ${action('inspector-dependency-page', item.id, 'previous')} ` +
     `${page === 0 ? 'disabled' : ''}>Previous</button><span role="status">${esc(summary)}</span>` +
     `<button type="button" class="subtle-button" ${action('inspector-dependency-page', item.id, 'next')} ` +
-    `${page >= pages - 1 ? 'disabled' : ''}>Next</button></div></div>${table || '<p>No dependency operation matches this search.</p>'}`;
+    `${page >= pages - 1 ? 'disabled' : ''}>Next</button></div></div>${grouping}${table || '<p>No dependency operation matches this search.</p>'}`;
 }
 
 function dependencyPartitions(edges, ids) {
@@ -511,7 +520,7 @@ function structuralFacts(item, idx, view, subjects) {
     html += `<p class="intro">${snapshot.components.length} structural components across ${snapshot.files.length} scanned files.</p>`;
     if (snapshot.coverage) {
       const c = snapshot.coverage;
-      if (c.unresolvedInternal || c.unresolvedConfig || c.computedReferences || c.uncertainModuleLoads)
+      if (c.reviewReferences || c.unresolvedInternal || c.unresolvedConfig || c.computedReferences || c.uncertainModuleLoads)
         html += button("Review dependency gaps", "resolution-filter", "search", "subtle-button", "gaps");
       const scanDetails = section("Scan coverage",
         row("Inventoried", c.inventoriedFiles) + row("Parsed JS / TS", c.parsedFiles) +
@@ -520,6 +529,7 @@ function structuralFacts(item, idx, view, subjects) {
         row("Outside parsing scope", c.excludedFiles) + row("Unsupported formats", c.unsupportedFiles) +
         row("Skipped by limits / errors", `${c.skippedByLimit} / ${c.skippedByError}`) +
         row("Resolved / unresolved internal references", `${c.resolvedInternal} / ${c.unresolvedInternal}`) +
+        (c.stylesheetReferences ? row("Of the resolved references, stylesheet imports", c.stylesheetReferences) : "") +
         row("Of these, workspace imports", c.unresolvedWorkspace) +
         row("References to absent workspace packages", c.missingWorkspaceDeclarations ?? 0) +
         row("Unresolved without compiler context", c.unresolvedConfig ?? 0) +
@@ -716,7 +726,9 @@ function structuralFacts(item, idx, view, subjects) {
   if (item.kind === "edge") {
     const target = idx.get("file", record.targetId);
     const source = idx.get("file", record.sourceId);
-    const loadSummary = record.moduleLoad === "runtime"
+    const loadSummary = record.resolutionKind === "stylesheet"
+      ? "The file imports a stylesheet supported by the configured Next.js app. This maps the asset path only. CSS classes and build output have not been checked."
+      : record.moduleLoad === "runtime"
       ? `This file can load the target module at runtime.`
       : record.moduleLoad === "erased"
         ? "This source reference is erased from emitted JavaScript and does not load the target module at runtime."
@@ -742,10 +754,27 @@ function structuralFacts(item, idx, view, subjects) {
         (record.externalKind ? row("External classification", words(record.externalKind)) : "") +
         (record.resolutionKind ? row("Resolution method", words(record.resolutionKind)) : "") +
         (record.reason ? row("Limitation", words(record.reason)) : "") +
-        (record.resolutionKind === "missing-config" ? projectGap(record.configContext) : "") +
+        (record.resolutionKind === "missing-config" || record.configurationContextIncomplete ? projectGap(record.configContext) : "") +
+        (record.resolutionKind === "config-incomplete" ? row("Compiler project", record.configContext?.path || "Unknown") +
+          list((snapshot.warnings ?? []).filter(w => w.path === record.configContext?.path && w.code?.startsWith("config-"))
+            .map(w => w.message), "Check the owning project and inherited compiler settings.") : "") +
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;
+    if (association?.kind === "next-css") {
+      html += section("Stylesheet evidence", row("Next.js declaration", association.manifestPath + " · " + association.nextVersion) +
+        row("Next plugin and Bundler resolution", association.configPath));
+    }
+    if (association?.kind === "extension-candidates") {
+      const message = record.reason === "node-esm-extension-required"
+        ? "This Node ESM import requires an explicit extension. Check the emitted filename and the test runner."
+        : "The configured resolver did not select these paths. Check the required extension and module format.";
+      html += section("Possible files · unresolved", "<p>" + message + "</p>" + list(association.candidatePaths));
+    }
+    if (association?.kind === "unsupported-asset") {
+      html += section("Asset found · loader unverified", row("File", association.sourcePath) +
+        "<p>Check the build configuration before relying on this import.</p>");
+    }
     if (association?.kind === "case-mismatch") {
       html += section("Check the spelling of this import", "<p>Path capitalization must match on case-sensitive filesystems. The inventory contains these possible matches.</p>" +
         list(association.candidatePaths));

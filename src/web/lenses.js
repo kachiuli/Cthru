@@ -1,5 +1,6 @@
 import { contractEvidenceLabel } from "../contract.js";
 import { sourcePurpose, purposeNames } from "../source-purpose.js";
+import { matchesResolution, resolutionGap, unresolvedLiteral } from "../resolution-status.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
 import { discoverTests, potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
 import { createAssertionOutcomeIndex } from "../assertion-outcomes.js";
@@ -190,35 +191,28 @@ function codebaseContent(view, idx, files, target, relevant, options) {
         words(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))), "No inventoried files in this context.");
 }
 
-// The literal categories are disjoint. Runtime uncertainty can also affect a resolved reference.
 const gapLabels = {
+  literals: "Unresolved literals",
   config: "Project configuration",
   workspace: "Workspace packages",
   internal: "Other internal imports",
   computed: "Computed imports",
   runtime: "Uncertain runtime",
 };
-function resolutionGap(edge) {
-  if (edge.resolutionKind === "computed") return "computed";
-  if (edge.configurationContextIncomplete) return "config";
-  if (edge.resolution !== "unresolved") return "";
-  if (["config-incomplete", "missing-config"].includes(edge.resolutionKind)) return "config";
-  if (["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)) return "workspace";
-  return "internal";
-}
-
 function filterDependencies(edges, requested) {
-  const counts = { all: edges.length, gaps: 0, config: 0, workspace: 0, internal: 0, computed: 0, runtime: 0 };
+  const counts = { all: edges.length, gaps: 0, literals: 0, config: 0, workspace: 0, internal: 0, computed: 0, runtime: 0 };
   const selected = Object.hasOwn(counts, requested) ? requested : "all";
   const filtered = [];
   for (const edge of edges) {
     const gap = resolutionGap(edge);
+    const literal = unresolvedLiteral(edge);
+    if (literal) counts.literals++;
     const runtime = edge.moduleLoad === "uncertain";
     if (gap) counts[gap]++;
     if (runtime) counts.runtime++;
     if (!gap && !runtime) continue;
     counts.gaps++;
-    if (selected === "gaps" || selected === gap || (selected === "runtime" && runtime)) filtered.push(edge);
+    if (selected !== "all" && matchesResolution(edge, selected)) filtered.push(edge);
   }
   if (!counts.gaps) return { controls: "", rows: edges };
   const labels = { all: "All", gaps: "Needs review", ...gapLabels };
@@ -227,6 +221,7 @@ function filterDependencies(edges, requested) {
     .map(([id, label]) => `<button type="button" class="subtle-button" ${action("resolution-filter", id)} aria-pressed="${selected === id}">${label} · ${counts[id]}</button>`).join("")}</div>`;
   const overlap = counts.config + counts.internal + counts.workspace + counts.computed + counts.runtime - counts.gaps;
   const explanation = `<p class="quiet">${counts.gaps} distinct references need review.
+    ${counts.literals} have a literal path without a confirmed target. The other filters show reasons and can overlap this count.
     Runtime uncertainty overlaps ${overlap} other results. Computed imports have no fixed target.</p>`;
   return { controls:controls + explanation, rows: selected === "all" ? edges : filtered };
 }
@@ -262,10 +257,11 @@ function reviewGroups(view, idx, rows, options) {
     const purpose = sourcePurpose(file?.path);
     const project = edge.importerProject || edge.configContext?.path ||
       idx.getAny(file?.packageId)?.title || 'No compiler project';
-    const reason = words(edge.reason || edge.resolutionKind || 'uncertain load');
-    const key = JSON.stringify([purpose,project,reason,edge.specifier]);
+    const reason = words(edge.reason || (edge.conditionContext?.selectionCertain === false
+      ? 'uncertain export conditions' : edge.moduleLoad === 'uncertain' ? 'uncertain load' : edge.resolutionKind));
+    const key = JSON.stringify([purpose,project,reason,edge.specifier,edge.externalKind,edge.declaredIn]);
     if (!groups.has(key)) groups.set(key, {id:edge.id, purpose, project, reason,
-      specifier:edge.specifier, rows:[], locked:edge.externalKind === 'locked-ancestor-package',
+      specifier:edge.specifier, rows:[], cause:edge.reason, locked:edge.externalKind === 'locked-ancestor-package',
       declared:edge.declaredIn || edge.dependencyDeclarationCandidates?.[0]?.manifestPath});
     groups.get(key).rows.push(edge);
   }
@@ -276,6 +272,11 @@ function reviewGroups(view, idx, rows, options) {
     edges:current.rows,
   };
   const actions = {
+    'node-esm-extension-required':'Check the emitted extension. Open the reference to inspect candidate paths.',
+    'subpath-not-exported':'Check the public exports. A fixture may deliberately exercise a blocked path.',
+    'subpath-blocked':'The package explicitly blocks this entry point. Check for a supported public import.',
+    'importer-config-incomplete':'Review the compiler project and unavailable base settings before trusting package or alias resolution.',
+    'unsupported-asset-reference':'Check which bundler or loader handles this asset.',
     fixtures:'Check for an intentional boundary test before changing any exports.',
     tests:'Check the test runner, test project and owning package declarations.',
     docs:'Check whether this is a historical example.',
@@ -291,7 +292,7 @@ function reviewGroups(view, idx, rows, options) {
         <p>${purposeNames[g.purpose]} · ${esc(g.project)} · ${esc(g.reason)}</p>
         ${g.locked ? '<p>External dependency declared in ' + esc(g.declared) + ' and matched in pnpm-lock.yaml. Compiler context remains incomplete.</p>'
           : g.declared ? '<p>Candidate declaration in ' + esc(g.declared) + '. Ownership is unconfirmed.</p>' : ''}
-        <p>${actions[g.purpose]}</p>
+        <p>${actions[g.cause] ?? actions[g.purpose]}</p>
         ${button('See references','gap-group','list','subtle-button',g.id)}
         ${review.note ? '<p>Reviewed here · ' + esc(review.note) + '</p>' : ''}
         ${button(review.note ? 'Reopen review' : 'Record review','gap-reviewed','','subtle-button',g.id)}</article>`;
@@ -390,7 +391,9 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
   const staleRules = new Set(run.staleRuleIds ?? []);
   const untrackedRules = new Set(run.untrackedRuleIds ?? []);
   const affectedRules = linkedRuleIds.filter((ruleId) => staleRules.has(ruleId));
-  const freshness = sourceStale
+  const freshness = run.staleMembership
+    ? badge("Scope membership changed", "amber")
+    : sourceStale
     ? badge("Older source snapshot", "amber")
     : ruleStale
       ? badge(
@@ -402,9 +405,9 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
           "amber",
         )
       : badge(linkedRuleIds.length ? "Current source and rules" : "Current source snapshot", "teal");
-  const overlap = run.scope.kind === "repository"
-    ? selectedFileIds.length
-    : run.scope.fileIds.filter(fileId => selectedFileIds.includes(fileId)).length;
+  const members = run.scope.membershipFingerprint && !run.staleMembership
+    ? options.filesForNode(run.scope.nodeId) : run.scope.fileIds;
+  const overlap = members.filter(fileId => options.selected.has(fileId)).length;
   const scope = run.scope.kind === "repository"
     ? "Repository run"
     : `${run.scope.label || "Explicit file scope"} · ${run.scope.memberCount ?? run.scope.fileIds.length} ${(run.scope.memberCount ?? run.scope.fileIds.length) === 1 ? "file" : "files"}`;
@@ -412,6 +415,8 @@ function verificationRunCard(run, view, selectedFileIds, repositoryWide, links =
     ? "Shown repository-wide"
     : run.scope.kind === "repository"
         ? run.testCases?.length ? "Repository-wide result with individual case outcomes. The suite status does not establish per-function coverage." : "Repository-wide result. Individual file coverage was not recorded."
+      : run.staleMembership
+        ? "The recorded membership differs from this map. Review the original scope before relying on this run."
       : run.scope.nodeId && run.scope.nodeId === selectedNodeId
         ? `Exact node scope · ${run.scope.memberCount ?? run.scope.fileIds.length} files`
         : `${overlap} scope ${overlap === 1 ? "file overlaps" : "files overlap"} the current selection`;
@@ -462,14 +467,14 @@ function verificationContent(view, idx, files, subjectFileIds, repositoryWide, o
   const allRuns = view.verificationRuns ?? [];
   const allLinks = view.agentAnalysis?.evidenceLinks ?? [];
   const outcomeIndex = createAssertionOutcomeIndex(allRuns, allLinks);
-  const evidenceOptions = { ...options, files: idx.files };
+  const evidenceOptions = { ...options, files: idx.files, filesForNode:idx.filesForNode, selected };
   const historyIncomplete = view.verificationHistory?.hasMore === true;
   const remainingHistory = historyIncomplete ? " Load earlier runs above to search the remaining history." : "";
   const runs = [...(focused?.runs ?? allRuns)].filter(run => {
     const named = assertions.some(link => matchingCaseResults(link, [run], allLinks, outcomeIndex).length);
     if (focused) return named || run.scope.ruleIds?.includes(focused.entry.rule.id) || run.scope.kind === 'repository';
     return named || verificationRecordApplies(run, selected, repositoryWide,
-      selectedNodeId ? new Set([selectedNodeId]) : new Set());
+      selectedNodeId ? new Set([selectedNodeId]) : new Set(), idx.filesForNode);
   }).reverse();
   return '<p class="lens-caveat">Recorded results are imported evidence. Cthru never executes their commands. Test-file discovery and coding-agent assessments remain separate.</p>'
     + '<div class="lens-actions">' + button('Record results','execution-guide','list-checks') +

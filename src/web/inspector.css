@@ -184,6 +184,11 @@
 .inspector-dependency-controls span { color:var(--muted); font-size:11px; text-align:center; }
 .dependency-purpose { display:block; margin-top:4px; color:var(--muted); font-size:11px; }
 .dependency-counts { margin:8px 0; color:#4d5060; font-size:11px; font-weight:650; }
+.dependency-count-explanation { margin:4px 0 8px; color:var(--muted); font-size:11px; line-height:1.4; }
+.inspector-dependency-groups { margin:8px 0; padding:6px 8px; border:1px solid var(--line); border-radius:6px; font-size:11px; }
+.inspector-dependency-groups summary { cursor:pointer; color:#4d5060; font-weight:700; }
+.inspector-dependency-groups section { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; margin-top:7px; }
+.inspector-dependency-groups ul { grid-column:1/-1; max-height:150px; overflow:auto; margin:0; padding-left:18px; color:var(--muted); }
 .agent-assessment {
   margin-top: 8px;
   padding: 11px 12px;

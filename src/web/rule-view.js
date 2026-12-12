@@ -489,7 +489,14 @@ function latestRuleRun(view, ruleId) {
   const stale = run.staleSnapshot || run.staleMembership || run.snapshotRevision !== view.snapshot?.revision ||
     run.staleRuleIds?.includes(ruleId) || run.untrackedRuleIds?.includes(ruleId) ||
     (!hasPerRuleValidity && run.stale);
-  return `${badge(stale ? 'Older evidence' : words(run.status), stale ? 'amber' : run.status === 'passed' ? 'green' : 'red')} <code>${esc(run.command ?? run.id)}</code>`;
+  const scoped = run.scope?.kind !== 'repository';
+  const scopeCount = run.scope?.memberCount ?? run.scope?.fileIds?.length;
+  const label = stale ? 'Older evidence' : scoped ? `Scoped ${words(run.status)}` : words(run.status);
+  const tone = stale || scoped ? 'amber' : run.status === 'passed' ? 'green' : 'red';
+  const scope = scoped
+    ? ` <small>Exact scope · ${scopeCount ? fileCount(scopeCount) : esc(run.scope?.label ?? run.scope?.nodeId ?? 'selected area')}</small>`
+    : '';
+  return `${badge(label, tone)} <code>${esc(run.command ?? run.id)}</code>${scope}`;
 }
 
 function renderRuleDetail(view, entry, options = {}) {

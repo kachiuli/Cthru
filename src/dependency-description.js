@@ -190,11 +190,14 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
  * large routes appear to change size between Explore and Design.
  * @param {DependencyReference[]} references */
 export function dependencyBundleCounts(references = []) {
+  const sourceFiles = new Set();
   const statements = new Set();
   const members = new Set();
   let editableOccurrences = 0;
   for (const [index, reference] of references.entries()) {
-    statements.add(dependencySourceReferenceId(reference) || `reference:${index}`);
+    const statement = dependencySourceReferenceId(reference) || `reference:${index}`;
+    statements.add(statement);
+    sourceFiles.add(reference.sourcePath ?? reference.path ?? reference.sourceId ?? `unknown:${statement}`);
     const bindings = reference.bindings?.length ? reference.bindings : reference.bindingNames ?? [];
     if (bindings.length) {
       editableOccurrences += bindings.length;
@@ -209,6 +212,7 @@ export function dependencyBundleCounts(references = []) {
     }
   }
   return {
+    sourceFiles: sourceFiles.size,
     statements: statements.size,
     distinctMembers: members.size,
     editableOccurrences,
@@ -218,9 +222,52 @@ export function dependencyBundleCounts(references = []) {
 /** @param {DependencyReference[]} references */
 export function dependencyBundleCountLabel(references = []) {
   const counts = dependencyBundleCounts(references);
-  return `${counts.statements} source statement${counts.statements === 1 ? '' : 's'} · ` +
+  return `${counts.sourceFiles} source file${counts.sourceFiles === 1 ? '' : 's'} · ` +
+    `${counts.statements} source statement${counts.statements === 1 ? '' : 's'} · ` +
     `${counts.distinctMembers} distinct name${counts.distinctMembers === 1 ? '' : 's'} · ` +
     `${counts.editableOccurrences} editable occurrence${counts.editableOccurrences === 1 ? '' : 's'}`;
+}
+
+/** Explain which count is the unit changed by Design.
+ * @param {DependencyReference[]} references */
+export function dependencyBundleCountExplanation(references = []) {
+  const example = references.length ? dependencyOperation(references[0]) : '';
+  return (example ? `Selecting “${example}” changes only that row. ` : '') +
+    'The same name in another file or statement stays unchanged unless you select it too.';
+}
+
+/** Group editable occurrences by their source file and scanner statement.
+ * `selectionId` lets callers retain a derived occurrence ID while grouping by
+ * the original source statement.
+ * @param {(DependencyReference & {selectionId?:string})[]} references */
+export function dependencyReferenceGroups(references = []) {
+  /** @type {Map<string, {key:string, label:string, sourcePath:string, referenceIds:string[], statements:{key:string, label:string, referenceIds:string[]}[]}>} */
+  const files = new Map();
+  const byStatement = new Map();
+  const seen = new Set();
+  for (const [index, reference] of references.entries()) {
+    const statementKey = dependencySourceReferenceId(reference) || `reference:${index}`;
+    const fileKey = reference.sourcePath ?? reference.path ?? reference.sourceId ?? `unknown:${statementKey}`;
+    const file = files.get(fileKey) ?? {
+      key: fileKey, label: reference.sourcePath ?? reference.path ?? reference.sourceId ?? 'Unknown source',
+      sourcePath: reference.sourcePath ?? reference.path ?? '', referenceIds: [], statements: [],
+    };
+    if (!files.has(fileKey)) files.set(fileKey, file);
+    const selectionId = reference.selectionId ?? reference.id ?? statementKey;
+    // Like the scanner statement IDs, design occurrence IDs are unique across files.
+    if (seen.has(selectionId)) continue;
+    seen.add(selectionId);
+    let statement = byStatement.get(statementKey);
+    if (!statement) {
+      const detail = reference.line ? `line ${reference.line}` : dependencyTypeLabel(reference);
+      statement = { key: statementKey, label: detail, referenceIds: [] };
+      byStatement.set(statementKey, statement);
+      file.statements.push(statement);
+    }
+    file.referenceIds.push(selectionId);
+    statement.referenceIds.push(selectionId);
+  }
+  return [...files.values()];
 }
 
 /** @param {DependencyReference} reference @param {{source?: string, target?: string}} names */

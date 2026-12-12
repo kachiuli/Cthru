@@ -1,6 +1,14 @@
 import { buildIndex } from '../web/items.js';
 import { sourcePurpose } from '../source-purpose.js';
 
+export function requestsOpeningOverview(url = '') {
+  try {
+    return new URL(url, 'http://cthru.local').searchParams.get('overview') === '1';
+  } catch {
+    return false;
+  }
+}
+
 // Root projection only. An area-level route never masquerades as an import
 // statement or names a representative file on behalf of its siblings.
 export function openingRoutes(snapshot, analysis = {}) {
@@ -25,7 +33,8 @@ export function openingRoutes(snapshot, analysis = {}) {
     const unknown = resolution === 'unresolved'
       ? {specifier:edge.specifier, sourceId:edge.sourceId, resolutionKind:edge.resolutionKind, reason:edge.reason}
       : {};
-    const route = {source, target, purpose, kind, moduleLoad, resolution, typeOnly, ...unknown};
+    const stylesheet = edge.resolutionKind === 'stylesheet' ? {resolutionKind:'stylesheet'} : {};
+    const route = {source, target, purpose, kind, moduleLoad, resolution, typeOnly, ...stylesheet, ...unknown};
     const key = JSON.stringify(route);
     if (!routes.has(key)) routes.set(key, {...route, count:0});
     routes.get(key).count++;
