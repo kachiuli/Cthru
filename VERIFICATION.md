@@ -1,5 +1,14 @@
 # Cthru verification
 
+## Repository diagrams
+
+Started at `159798b7f7bbafc2a8c1d023ae8bb7bc6c8e2b44`. Tested the working changes committed as `a9e88a17764d5daf51cbb586ec4328cc4c944012` on Windows, Node 24.18.1 and scanner `workspace-scan-v25`. Two trailing blank lines were removed before commit.
+
+- `npm run check` passed. TypeScript checked 36 of 99 production modules. The build succeeded. Node reported 651 passes, zero failures and one Windows symlink privilege skip. Chrome navigation and Checkout passed, including redirecting order submission, preserving receipt retrieval and catching drift.
+- A separate headless Chrome walkthrough used a synthetic web and API workspace with TypeScript, Compose, Prisma and cited analysis. All 11 diagram views rendered. Checks included opening import evidence, locating a class on the map, preparing a request, reloading analysis and checking the page at 390 pixels wide. Scanning Cthru itself also exposed a label obscured by an intermediate component. The corrected renderer routes direct links around intervening shapes. A regression covers horizontal and vertical layouts.
+- With no model key, the CLI scanned `examples/checkout/subject`, read checkout and storage sources and submitted a use-case diagram and two investigated interactions. After a restart, scoped queries and Chrome showed the saved analysis. Chrome displayed the use cases, sequence choices and four data arrows. The downloaded use-case SVG parsed as XML. See the [replay instructions](docs/diagrams.md).
+- These checks exercise source extraction and interpretation. They do not establish runtime behavior, deployment topology or compatibility with other database and deployment formats.
+
 ## Follow-up on dependency review, Design and verification · December 12, 2026
 
 Started at `d06a465946fec3acb06a57afbabbe9a192d686a0`. Tested the working changes committed as `53d469b812bd81ec8a6616cd97407318c423606e` on Windows, Node 24.18.1 and scanner `workspace-scan-v24`. This record was added separately.
