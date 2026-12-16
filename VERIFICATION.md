@@ -1,5 +1,15 @@
 # Cthru verification
 
+## Editable intended diagrams
+
+Started at `f7c03e67323e288a43f9c5dbd85c2ee029dcc5f9`. Tested the working changes committed as `128e1be94cfbe4bf6e0037595f029e7f92f30632` on Windows and Node 24.18.1.
+
+- `npm run check` passed. TypeScript checked 36 of 102 production modules. The build succeeded. Node reported 669 passes, zero failures and one Windows symlink privilege skip. Chrome navigation and Chrome Checkout both passed.
+- Chrome navigation isolated the Checkout sample's order submission from receipt retrieval, added a service, undid and redid the addition, redirected the selected import and inspected the existing citation. It downloaded editable JSON, reloaded the page, opened the file, checked the direct receipt link and generated the agent prompt. The live route remained unchanged.
+- In a separate Chrome walkthrough, a saved Checkout proposal with a second service-to-storage arrow reopened after restarting both browser and server. The existing import still opened its source. The prompt contained the preservation instruction and source references. The editor page fit a 390-pixel viewport.
+- A local synthetic workspace exercised edits, the Existing toggle and prompt generation for all 11 views. Eight started from scanner diagrams. Data flow, use case and sequence started blank. Changing message order updated the sequence. Tests also cover document validation, rejected imports, external edits, recovery and prompts after source or workspace changes.
+- These checks verify the proposal and handoff. Diagram differences compare the two saved versions. The separate Architecture design workflow performs implementation checks.
+
 ## Repository diagrams
 
 Started at `159798b7f7bbafc2a8c1d023ae8bb7bc6c8e2b44`. Tested the working changes committed as `a9e88a17764d5daf51cbb586ec4328cc4c944012` on Windows, Node 24.18.1 and scanner `workspace-scan-v25`. Two trailing blank lines were removed before commit.
