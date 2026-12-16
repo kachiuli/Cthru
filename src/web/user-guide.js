@@ -51,10 +51,21 @@ export function renderUserGuide() {
         </section>
 
         <section>
-          <h3 id="guide-diagrams" tabindex="-1">Read a repository diagram</h3>
+          <h3 id="guide-diagrams" tabindex="-1">Read and edit a repository diagram</h3>
           <p>Select an area on the map and open <strong>Diagrams</strong>. Choose <strong>Entire repository</strong> for a broader view. Use <strong>Inspect</strong> or select a shape or arrow to open its evidence. <strong>Fit</strong> shows the full page. Zoom in and scroll to read small labels. <strong>Save SVG</strong> exports the displayed page, which may contain source names and expressions.</p>
           <p>Start with the component or system view to see dependencies. The C4 view groups code into candidate components. For a UML class, activity flowchart or state machine, choose a source file. Entity relationships come from Prisma schemas. Deployment shows declared Docker Compose dependencies.</p>
           <p>Data flow uses named contract data. Sequence uses saved workflows or investigated messages. Return arrows represent data coming back. For use cases, ask your agent to identify actors and goals. Choose <strong>Prepare agent request</strong>, paste it into your coding chat, then <strong>Reload analysis</strong> after submission. Review inferred and stale claims before relying on them.</p>
+        </section>
+
+        <section>
+          <h3>Plan an intended diagram</h3>
+          <ol class="user-guide-steps">
+            <li>Choose <strong>Edit intended diagram</strong>. Existing shows the starting point. Intended is your editable copy. For one import on a grouped arrow, choose <strong>Plan this import</strong> beside the statement.</li>
+            <li>Add shapes and arrows, or select one to edit or remove it. Use <strong>Goal and constraints</strong> to explain what should change and what must stay the same.</li>
+            <li>Review <strong>Changes</strong>. Use <strong>Save intended</strong> for an editable file and <strong>Open intended</strong> to continue later in the same checkout. Use <strong>File → Save as</strong> for an alternative.</li>
+            <li>Choose <strong>Generate implementation prompt</strong>. Review it and share it with the saved file in your coding-agent chat. Rescan after implementation and check <strong>Live diagrams</strong> against your proposal.</li>
+          </ol>
+          <p>Use Architecture design for cross-module refactoring and automated verification. Its files are separate from intended diagrams.</p>
         </section>
 
         <section>

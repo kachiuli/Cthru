@@ -88,7 +88,15 @@ Start on **Architecture map**. Select an area or function, then choose **Diagram
 | What happens next? | Sequence, activity / flowchart, state machine | Saved workflow order, an investigated interaction, branches inside a function, or literal switch transitions |
 | Who uses the system and why? | Use case | Actors and goals cited by your coding agent |
 
-Use **Prepare agent request** to investigate missing details. After submission choose **Reload analysis**. Read the [diagram guide and Checkout example](docs/diagrams.md) for the supported patterns and limitations. Diagrams describe the current checkout. Use **Architecture design** to propose changes.
+Use **Prepare agent request** to investigate missing details. After submission choose **Reload analysis**.
+
+### Plan a change on a diagram
+
+Choose **Edit intended diagram**. **Existing** keeps the baseline you started from. **Intended** lets you add, edit or remove shapes and arrows, set a goal and describe what must stay unchanged. For a grouped dependency, select its arrow and choose **Plan this import** to isolate one statement.
+
+Review **Changes**, choose **Save intended** and keep the `.diagram.cthru.json` file. Use **Open intended** in the same checkout to continue later. Choose **Generate implementation prompt**, review the text and share it with the file in your coding-agent chat. Editing a diagram never changes the repository.
+
+Use [diagram planning](docs/diagrams.md#edit-save-and-reopen-a-proposal) for a specific view, such as a sequence or a class model. Use **Architecture design** for cross-level module changes and automated architecture verification. They use separate document formats.
 
 ## Explore the map
 

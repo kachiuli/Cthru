@@ -6,6 +6,26 @@ Supported views include system, C4, component, deployment, data-flow, entity, cl
 
 In the browser, choose **Diagrams**. After a coding agent submits or retracts a diagram, choose **Reload analysis**.
 
+## Edit, save and reopen a proposal
+
+1. Open **Diagrams** and choose a view. **Edit intended diagram** captures the diagram and its citations. If no supported diagram exists, **Start blank intended diagram** lets you sketch one.
+2. Use **Existing** to see the read-only starting point. **Intended** is the editable copy. **Live diagrams** returns to current analysis, and **Resume intended** takes you back to your work.
+3. Add a shape, select it to edit its label, type, fields or responsibility, then use **Add arrow** to connect it. Edit an arrow to change either endpoint, the relationship or its contract. Sequence diagrams let you set a message number. Removing a shape also removes its connected arrows after confirmation. Undo and redo work within the session.
+4. Under **Goal and constraints**, name the proposal and record what should change and what must keep working. **Changes** lists the differences and locates each one. Removed elements open in Existing.
+5. Use **Save intended** even for a draft. **File → Save as** creates an independent alternative. **File → Download JSON** saves a copy. Use **Open intended** in the same checkout to load a saved file. If your browser cannot edit files directly, save downloads a new copy. Check your downloads. **Recover diagram** can restore a local browser copy when available.
+6. Use **Generate implementation prompt**. Check the text, attach the latest saved file and paste the request into your coding-agent chat when you want the changes made. Cthru does not send it or run code. No additional model key is needed.
+7. After implementation, rescan the checkout and compare **Live diagrams** with the proposal. **Changes** always describes the saved baseline versus your intention. It does not certify implementation. Use Architecture design for module-level verification.
+
+### Example with Checkout
+
+Open the Checkout sample and select the component arrow from checkout to storage. Choose **Plan this import** beside `submitOrder`. That statement and the remaining `readReceipt` import now have separate arrows. Add an Order Service shape, change the destination of `submitOrder` to Order Service and add an arrow from Order Service to storage. Under **Keep unchanged**, enter “Keep receipt retrieval direct.” Check that `readReceipt` still points at storage before saving. For per-name edits within a single import statement, use Architecture design.
+
+### What the file contains
+
+The `.diagram.cthru.json` file is human-readable JSON with `format` set to `cthru-diagram` and `schemaVersion` set to 1. It carries the design ID, revision, timestamps, repository identity, snapshot and analysis revisions, name, objective and preservation instructions. The `existing` graph stores the original title, kind, basis, stale status, notes and source citations. The `intended` graph stores the desired nodes and ordered edges. Matching IDs identify the same element. Each edge has a source and target node ID. Layout is automatic.
+
+Use the same local checkout when reopening a file. If the repository changes, the saved baseline is retained and the editor asks you to recheck it. A rejected file leaves the open proposal intact. The editor supports 200 shapes, 400 arrows and 2 MiB per document. For a larger view, narrow the area on the map or explicitly choose the current diagram page. An aggregate keeps up to 100 citations and five import examples. The JSON and SVG can contain private names and expressions. Review them before sharing.
+
 ## How to read the views
 
 Choose a file or area on the architecture map first, or use the entire repository. Choose a shape or arrow to read the full label, open source, or return to an indexed map item. The outline of a large diagram is split into pages. Both ends of each displayed link stay together. **Save SVG** exports the current page. Review exports before sharing because the labels can include private identifiers or code expressions.

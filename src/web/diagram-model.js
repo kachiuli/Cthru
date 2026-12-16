@@ -92,6 +92,23 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
     nodes:[...nodes.values()], edges, notes, basis:kind === 'c4' ? 'structural approximation' : 'extracted'};
 }
 
+export function importLabel(ref) {
+  const bindings = ref.bindingNames ?? ref.bindings?.map(b =>
+    typeof b === 'string' ? b : b.imported ?? b.name ?? b.local);
+  return bindings?.filter(Boolean).join(', ') || ref.specifier + ' · L' + ref.line;
+}
+
+// Split the chosen statement before taking the baseline. The other imports
+// still have their original endpoints and do not count as proposed changes.
+export function isolateImport(diagram, route, ref) {
+  const remaining = route.refs.filter(r => r.id !== ref.id);
+  const single = r => ({...route,id:r.id,refs:[r],label:importLabel(r)});
+  const rest = remaining.length === 1 ? single(remaining[0]) : {
+    ...route, refs:remaining, label:route.label.replace(/^\d+/,String(remaining.length)),
+  };
+  return {...diagram,edges:diagram.edges.flatMap(e => e.id === route.id ? [single(ref),rest] : e)};
+}
+
 function communicationDiagram(kind, id, title, steps, idx, notes) {
   const nodes = new Map(), edges = [];
   for (const step of steps) {

@@ -546,6 +546,66 @@ try {
   await waitFor(() => evaluate('document.querySelector("dialog[open]")?.innerText.includes("submitOrder")'),
     'source of the first Checkout import');
   await click('dialog[open] [data-action=close]');
+  // Exercise the JSON download and upload path in a fresh browser page.
+  await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:temporaryRoot});
+  await evaluate('window.showSaveFilePicker = undefined');
+  const plan = name => realClick('[data-plan="' + name + '"]');
+  const typeField = async (field, text) => {
+    await evaluate(`document.querySelector('.dg-form [name=${field}]').select()`);
+    await send('Input.insertText',{text});
+  };
+  await plan('reference');
+  await plan('intent');
+  await typeField('name','Checkout proposal');
+  await typeField('preserve','Keep receipt retrieval direct.');
+  await realClick('.dg-form [type=submit]');
+  await plan('node');
+  await typeField('label','Order Service');
+  await realClick('.dg-form [type=submit]');
+  await plan('undo');
+  assert.equal(await evaluate(`!!document.querySelector('.diagram-item[aria-label="Order Service"]')`),false);
+  await plan('redo');
+  await enter('.diagram-edge[aria-label="submitOrder from checkout to storage"]');
+  await plan('edit');
+  await typeField('label','submitOrder only');
+  await evaluate(`(() => {
+    const select = document.querySelector('.dg-form select[name=target]');
+    select.value = [...select.options].find(o => o.text === 'Order Service').value;
+  })()`);
+  await realClick('.dg-form [type=submit]');
+  await plan('existing');
+  assert.equal(await evaluate('document.querySelectorAll("#diagram-details .dg-cite").length'),1);
+  assert.ok(await evaluate(`!!document.querySelector('.diagram-edge[aria-label="readReceipt from checkout to storage"]')`));
+  await plan('intended');
+  await checkControls('Intended diagram');
+  await plan('save');
+  const savedDiagram = path.join(temporaryRoot,'Checkout proposal.diagram.cthru.json');
+  const savedPlan = await waitFor(async () => JSON.parse(await readFile(savedDiagram,'utf8')), 'editable diagram download');
+  assert.equal(savedPlan.existing.nodes.length + 1,savedPlan.intended.nodes.length);
+  await click('.dg-menu summary');
+  await plan('close');
+  await evaluate('window.beforeReload = true');
+  await send('Page.reload');
+  await waitFor(() => evaluate('!window.beforeReload && !!document.querySelector("[data-plan=open]")'), 'live diagrams after reload');
+  await evaluate('window.showOpenFilePicker = undefined');
+  await send('Page.setInterceptFileChooserDialog',{enabled:true});
+  await plan('open');
+  const tree = await send('DOM.getDocument');
+  const upload = await send('DOM.querySelector',{nodeId:tree.root.nodeId,selector:'input[type=file][accept*="cthru"]'});
+  await send('DOM.setFileInputFiles',{nodeId:upload.nodeId,files:[savedDiagram]});
+  await send('Page.setInterceptFileChooserDialog',{enabled:false});
+  await waitFor(() => evaluate(`!!document.querySelector('.diagram-edge[aria-label$="from checkout to Order Service"]')`),'reopened arrow');
+  await plan('prompt');
+  const handoff = await evaluate('document.querySelector("#agent-request-text").value');
+  assert.match(handoff,/Keep receipt retrieval direct\./);
+  assert.match(handoff,/submitOrder only/);
+  assert.match(handoff,/readReceipt/);
+  assert.ok(await evaluate(`!!document.querySelector('.diagram-edge[aria-label="readReceipt from checkout to storage"]')`));
+  assert.match(handoff,/checkout\/checkout.js:L1/);
+  await click('dialog[open] [data-action=close]');
+  await plan('browse');
+  await waitFor(() => evaluate(`!!document.querySelector('.diagram-edge[aria-label$="from checkout to storage"]')`),'unchanged live diagram');
+  console.log('Compared, saved and reopened the intended Checkout route and generated its implementation prompt.');
   await evaluate(`(() => {
     const select = document.querySelector('#diagram-kind');
     select.value = 'activity';

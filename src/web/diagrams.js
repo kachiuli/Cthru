@@ -1,9 +1,12 @@
 import './diagram-canvas.css';
 import './diagrams.css';
+import { diagramEditor } from './diagram-editor.js';
+import { diagramLabels } from '../design/diagram-prompt.js';
 import { badge, button, esc, icon, selectionTitle, words } from './items.js';
 import { agentWorkspaceInstructions, cliCommand, isWindowsRepository, shellLiteral } from './agent-request.js';
 import { diagramKinds, diagramSource } from '../diagram-sources.js';
-import { diagramTypes, diagramPages, investigatedDiagrams, structuralDiagram, selectedFiles } from './diagram-model.js';
+import { diagramTypes, diagramPages, investigatedDiagrams, structuralDiagram, selectedFiles,
+  importLabel, isolateImport } from './diagram-model.js';
 import { renderDiagramCanvas } from './diagram-canvas.js';
 import { sourcePurpose } from '../source-purpose.js';
 
@@ -75,6 +78,22 @@ export function mountDiagrams(host, options) {
   const active = () => pages[s.page];
   const currentFile = () => sourceList.find(file => file.id === s.fileId);
   const heading = (kind) => diagramTypes[kind][0];
+  const editor = diagramEditor(options, present, () => {
+    s.page = 0;
+    s.item = '';
+    load();
+  });
+
+  function present(id) {
+    if (!host.isConnected) return;
+    revision++;
+    diagram = editor.projection();
+    diagrams = [diagram];
+    notices = [];
+    s.item = id || '';
+    host.innerHTML = editor.header() + '<div class="dg-content"></div>';
+    show(true);
+  }
 
   function toolbar() {
     return `<div class="dg-bar">
@@ -83,6 +102,7 @@ export function mountDiagrams(host, options) {
       <label>Scope<select id="diagram-scope">${area ? option('area',name,s.whole ? '' : 'area') : ''}
         ${option('repository','Entire repository',s.whole || !area ? 'repository' : '')}</select></label>
       ${structural.has(s.kind) ? `<label class="dg-check"><input id="diagram-support" type="checkbox" ${s.support ? 'checked' : ''}> Include tests and tools</label>` : ''}
+      ${editor.launch()}
       ${control('agent','Prepare agent request','bot')}
     </div>`;
   }
@@ -129,24 +149,30 @@ export function mountDiagrams(host, options) {
       (shown.length < matches.length ? control('more-files','Show more','plus') : '');
   }
 
-  function show() {
+  function show(locate = false) {
     if (!diagram) {
       find('.dg-content').innerHTML = `<div class="dg-empty panel">${icon('scan-search',30)}
         <h2>No supported ${esc(heading(s.kind).toLowerCase())} here</h2>
         <p>${esc(guidance[s.kind] || 'Include supporting files or check the scan settings.')}</p>
         ${notices.map(n => '<p>' + esc(n) + '</p>').join('')}
         ${scope() ? control('whole','Look across the repository','network') : ''}
-        ${control('agent','Prepare agent request','bot')}</div>`;
+        ${control('agent','Prepare agent request','bot')}
+        <button type="button" class="button primary" data-plan="start">Start blank intended diagram</button></div>`;
       return;
     }
-    s.diagramId = diagram.id;
+    const editing = editor.editing();
+    if (!editing) s.diagramId = diagram.id;
     pages = diagramPages(diagram);
+    if (!pages.length) pages = [diagram];
+    if (locate) {
+      s.page = s.item ? Math.max(0,pages.findIndex(p => [...p.nodes,...p.edges].some(i => i.id === s.item))) : 0;
+    }
     s.page = Math.min(s.page || 0, pages.length - 1);
     const part = active();
     const badgeText = (diagram.agent ? 'Agent · ' : '') + words(diagram.basis || 'extracted');
     const options = diagrams.map(d => option(d.id, (d.agent ? 'Agent · ' : '') + d.title + (d.stale ? ' · Stale' : ''),diagram.id));
-    const labels = new Map(part.nodes.map(n => [n.id,n.label]));
-    const label = item => item.source ? labels.get(item.source) + ' → ' + labels.get(item.target) + ' · ' + item.label : item.label;
+    const labels = diagramLabels(diagram.nodes);
+    const label = item => item.source ? labels.get(item.source) + ' → ' + labels.get(item.target) + ' · ' + item.label : labels.get(item.id);
     const items = [...part.nodes,...part.edges];
     selectedItem = items.find(item => item.id === s.item);
     find('.dg-content').innerHTML = `<section class="dg-board panel">
@@ -154,6 +180,7 @@ export function mountDiagrams(host, options) {
         ${options.length > 1 ? '<select aria-label="Choose diagram" id="diagram-choice">' + options.join('') + '</select>' : '<h2>' + esc(diagram.title) + '</h2>'}
         ${badge(badgeText, diagram.agent ? 'violet' : 'blue')}
         ${diagram.stale ? badge('Stale · needs review','amber') : ''}
+        ${!editing ? '<button type="button" class="button primary" data-plan="start">' + icon('pencil') + 'Edit intended diagram</button>' : ''}
         <span>${diagram.nodes.length} ${diagram.nodes.length === 1 ? 'shape' : 'shapes'} · ${diagram.edges.length} ${diagram.edges.length === 1 ? 'link' : 'links'}</span>
       </header>
       <div class="dg-grid">
@@ -162,6 +189,9 @@ export function mountDiagrams(host, options) {
             ${control('minus','Zoom out','minus')}${control('fit','Fit','maximize-2')}${control('plus','Zoom in','plus')}
             ${control('download',pages.length > 1 ? 'Save page SVG' : 'Save SVG','download')}
           </div>
+          ${editor.tools()}
+          ${part.nodes.length ? '' : '<p class="dg-empty-hint">' + (diagram.basis === 'user intent' ?
+            'Add your first shape to start drawing.' : 'This draft started without an existing diagram.') + '</p>'}
           ${renderDiagramCanvas(part, s.item)}
           ${pages.length > 1 ? `<div class="dg-pager">${control('prev','Previous','chevron-left',s.page===0)}
               <span>Page ${s.page+1} of ${pages.length} · ${part.nodes.length} shapes, ${part.edges.length} links shown</span>
@@ -177,6 +207,10 @@ export function mountDiagrams(host, options) {
     </section>`;
     resize('initial');
     inspect(selectedItem?.id);
+    if (locate && selectedItem) reveal();
+  }
+  function reveal() {
+    find('[data-diagram-item].selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   function resize(action) {
     const svg = find('svg.diagram-svg');
@@ -209,8 +243,11 @@ export function mountDiagrams(host, options) {
       ${item.kind && selectedItem ? badge(words(item.kind),'slate') : ''}
       <h3>${esc(item.label || item.title || 'Connection')}</h3>
       ${subject ? '<p>' + esc(subject.label) + ' → ' + esc(destination.label) + '</p>' : ''}
-      ${item.detail ? '<p>' + esc(item.detail) + '</p>' : ''}
-      ${!selectedItem ? '<p>Choose a shape or arrow to inspect the source and its meaning.</p>' : ''}
+      ${editor.inspector(selectedItem)}
+      ${item.detail ? '<p class="dg-detail">' + esc(item.detail) + '</p>' : ''}
+      ${!selectedItem ? '<p>' + (editor.editing() && diagram.basis === 'user intent'
+        ? 'Select a shape or arrow to edit it. Switch to Existing to check the saved evidence.'
+        : 'Choose a shape or arrow to inspect the source and its meaning.') + '</p>' : ''}
       ${item.basis && selectedItem ? badge(words(item.basis),'blue') : ''}
       ${diagram.stale ? '<p class="dg-stale">Earlier analysis. Source links show the current snapshot. Ask your agent to recheck these claims.</p>' : ''}
       ${role ? '<p><strong>' + esc(role.title) + '</strong> · ' + esc(role.stale ? 'Stale role' : words(role.basis)) + '</p><p>' + esc(role.responsibility) + '</p>' : ''}
@@ -225,9 +262,9 @@ export function mountDiagrams(host, options) {
   }
 
   function cite(ref, label) {
-    const file = idx.files.get(ref.fileId);
+    const file = ref.path ? view.snapshot.files.find(f => f.path === ref.path) : idx.files.get(ref.fileId);
     if (!file) return '<p>Source missing from this snapshot</p>';
-    const index = citations.push(ref) - 1;
+    const index = citations.push({...ref,fileId:file.id}) - 1;
     return `<button type="button" class="dg-cite" data-cite="${index}">${icon('file-code-2')}
       <span>${esc(label || file.path)} · L${Number(ref.startLine)}${ref.endLine !== ref.startLine ? '–' + Number(ref.endLine) : ''}</span></button>`;
   }
@@ -235,19 +272,20 @@ export function mountDiagrams(host, options) {
   function referenceRows(offset) {
     citations = [];
     const refs = selectedItem.refs;
-    const html = refs.slice(offset,offset+10).map(r => {
+    const html = refs.slice(offset,offset+10).map((r,i) => {
       const file = idx.files.get(r.sourceId);
-      return cite({fileId:r.sourceId,startLine:r.line,endLine:r.line},file.path + ' → ' + r.specifier) +
-        button('Inspect import','locate','arrow-up-right','subtle-button',r.id,'edge');
+      return cite({fileId:r.sourceId,startLine:r.line,endLine:r.line},importLabel(r) + ' · ' + file.path + ' → ' + r.specifier) +
+        button('Inspect import','locate','arrow-up-right','subtle-button',r.id,'edge') +
+        (refs.length > 1 ? `<button type="button" class="subtle-button" data-plan="reference" data-index="${offset+i}">Plan this import</button>` : '');
     }).join('');
-    find('.dg-refs').innerHTML = html +
+    find('.dg-refs').innerHTML = (refs.length > 1 ? '<p>Use <strong>Plan this import</strong> to separate one statement for editing.</p>' : '') + html +
       (refs.length > 10 ? `<p>${offset+1}–${Math.min(offset+10,refs.length)} of ${refs.length}</p>
         <button type="button" class="button" data-refs="${offset-10}" ${offset ? '' : 'disabled'}>Previous</button>
         <button type="button" class="button" data-refs="${offset+10}" ${offset+10 >= refs.length ? 'disabled' : ''}>Next</button>` : '');
   }
 
   host.onchange = ({target}) => {
-    if (target.id === 'diagram-item') return inspect(target.value);
+    if (target.id === 'diagram-item') { inspect(target.value); return reveal(); }
     if (target.id === 'diagram-search') return;
     s.page = 0;
     s.item = '';
@@ -270,10 +308,18 @@ export function mountDiagrams(host, options) {
     }
   };
   host.onclick = async event => {
-    const target = event.target.closest('[data-diagram-item],[data-dg],[data-cite],[data-refs]');
+    const target = event.target.closest('[data-diagram-item],[data-dg],[data-cite],[data-refs],[data-plan]');
+    const menu = find('.dg-menu[open]');
+    if (menu && (!menu.contains(event.target) || target)) menu.open = false;
     if (!target) return;
-    const {diagramItem, dg, cite, refs} = target.dataset;
+    const {diagramItem, dg, cite, refs, plan} = target.dataset;
     try {
+      if (plan === 'reference') {
+        const ref = selectedItem.refs[Number(target.dataset.index)];
+        const separate = d => isolateImport(d,selectedItem,ref);
+        return await editor.act('start', separate(diagram), ref, () => separate(active()));
+      }
+      if (plan) return await editor.act(plan, diagram, selectedItem, active);
       if (diagramItem) return inspect(diagramItem);
       if (refs !== undefined) return referenceRows(Number(refs));
       if (cite !== undefined) {
@@ -296,5 +342,6 @@ export function mountDiagrams(host, options) {
       else resize(dg);
     } catch (error) { onNotice(error.message); }
   };
-  load();
+  if (editor.editing()) present(s.item);
+  else load();
 }
