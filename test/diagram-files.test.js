@@ -106,6 +106,54 @@ test('wrong-repository and malformed imports leave the open intended diagram int
   files.dispose();
 });
 
+test('a moved checkout imports a strongly matching file as a copy', async () => {
+  const browser = platform();
+  const origin = 'sha256:' + 'a'.repeat(64);
+  const current = {id:'repository:new',name:'checkout',snapshotRevision:'source:two',
+    stateRevision:'state:new',remote:origin,localId:'sha256:' + 'b'.repeat(64)};
+  const portable = source('repository:old');
+  Object.assign(portable.repository,{remote:origin,localId:'sha256:' + 'c'.repeat(64)});
+  browser.file = {
+    name:'moved.diagram.cthru.json',
+    async getFile() { return upload(this.name,portable); },
+  };
+  browser.showOpenFilePicker = async () => [browser.file];
+  const files = createDiagramFiles(current.id,{platform:browser,currentRepository:() => current});
+  assert.equal(await files.open(),true);
+  assert.match(files.saveLabel,/Opened copy/);
+  assert.equal(files.doc.repository.id,'repository:old');
+  assert.equal(files.repoConfirmed,false);
+  files.dispose();
+});
+
+test('a package-layout match asks once and a conflicting origin preserves the draft', async () => {
+  let confirmations = 0;
+  const browser = platform();
+  browser.confirm = () => { confirmations++; return true; };
+  const layout = 'sha256:' + 'd'.repeat(64);
+  const current = {id:'repository:new',name:'checkout',snapshotRevision:'source:two',
+    stateRevision:'state:new',anchor:layout};
+  const portable = source('repository:old');
+  Object.assign(portable.repository,{snapshotRevision:'source:one',anchor:layout,anchorKind:'package-layout'});
+  const files = createDiagramFiles(current.id,{platform:browser,currentRepository:current});
+  assert.equal(await files.importFile(upload('portable.diagram.cthru.json',portable)),true);
+  assert.equal(confirmations,1);
+  assert.equal(files.repoConfirmed,true);
+  files.edit(document => { document.objective = 'Keep working'; });
+  assert.equal(confirmations,1,'approved compatibility is not prompted again during edits');
+  assert.equal(files.duplicate(),true);
+  assert.notEqual(files.doc.id,portable.id);
+  assert.equal(files.repoConfirmed,true,'an alternative keeps its confirmed checkout');
+
+  const conflicting = source('repository:other');
+  Object.assign(conflicting.repository,{remote:'sha256:' + 'e'.repeat(64)});
+  Object.assign(current,{remote:'sha256:' + 'f'.repeat(64)});
+  await assert.rejects(files.importFile(upload('other.diagram.cthru.json',conflicting)),/origin differs/i);
+  assert.equal(files.doc.objective,'Keep working');
+  assert.equal(files.repoConfirmed,true,'a rejected file cannot replace this document decision');
+  files.dispose();
+});
+
 test('starting another intended diagram before recovery preserves the earlier reload draft', () => {
   const browser = platform(), sessions = new Map();
   browser.sessionStorage = {

@@ -48,9 +48,22 @@
 .dg-review button { display: flex; gap: 12px; padding: 12px 0; width: 100%; text-align: left;
   align-items: flex-start; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .dg-review button:hover { color: var(--purple); }
+.dg-results { overflow-wrap: anywhere; font-size: 14px; }
+.dg-results article { padding: 16px 0; border-top: 1px solid var(--line); }
+.dg-results .dg-line { margin-bottom: 18px; }
+.dg-results .badge { margin-right: 8px; }
+.dg-results p { color: var(--muted); line-height: 1.55; }
+.dg-results details { margin-top: 10px; }
+.dg-results summary { cursor: pointer; }
 @media(max-width: 700px) {
   .dg-line .dg-status { order: 1; flex-basis: 100%; }
   .dg-line [data-plan="prompt"], .dg-line [data-plan="undo"] { margin-left: 0; }
   .dg-menu { margin-left: auto; }
   .dg-endpoints { grid-template-columns: minmax(0,1fr); gap: 0; }
+}
+@media(max-width: 520px) {
+  .dg-plan .dg-line:first-child strong { display: none; }
+  .dg-plan .dg-line, .dg-edit-tools { gap: 5px; }
+  .dg-plan .button, .dg-plan summary { padding: 6px 8px; }
+  .dg-plan .dg-line + .dg-line { margin-top: 7px; }
 }

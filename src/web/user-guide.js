@@ -61,11 +61,12 @@ export function renderUserGuide() {
           <h3>Plan an intended diagram</h3>
           <ol class="user-guide-steps">
             <li>Choose <strong>Edit intended diagram</strong>. Existing shows the starting point. Intended is your editable copy. For one import on a grouped arrow, choose <strong>Plan this import</strong> beside the statement.</li>
-            <li>Add shapes and arrows, or select one to edit or remove it. Use <strong>Goal and constraints</strong> to explain what should change and what must stay the same.</li>
-            <li>Review <strong>Changes</strong>. Use <strong>Save intended</strong> for an editable file and <strong>Open intended</strong> to continue later in the same checkout. Use <strong>File → Save as</strong> for an alternative.</li>
-            <li>Choose <strong>Generate implementation prompt</strong>. Review it and share it with the saved file in your coding-agent chat. Rescan after implementation and check <strong>Live diagrams</strong> against your proposal.</li>
+            <li>Add shapes and arrows, or select one to edit or remove it. For a proposed module, enter a repository path such as <code>src/orders</code>. Use <strong>Goal and constraints</strong> to record what should change and what must stay the same.</li>
+            <li>Review <strong>Changes</strong>. Use <strong>Save intended</strong> for an editable file and <strong>Open intended</strong> to continue later in a compatible checkout. Use <strong>File → Save as</strong> for an alternative.</li>
+            <li>Choose <strong>Implementation prompt</strong>. Review it and share it with the saved file in your coding-agent chat.</li>
+            <li>Use <strong>Verify against code</strong> after implementation. Open a result to see current evidence. Use <strong>Follow-up prompt</strong> for remaining work. Test behavior separately.</li>
           </ol>
-          <p>Use Architecture design for cross-module refactoring and automated verification. Its files are separate from intended diagrams.</p>
+          <p>Cthru can check paths, imports and supported source declarations. An agent needs to investigate communication, use cases and responsibilities. Use Architecture design for cross-module refactoring and recorded verification.</p>
         </section>
 
         <section>

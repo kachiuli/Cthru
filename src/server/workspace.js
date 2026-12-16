@@ -1245,6 +1245,7 @@ export function createWorkspace(
     repair: (root, settings) => scan(root, settings, true),
     initialize,
     guard,
+    assertAnalysisInputsCurrent,
     saveRule,
     previewRuleArchive,
     archiveRule,

@@ -94,9 +94,9 @@ Use **Prepare agent request** to investigate missing details. After submission c
 
 Choose **Edit intended diagram**. **Existing** keeps the baseline you started from. **Intended** lets you add, edit or remove shapes and arrows, set a goal and describe what must stay unchanged. For a grouped dependency, select its arrow and choose **Plan this import** to isolate one statement.
 
-Review **Changes**, choose **Save intended** and keep the `.diagram.cthru.json` file. Use **Open intended** in the same checkout to continue later. Choose **Generate implementation prompt**, review the text and share it with the file in your coding-agent chat. Editing a diagram never changes the repository.
+Review **Changes** and choose **Save intended**. Use **Open intended** to reopen the `.diagram.cthru.json` file, including in another compatible checkout. **Implementation prompt** prepares a request to share with your coding agent. Cthru leaves the repository unchanged.
 
-Use [diagram planning](docs/diagrams.md#edit-save-and-reopen-a-proposal) for a specific view, such as a sequence or a class model. Use **Architecture design** for cross-level module changes and automated architecture verification. They use separate document formats.
+After implementation, choose **Verify against code**. Follow a result to its source or generate a **Follow-up prompt** for the remaining items. See [diagram planning](docs/diagrams.md#edit-save-and-reopen-a-proposal) for a Checkout walkthrough and the limits of automatic checks. Use **Architecture design** for cross-level module changes and recorded verification. The two editors use separate document formats.
 
 ## Explore the map
 

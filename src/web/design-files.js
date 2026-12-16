@@ -9,6 +9,7 @@ import {
   diagramDesignText,
   validateDiagramDesign,
 } from '../design/diagram-document.js';
+import {diagramCompatibility} from '../design/diagram-identity.js';
 
 const architectureAdapter = {
   description:'Cthru architecture design',
@@ -248,10 +249,14 @@ export function createDesignFiles(repositoryKey, options = {}) {
     if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
     const raw = await file.text();
     const value = adapter.validateSerialized(raw.replace(/^\uFEFF/, ''));
-    checker?.(value);
+    const checkResult = checker?.(value);
     if (!permitSwitch()) return false;
-    return install(value, file.name, nextHandle || null, nextHandle ? raw : null, false,
-      nextHandle ? 'native' : 'opened');
+    // A document created in another checkout is imported as a copy. A later
+    // save must not overwrite the original file without Save As.
+    const openAsCopy = checkResult?.openAsCopy === true;
+    return install(value, file.name, openAsCopy ? null : nextHandle || null,
+      !openAsCopy && nextHandle ? raw : null, false,
+      !openAsCopy && nextHandle ? 'native' : 'opened');
   }
   async function save(asNew) {
     if (!doc) return false;
@@ -459,10 +464,35 @@ export function createDesignFiles(repositoryKey, options = {}) {
 
 export function createDiagramFiles(repositoryKey, options = {}) {
   const userCheck = options.checkDocument;
+  const approved = new Set();
+  const currentRepository = () => typeof options.currentRepository === 'function'
+    ? options.currentRepository() : options.currentRepository;
+  // Save As changes the design ID, but keeps the confirmed source checkout.
+  const approvalKey = ({repository},active) => JSON.stringify([
+    repository.id,repository.localId,repository.remote,repository.snapshotRevision,repository.anchor,active?.id,active?.anchor,
+  ]);
   const checkDocument = value => {
-    if (value.repository.id !== repositoryKey)
-      throw new Error('This intended diagram belongs to another repository.');
+    const current = currentRepository();
+    const active = current ?? {id:repositoryKey,name:value.repository.name,
+      snapshotRevision:value.repository.id === repositoryKey ? value.repository.snapshotRevision : ''};
+    const approval = approvalKey(value,active);
+    let match = diagramCompatibility(value.repository,active,approved.has(approval));
+    if (match.confirmable) {
+      const message = match.detail + '\n\nOpen this intended diagram in “' + active.name + '”?';
+      if (typeof (options.platform || window).confirm === 'function' &&
+          (options.platform || window).confirm(message)) {
+        approved.add(approval);
+        match = diagramCompatibility(value.repository,active,true);
+      }
+    }
+    if (!match.compatible) throw new Error('This intended diagram belongs to another repository. ' + match.detail);
     userCheck?.(value);
+    return {openAsCopy:Boolean(value.repository.id !== active.id)};
   };
-  return createDesignFiles(repositoryKey,{...options,documentAdapter:diagramAdapter,checkDocument});
+  const files = createDesignFiles(repositoryKey,{...options,documentAdapter:diagramAdapter,checkDocument});
+  Object.defineProperty(files,'repoConfirmed',{enumerable:true,get:() => {
+    const active = currentRepository();
+    return Boolean(files.doc && active && approved.has(approvalKey(files.doc,active)));
+  }});
+  return files;
 }

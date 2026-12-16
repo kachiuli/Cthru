@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {diagramChanges, diagramImplementationPrompt} from '../src/design/diagram-prompt.js';
+import {diagramChanges, diagramFollowUp, diagramImplementationPrompt} from '../src/design/diagram-prompt.js';
 
 const node = (id, label, detail = '') => ({id,kind:'component',label,detail,members:[]});
 const edge = (id, source, target, label, detail = '') => ({id,kind:'api',label,detail,source,target});
@@ -25,6 +25,17 @@ function document(overrides = {}) {
     ...overrides,
   };
 }
+
+test('a changed path is a requirement and a follow-up cannot reuse the old report', () => {
+  const doc = document();
+  doc.existing.nodes[0].path = 'web';
+  doc.intended.nodes[0].path = 'client';
+  assert.match(diagramChanges(doc).find(row => row.id === 'checkout').summary,/“web” to “client”/);
+  const report = {designId:doc.id,designRevision:doc.revision,snapshotRevision:'current',rows:[]};
+  assert.match(diagramFollowUp(doc,report),/Do not change source/);
+  doc.revision++;
+  assert.throws(() => diagramFollowUp(doc,report),/Verify this diagram revision/);
+});
 
 test('diagram changes distinguish added, removed, changed and redirected records', () => {
   const doc = document();

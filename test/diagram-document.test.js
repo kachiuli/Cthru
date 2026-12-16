@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { diagramImplementationPrompt } from '../src/design/diagram-prompt.js';
 
 import {
   diagramDesignText,
@@ -38,13 +39,15 @@ test('an existing diagram becomes a compact editable current and intended docume
     id:'repository:shop',name:'shop',snapshotRevision:'sha256:source',stateRevision:'state:7',
   });
   assert.deepEqual(design.intended.nodes,design.existing.nodes.map(({evidence: _evidence,...item}) => item));
-  assert.deepEqual(design.intended.edges,design.existing.edges.map(({evidence: _evidence,...item}) => item));
+  assert.deepEqual(design.intended.edges,design.existing.edges.map(({evidence,references,referenceCount,...item}) => item));
+  assert.deepEqual(design.existing.edges[0].references,[{path:'src/checkout.ts',line:3,specifier:'./storage.js',bindings:[]}]);
   assert.deepEqual(design.existing.nodes[0].evidence,[{path:'src/checkout.ts',startLine:1,endLine:4}]);
   assert.match(design.existing.nodes[0].detail,/Accept an order/);
   assert.match(design.existing.nodes[0].detail,/Inputs: Order/);
   assert.match(design.existing.edges[0].detail,/Persists the order/);
-  assert.match(design.existing.edges[0].detail,/Saved reference context.*1 underlying reference/i);
-  assert.match(design.existing.edges[0].detail,/src\/checkout.ts:3 imports \.\/storage\.js/);
+  assert.equal(design.existing.edges[0].referenceCount,1);
+  assert.doesNotMatch(design.intended.edges[0].detail,/imports|storage\.js/);
+  assert.match(diagramImplementationPrompt(design),/src\/checkout.ts:L3 · import from \.\/storage\.js/);
   assert.deepEqual(design.existing.edges[0].evidence,[{path:'src/checkout.ts',startLine:3,endLine:3}]);
   assert.equal(validateDiagramDesign(JSON.parse(diagramDesignText(design))).id,design.id);
   assert.ok(diagramDesignText(design).endsWith('\n'));

@@ -14,6 +14,11 @@ export function diagramFits(graph) {
   return graph.nodes.length <= MAX_NODES && graph.edges.length <= MAX_EDGES;
 }
 
+export function structuralPlan(existing) {
+  return ['component','system','c4'].includes(existing.kind) &&
+    (['structure','blank'].includes(existing.origin) || (!existing.origin && existing.id.startsWith('structure-')));
+}
+
 const fail = message => { throw new Error('Invalid Cthru diagram design: ' + message); };
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 
@@ -68,18 +73,34 @@ function evidence(value,path) {
   });
 }
 
+function reference(ref,path) {
+  const keys = ['path','line','specifier','bindings'];
+  object(ref,path,[...keys,'targetPath'],keys);
+  relativePath(ref.path,path + '.path');
+  if (ref.targetPath !== undefined) relativePath(ref.targetPath,path + '.targetPath');
+  integer(ref.line,path + '.line',1);
+  text(ref.specifier,path + '.specifier',{maximum:4_000});
+  strings(ref.bindings,path + '.bindings',500);
+}
+
 function item(value,path,type,current) {
   const fields = type === 'node' ? ['id','kind','label','detail','members']
     : ['id','kind','label','detail','source','target'];
-  object(value,path,current ? [...fields,'evidence'] : fields,fields);
+  const optional = type === 'node' ? ['path'] : current ? ['references','referenceCount'] : [];
+  if (current) optional.push('evidence');
+  object(value,path,[...fields,...optional],fields);
   id(value.id,`${path}.id`);
   text(value.kind,`${path}.kind`,{empty:false,maximum:200});
   text(value.label,`${path}.label`,{maximum:2_000});
   text(value.detail,`${path}.detail`);
-  if (type === 'node') strings(value.members,`${path}.members`);
-  else {
+  if (type === 'node') {
+    strings(value.members,`${path}.members`);
+    if (value.path !== undefined) relativePath(value.path,path + '.path');
+  } else {
     id(value.source,`${path}.source`);
     id(value.target,`${path}.target`);
+    if (value.references !== undefined) list(value.references,path + '.references',MAX_EVIDENCE,reference);
+    if (value.referenceCount !== undefined) integer(value.referenceCount,path + '.referenceCount',value.references?.length ?? 0);
   }
   if (current && value.evidence !== undefined) evidence(value.evidence,`${path}.evidence`);
 }
@@ -103,7 +124,11 @@ function graph(value,path,current) {
 }
 
 function side(value,path) {
-  object(value,path,['id','kind','title','basis','stale','notes','nodes','edges']);
+  const fields = ['id','kind','title','basis','stale','notes','nodes','edges'];
+  object(value,path,[...fields,'origin','sourcePath'],fields);
+  if (value.sourcePath !== undefined) relativePath(value.sourcePath,path + '.sourcePath');
+  if (value.origin !== undefined && !['agent','source','structure','investigation','blank'].includes(value.origin))
+    fail('Unknown diagram origin.');
   id(value.id,`${path}.id`);
   if (!KINDS.has(value.kind)) fail(`${path}.kind is not a supported diagram kind.`);
   text(value.title,`${path}.title`,{empty:false,maximum:2_000});
@@ -133,7 +158,16 @@ export function validateDiagramDesign(value) {
     if (!Number.isFinite(Date.parse(value[key]))) fail(`document.${key} must be an ISO date-time.`);
   }
   integer(value.revision,'document.revision',1);
-  object(value.repository,'document.repository',['id','name','snapshotRevision','stateRevision']);
+  const required = ['id','name','snapshotRevision','stateRevision'];
+  const hashes = ['remote','anchor','localId'];
+  object(value.repository,'document.repository',[...required,...hashes,'anchorKind'],required);
+  for (const key of hashes) {
+    const hash = value.repository[key];
+    if (hash !== undefined && (typeof hash !== 'string' || !/^sha256:[\da-f]{64}$/.test(hash)))
+      fail('Invalid repository ' + key + ' fingerprint.');
+  }
+  if (value.repository.anchorKind !== undefined && value.repository.anchorKind !== 'package-layout')
+    fail('Invalid repository anchor type.');
   id(value.repository.id,'document.repository.id');
   text(value.repository.name,'document.repository.name',{empty:false,maximum:2_000});
   id(value.repository.snapshotRevision,'document.repository.snapshotRevision');
@@ -143,31 +177,28 @@ export function validateDiagramDesign(value) {
   side(value.existing,'document.existing');
   object(value.intended,'document.intended',['nodes','edges']);
   graph(value.intended,'document.intended',false);
-  return JSON.parse(serialized);
+  const beforeNodes = new Set(value.existing.nodes.map(n => n.id));
+  const beforeEdges = new Set(value.existing.edges.map(e => e.id));
+  if (value.intended.edges.some(e => beforeNodes.has(e.id)) || value.intended.nodes.some(n => beforeEdges.has(n.id)))
+    fail('An ID cannot change between an arrow and a shape.');
+  const doc = JSON.parse(serialized);
+  for (const edge of doc.existing.edges) if (edge.references) edge.referenceCount ??= edge.references.length;
+  return doc;
 }
 
 function addLines(parts,label,values) {
   if (Array.isArray(values) && values.length) parts.push(`${label}: ${values.slice(0,20).join(', ')}`);
 }
 
-function detail(item,paths) {
+function detail(item) {
   const role = item.role?.stale ? null : item.role;
-  const parts = [item.detail, role?.responsibility, item.contract?.description].filter(Boolean);
+  const parts = [item.detail === item.path ? '' : item.detail, role?.responsibility, item.contract?.description].filter(Boolean);
   const contract = item.contract ?? role ?? {};
   if (contract.operation) parts.push('Operation: ' + contract.operation);
   addLines(parts,'Inputs',contract.inputs);
   addLines(parts,'Outputs',contract.outputs);
   addLines(parts,'Effects',contract.effects);
   addLines(parts,'Errors',contract.errors);
-  if (item.refs?.length) {
-    parts.push(`Saved reference context · ${item.refs.length} underlying reference${item.refs.length === 1 ? '' : 's'}.` +
-      (item.refs.length > 5 ? ' Showing five examples.' : ''));
-    for (const ref of item.refs.slice(0,5)) {
-      const path = paths.get(ref.sourceId);
-      if (path && Number.isInteger(ref.line))
-        parts.push(`${path}:${ref.line} imports ${ref.specifier || 'a dependency'}.`);
-    }
-  }
   return [...new Set(parts.map(value => String(value).trim()).filter(Boolean))].join('\n').slice(0,MAX_TEXT);
 }
 
@@ -189,22 +220,33 @@ function sources(item,diagram,paths) {
   return result;
 }
 
-function portableItem(item,type,diagram,paths,current) {
+function portableItem(item,type,diagram,paths) {
   const result = {
     id:String(item.id), kind:String(item.kind || (type === 'node' ? 'component' : 'relationship')),
-    label:String(item.label ?? ''), detail:detail(item,paths),
+    label:String(item.label ?? ''), detail:detail(item),
   };
-  if (type === 'node') result.members = (item.members ?? []).slice(0,MAX_MEMBERS).map(String);
-  else Object.assign(result,{source:String(item.source),target:String(item.target)});
-  if (current) {
-    const cited = sources(item,diagram,paths);
-    if (cited.length) result.evidence = cited;
+  if (type === 'node') {
+    result.members = (item.members ?? []).slice(0,MAX_MEMBERS).map(String);
+    if (item.path && item.path !== '.') result.path = item.path;
+  } else {
+    Object.assign(result,{source:String(item.source),target:String(item.target)});
+    if (item.refs?.length) {
+      result.referenceCount = item.refs.length;
+      result.references = item.refs.slice(0, MAX_EVIDENCE).filter(ref => paths.has(ref.sourceId)).map(ref => ({
+        path:paths.get(ref.sourceId), line:ref.line, specifier:ref.specifier,
+        bindings:ref.bindingNames ?? (ref.bindings ?? []).map(b =>
+          typeof b === 'string' ? b : b.imported ?? b.name ?? b.local).filter(Boolean),
+        ...(paths.has(ref.targetId) && {targetPath:paths.get(ref.targetId)}),
+      }));
+    }
   }
+  const cited = sources(item,diagram,paths);
+  if (cited.length) result.evidence = cited;
   return result;
 }
 
 /** Start an intended diagram as an editable copy while retaining the observed baseline. */
-export function newDiagramDesign(diagram,view) {
+export function newDiagramDesign(diagram,view,repository) {
   if (!diagramFits(diagram)) fail('Choose a smaller scope or start with the current page.');
   const now = new Date().toISOString();
   const paths = new Map((view.snapshot.files ?? []).map(file => [file.id,file.path]));
@@ -212,17 +254,20 @@ export function newDiagramDesign(diagram,view) {
     id:String(diagram.id), kind:String(diagram.kind), title:String(diagram.title),
     basis:String(diagram.basis || 'extracted'), stale:Boolean(diagram.stale),
     notes:(diagram.notes ?? []).slice(0,MAX_NOTES).map(String),
-    nodes:diagram.nodes.map(item => portableItem(item,'node',diagram,paths,true)),
-    edges:diagram.edges.map(item => portableItem(item,'edge',diagram,paths,true)),
+    origin:diagram.agent ? 'agent' : diagram.id === 'blank' ? 'blank'
+      : diagram.sourcePath ? 'source' : diagram.id.startsWith('structure-') ? 'structure' : 'investigation',
+    ...(diagram.sourcePath && {sourcePath:diagram.sourcePath}),
+    nodes:diagram.nodes.map(item => portableItem(item,'node',diagram,paths)),
+    edges:diagram.edges.map(item => portableItem(item,'edge',diagram,paths)),
   };
   const intended = {
     nodes:existing.nodes.map(({evidence: _evidence,...item}) => structuredClone(item)),
-    edges:existing.edges.map(({evidence: _evidence,...item}) => structuredClone(item)),
+    edges:existing.edges.map(({evidence, references, referenceCount, ...item}) => structuredClone(item)),
   };
   return validateDiagramDesign({
     format:'cthru-diagram', schemaVersion:1, id:'diagram-design:' + crypto.randomUUID(),
     name:diagram.title + ' plan', createdAt:now, updatedAt:now, revision:1,
-    repository:{id:view.repositoryId,name:view.snapshot.name,snapshotRevision:view.snapshot.revision,
+    repository:repository ?? {id:view.repositoryId,name:view.snapshot.name,snapshotRevision:view.snapshot.revision,
       stateRevision:view.stateRevision},
     objective:'', preserve:'', existing, intended,
   });

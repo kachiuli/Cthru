@@ -33,7 +33,18 @@ When a user supplies a `.diagram.cthru.json` file, read it as a specification. C
 3. Apply only outstanding changes within the requested scope. Preserve `preserve` and unaffected operations. Ask about ambiguous group edits before touching other imports.
 4. Run relevant checks and report actual results. Refresh Cthru, revisit the live diagram and report which differences remain. Keep the submitted design intact. Never submit intended behavior as observed evidence.
 
-These files are for **Diagrams → Open intended**. The `cthru design` commands operate on Architecture design documents.
+Use **Diagrams → Open intended** or these commands from the Cthru checkout. They read the file without editing it. Point `--repo` at the checkout you intend to assess.
+
+```sh
+node src/cli.js design validate plan.diagram.cthru.json
+node src/cli.js design diff plan.diagram.cthru.json --repo ../shop
+node src/cli.js design verify plan.diagram.cthru.json --repo ../shop
+node src/cli.js design prompt plan.diagram.cthru.json --repo ../shop --purpose follow-up --text
+```
+
+Use `design show` to read the whole specification or omit `--purpose follow-up` for the implementation request. Read `rows` for the status, reason and source locations. Check preserved routes as well as requested changes. Evidence is a bounded sample. An absent route in a partial scan needs investigation. Check responsibilities and behavioral claims separately. Successful command execution means a report was produced, so inspect the report before claiming completion.
+
+If only the package layout matches, establish that the user intended the checkout before passing `--confirm-repository`. It cannot override conflicting origins. Diagram files do not support recording checkpoints or attaching agent results.
 
 ## Use project Poteto rules
 

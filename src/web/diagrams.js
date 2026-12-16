@@ -72,13 +72,13 @@ export function mountDiagrams(host, options) {
   const name = selectionTitle(selected, idx);
   if (!diagramKinds.includes(s.kind)) s.kind = 'component';
   let revision = 0, diagrams, diagram, pages, selectedItem, sourceList, citations, fileLimit = 50;
-  let notices = [], zoom = 1;
+  let notices = [], zoom = 1, manualZoom = false;
   const scope = () => s.whole ? null : area;
   const find = selector => host.querySelector(selector);
   const active = () => pages[s.page];
   const currentFile = () => sourceList.find(file => file.id === s.fileId);
   const heading = (kind) => diagramTypes[kind][0];
-  const editor = diagramEditor(options, present, () => {
+  const editor = diagramEditor({...options,visible:() => host.isConnected}, present, () => {
     s.page = 0;
     s.item = '';
     load();
@@ -108,6 +108,7 @@ export function mountDiagrams(host, options) {
   }
 
   async function load() {
+    manualZoom = false;
     const token = ++revision;
     const kind = s.kind;
     const files = scope();
@@ -128,8 +129,9 @@ export function mountDiagrams(host, options) {
       const result = kind === 'sequence' || file ? await request('diagram',{kind,fileId:file?.id,symbolId}) : {};
       if (!host.isConnected || revision !== token) return;
       const saved = investigatedDiagrams(kind, view.agentAnalysis ?? {}, idx, files, result.workflows);
-      notices = saved.notices;
-      const auto = structural.has(kind) ? [structuralDiagram(kind, view, idx, files, s.support)] : result.diagrams ?? [];
+      notices = result.notice ? [result.notice,...saved.notices] : saved.notices;
+      const auto = structural.has(kind) ? [structuralDiagram(kind, view, idx, files, s.support)] :
+        (result.diagrams ?? []).map(d => ({...d,sourcePath:file?.path}));
       diagrams = [...auto.filter(d => d.nodes.length), ...saved.diagrams];
       diagram = diagrams.find(d => d.id === s.diagramId) ?? diagrams[0];
       show();
@@ -151,8 +153,9 @@ export function mountDiagrams(host, options) {
 
   function show(locate = false) {
     if (!diagram) {
+      selectedItem = null;
       find('.dg-content').innerHTML = `<div class="dg-empty panel">${icon('scan-search',30)}
-        <h2>No supported ${esc(heading(s.kind).toLowerCase())} here</h2>
+        <h2>${notices.length ? 'Diagram unavailable' : 'No supported ' + esc(heading(s.kind).toLowerCase()) + ' here'}</h2>
         <p>${esc(guidance[s.kind] || 'Include supporting files or check the scan settings.')}</p>
         ${notices.map(n => '<p>' + esc(n) + '</p>').join('')}
         ${scope() ? control('whole','Look across the repository','network') : ''}
@@ -164,8 +167,9 @@ export function mountDiagrams(host, options) {
     if (!editing) s.diagramId = diagram.id;
     pages = diagramPages(diagram);
     if (!pages.length) pages = [diagram];
-    if (locate) {
-      s.page = s.item ? Math.max(0,pages.findIndex(p => [...p.nodes,...p.edges].some(i => i.id === s.item))) : 0;
+    if (locate && s.item) {
+      const contains = page => page?.nodes.some(i => i.id === s.item) || page?.edges.some(i => i.id === s.item);
+      if (!contains(active())) s.page = Math.max(0,pages.findIndex(contains));
     }
     s.page = Math.min(s.page || 0, pages.length - 1);
     const part = active();
@@ -186,7 +190,8 @@ export function mountDiagrams(host, options) {
       <div class="dg-grid">
         <div class="dg-body">
           <div class="dg-tools">
-            ${control('minus','Zoom out','minus')}${control('fit','Fit','maximize-2')}${control('plus','Zoom in','plus')}
+            ${control('minus','Zoom out','minus')}<output aria-label="Zoom"></output>${control('plus','Zoom in','plus')}
+            ${control('fit','Fit','maximize-2')}
             ${control('download',pages.length > 1 ? 'Save page SVG' : 'Save SVG','download')}
           </div>
           ${editor.tools()}
@@ -194,10 +199,11 @@ export function mountDiagrams(host, options) {
             'Add your first shape to start drawing.' : 'This draft started without an existing diagram.') + '</p>'}
           ${renderDiagramCanvas(part, s.item)}
           ${pages.length > 1 ? `<div class="dg-pager">${control('prev','Previous','chevron-left',s.page===0)}
-              <span>Page ${s.page+1} of ${pages.length} · ${part.nodes.length} shapes, ${part.edges.length} links shown</span>
+              <span>Page <input id="diagram-page" aria-label="Go to diagram page" type="number" min="1" max="${pages.length}" value="${s.page+1}"> of ${pages.length} · ${part.nodes.length} shapes, ${part.edges.length} links shown</span>
               ${control('next','Next','chevron-right',s.page===pages.length-1)}</div>` : ''}
         </div>
         <aside class="dg-inspector" aria-label="Diagram details">
+          ${pages.length > 1 ? '<label>Find across pages<input type="search" id="diagram-find" placeholder="Shape, path or arrow"></label>' : ''}
           <label>Inspect<select id="diagram-item">${option('','Select a shape or arrow',s.item)}
             ${items.map(i => option(i.id,label(i),s.item)).join('')}</select></label>
           <div id="diagram-details"></div>
@@ -206,18 +212,33 @@ export function mountDiagrams(host, options) {
       <div class="dg-notes">${[...notices,...diagram.notes ?? []].map(n => '<p>' + esc(n) + '</p>').join('')}</div>
     </section>`;
     resize('initial');
+    const search = find('#diagram-find');
+    if (search) search.oninput = () => {
+      const term = search.value.trim().toLowerCase();
+      const matches = term ? [...diagram.nodes,...diagram.edges].filter(i =>
+        (label(i) + ' ' + (i.path || '')).toLowerCase().includes(term)) : items;
+      const hint = matches.length > 60 ? 'First 60 of ' + matches.length + ' · refine search'
+        : matches.length ? 'Select a shape or arrow' : 'No matches';
+      find('#diagram-item').innerHTML = option('',hint,'') +
+        matches.slice(0,60).map(i => option(i.id,label(i),'')).join('');
+    };
     inspect(selectedItem?.id);
     if (locate && selectedItem) reveal();
   }
   function reveal() {
-    find('[data-diagram-item].selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    const selected = find('[data-diagram-item].selected');
+    (selected?.querySelector('.diagram-edge-label') || selected)?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   function resize(action) {
     const svg = find('svg.diagram-svg');
     const box = svg.viewBox.baseVal;
-    const fit = Math.min(1,(find('.diagram-scroll').clientWidth - 4)/box.width,520/box.height);
-    zoom = action === 'initial' ? Math.max(.8,fit) : action === 'fit' ? Math.max(.12,fit)
-      : Math.min(3,Math.max(.12,zoom * (action === 'plus' ? 1.25 : .8)));
+    const frame = find('.diagram-scroll');
+    const fit = Math.min(1,(frame.clientWidth - 4)/box.width,(frame.clientHeight - 4)/box.height);
+    if (action !== 'initial') {
+      manualZoom = true;
+      zoom = action === 'fit' ? fit : Math.min(3,Math.max(Math.min(.12,fit),zoom * (action === 'plus' ? 1.25 : .8)));
+    } else if (!manualZoom) zoom = Math.max(.9,fit);
+    find('.dg-tools output').textContent = Math.round(zoom * 100) + '%';
     svg.style.width = Math.round(box.width * zoom) + 'px';
     svg.style.height = Math.round(box.height * zoom) + 'px';
   }
@@ -227,6 +248,7 @@ export function mountDiagrams(host, options) {
     const item = selectedItem ?? diagram;
     s.item = selectedItem?.id || '';
     find('#diagram-item').value = s.item;
+    find('.dg-inspector').scrollTop = 0;
     for (const element of host.querySelectorAll('[data-diagram-item]')) {
       const chosen = element.dataset.diagramItem === s.item;
       element.classList.toggle('selected',chosen);
@@ -244,7 +266,7 @@ export function mountDiagrams(host, options) {
       <h3>${esc(item.label || item.title || 'Connection')}</h3>
       ${subject ? '<p>' + esc(subject.label) + ' → ' + esc(destination.label) + '</p>' : ''}
       ${editor.inspector(selectedItem)}
-      ${item.detail ? '<p class="dg-detail">' + esc(item.detail) + '</p>' : ''}
+      ${item.detail && item.detail !== item.label ? '<p class="dg-detail">' + esc(item.detail) + '</p>' : ''}
       ${!selectedItem ? '<p>' + (editor.editing() && diagram.basis === 'user intent'
         ? 'Select a shape or arrow to edit it. Switch to Existing to check the saved evidence.'
         : 'Choose a shape or arrow to inspect the source and its meaning.') + '</p>' : ''}
@@ -285,8 +307,18 @@ export function mountDiagrams(host, options) {
   }
 
   host.onchange = ({target}) => {
-    if (target.id === 'diagram-item') { inspect(target.value); return reveal(); }
-    if (target.id === 'diagram-search') return;
+    if (target.id === 'diagram-item') {
+      if (target.value && find('#diagram-find')?.value) { s.item = target.value; return show(true); }
+      inspect(target.value);
+      return reveal();
+    }
+    if (target.id === 'diagram-page') {
+      if (!target.value || !target.validity.valid) { target.value = s.page+1; return; }
+      s.page = Number(target.value)-1;
+      s.item = '';
+      return show();
+    }
+    if (target.id === 'diagram-search' || target.id === 'diagram-find') return;
     s.page = 0;
     s.item = '';
     if (target.id === 'diagram-choice') {
@@ -302,6 +334,11 @@ export function mountDiagrams(host, options) {
   };
   host.oninput = ({target}) => { if (target.id === 'diagram-search') fileOptions(); };
   host.onkeydown = event => {
+    if (event.key === 'Enter' && event.target.id === 'diagram-page') return event.target.blur();
+    if (event.key === 'Escape' && find('.dg-menu[open]')) {
+      find('.dg-menu').open = false;
+      return find('.dg-menu summary').focus();
+    }
     if (['Enter',' '].includes(event.key) && event.target.hasAttribute('data-diagram-item')) {
       event.preventDefault();
       inspect(event.target.dataset.diagramItem);
@@ -320,7 +357,12 @@ export function mountDiagrams(host, options) {
         return await editor.act('start', separate(diagram), ref, () => separate(active()));
       }
       if (plan) return await editor.act(plan, diagram, selectedItem, active);
-      if (diagramItem) return inspect(diagramItem);
+      if (diagramItem) {
+        inspect(diagramItem);
+        if (matchMedia('(max-width: 1120px)').matches)
+          find('.dg-inspector').scrollIntoView({block:'nearest'});
+        return;
+      }
       if (refs !== undefined) return referenceRows(Number(refs));
       if (cite !== undefined) {
         const {fileId,startLine,endLine} = citations[Number(cite)];

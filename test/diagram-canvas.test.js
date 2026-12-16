@@ -98,6 +98,18 @@ test('parallel, cyclic and self relationships are retained without dropping reco
   assert.equal(new Set(paths).size, 4, 'parallel, reverse and self routes need distinct paths');
 });
 
+test('short component routes fit beside the inspector and truncation is visible', () => {
+  const html = renderDiagramCanvas({id:'order',kind:'component',
+    nodes:['Checkout','Orders','Storage'].map(id => ({id,label:id,kind:'component'})),
+    edges:[{id:'order',source:'Checkout',target:'Orders',label:'submitOrder'},
+      {id:'store',source:'Orders',target:'Storage',label:'submitOrder'}]});
+  assert.ok(Number(html.match(/viewBox="0 0 (\d+) /)[1]) <= 800);
+  const title = 'Very long multi word name '.repeat(6).trim();
+  const long = renderDiagramCanvas({id:'single',kind:'component',nodes:[{id:'a',label:title,kind:'service'}],edges:[]});
+  assert.ok(long.includes('aria-label="' + title + '"'));
+  assert.match(long,/…<\/text>/);
+});
+
 test('empty diagrams still produce an accessible bounded canvas', () => {
   const html = renderDiagramCanvas({id:'empty',title:'No supported evidence',kind:'deployment',nodes:[],edges:[]});
   assert.match(html, /aria-label="No supported evidence"/);

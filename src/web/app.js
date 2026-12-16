@@ -2225,6 +2225,7 @@ function render(revealVerification = false) {
     Object.assign(diagramSettings, {repository:view.repositoryId, selection:selected.id});
     mountDiagrams(document.querySelector('#diagrams'), {
       view, idx, selected, settings:diagramSettings, request, showDialog, currentAgentViewer,
+      rescan: () => rescanActive(),
       onChange:syncMapLink, onSource:displaySource, onNotice:notice,
     });
   }

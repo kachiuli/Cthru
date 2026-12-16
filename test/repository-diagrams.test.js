@@ -55,6 +55,25 @@ test('a scanned project keeps diagram candidates across restart and refuses to d
   await assert.rejects(sourceDiagrams(snapshot,{kind:'class',fileId:file.id}),/changed/);
 });
 
+test('an eligible source with no bounded diagram explains the extraction gap', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-diagram-empty-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  await mkdir(project);
+  await writeFile(path.join(project,'package.json'),JSON.stringify({name:'diagram-empty',type:'module'}));
+  await writeFile(path.join(project,'crowded.ts'),
+    Array.from({length:81},(_,index) => `export class Model${index} {}`).join('\n'));
+  const workspace = createWorkspace(path.join(root,'workspace'));
+  const {snapshot} = await workspace.scan(project);
+  const file = snapshot.files.find(entry => entry.path === 'crowded.ts');
+
+  assert.ok(diagramSource('class',file));
+  const result = await sourceDiagrams(snapshot,{kind:'class',fileId:file.id});
+  assert.deepEqual(result.diagrams,[]);
+  assert.match(result.notice,/could not draw a UML class diagram/i);
+  assert.match(result.notice,/source was read/i);
+});
+
 test('data returns reverse the data arrow only and a sequence follows a saved order', () => {
   const idx = {getAny:id => ({title:id, record:{}})};
   const step = {id:'save',type:'call',basis:'inferred',operation:'Save',sourceId:'shop',targetId:'service',

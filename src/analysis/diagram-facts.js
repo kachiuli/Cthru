@@ -58,7 +58,7 @@ function diagram(source, kind, id, title, nodes, edges, notes = []) {
 }
 
 function declaredName(node, sourceFile) {
-  if (node.name) return node.name.getText(sourceFile);
+  if (node.name) return safeNodeText(node.name, sourceFile);
   if (ts.isConstructorDeclaration(node)) return 'constructor';
   return '';
 }
@@ -71,11 +71,11 @@ function memberLabel(member, sourceFile) {
   const name = declaredName(member, sourceFile);
   if (!name) return '';
   if (ts.isMethodDeclaration(member) || ts.isMethodSignature(member) || ts.isConstructorDeclaration(member)) {
-    const parameters = member.parameters.map(parameter => redactSourceText(parameter.getText(sourceFile))).join(', ');
-    const output = member.type ? `: ${member.type.getText(sourceFile)}` : '';
+    const parameters = member.parameters.map(parameter => safeParameterText(parameter, sourceFile)).join(', ');
+    const output = member.type ? `: ${safeNodeText(member.type,sourceFile)}` : '';
     return `${prefix} ${name}(${parameters})${output}`;
   }
-  const type = member.type ? `: ${member.type.getText(sourceFile)}` : '';
+  const type = member.type ? `: ${safeNodeText(member.type,sourceFile)}` : '';
   return `${prefix} ${name}${type}`;
 }
 
@@ -122,7 +122,7 @@ function classDiagrams(source) {
   for (const [index, declaration] of declarations.entries()) {
     for (const clause of declaration.heritageClauses ?? []) {
       for (const [heritageIndex, type] of clause.types.entries()) {
-        const targetName = type.expression.getText(source.ast);
+        const targetName = safeNodeText(type.expression,source.ast);
         const label = clause.token === ts.SyntaxKind.ImplementsKeyword ? 'implements' : 'extends';
         edges.push({
           id:`heritage:${index}:${label}:${heritageIndex}`,
@@ -157,7 +157,7 @@ function functionEntries(source) {
       kinds = ['function'];
     } else if (ts.isMethodDeclaration(node) && node.body) {
       body = node.body;
-      name = node.name.getText(source.ast);
+      name = safeNodeText(node.name,source.ast);
       kinds = ['method'];
     } else if (ts.isConstructorDeclaration(node) && node.body) {
       body = node.body;
@@ -168,7 +168,7 @@ function functionEntries(source) {
       const value = ts.isExportAssignment(node) ? node.expression : node.initializer;
       if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) {
         body = value.body;
-        name = ts.isExportAssignment(node) ? (node.isExportEquals ? 'export=' : 'default') : node.name.getText(source.ast);
+        name = ts.isExportAssignment(node) ? (node.isExportEquals ? 'export=' : 'default') : safeNodeText(node.name,source.ast);
         kinds = [ts.isArrowFunction(value) ? 'arrow' : 'function'];
       }
     }
@@ -190,12 +190,50 @@ function redactSourceText(value) {
       '$1 = [redacted]');
 }
 
+function privateLiteral(node) {
+  // Keep ordinary numeric comparisons and arithmetic legible in flowcharts.
+  if (ts.isNumericLiteral(node) && ts.isBinaryExpression(node.parent) && node.text.length <= 4) {
+    const op = node.parent.operatorToken.kind;
+    if (op < ts.SyntaxKind.FirstAssignment || op > ts.SyntaxKind.LastAssignment) return false;
+  }
+  return ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isTemplateExpression(node) || ts.isNumericLiteral(node) || ts.isBigIntLiteral(node) ||
+    ts.isRegularExpressionLiteral(node) || node.kind === ts.SyntaxKind.JsxText;
+}
+
+// Diagram files and SVG exports are portable. Keep useful identifiers and
+// operators while hiding strings, argument values and initializer data.
+function safeNodeText(node, sourceFile) {
+  const parts = [];
+  let cursor = node.getStart(sourceFile);
+  function visit(current) {
+    if (privateLiteral(current)) {
+      parts.push(sourceFile.text.slice(cursor,current.getStart(sourceFile)), '[value]');
+      cursor = current.getEnd();
+      return;
+    }
+    ts.forEachChild(current, visit);
+  }
+  visit(node);
+  parts.push(sourceFile.text.slice(cursor,node.getEnd()));
+  return redactSourceText(parts.join('').replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,' '));
+}
+
+function safeParameterText(parameter, sourceFile) {
+  const modifiers = (parameter.modifiers ?? []).map(modifier => safeNodeText(modifier,sourceFile)).join(' ');
+  const name = (parameter.dotDotDotToken ? '...' : '') + safeNodeText(parameter.name,sourceFile);
+  return [modifiers,name].filter(Boolean).join(' ') +
+    (parameter.questionToken ? '?' : '') +
+    (parameter.type ? ': ' + safeNodeText(parameter.type,sourceFile) : '') +
+    (parameter.initializer ? ' = [default]' : '');
+}
+
 function statementLabel(statement, sourceFile) {
-  if (ts.isExpressionStatement(statement)) return redactSourceText(statement.expression.getText(sourceFile));
-  if (ts.isVariableStatement(statement)) return redactSourceText(statement.declarationList.getText(sourceFile));
-  if (ts.isThrowStatement(statement)) return `Throw ${redactSourceText(statement.expression.getText(sourceFile))}`;
+  if (ts.isExpressionStatement(statement)) return safeNodeText(statement.expression,sourceFile);
+  if (ts.isVariableStatement(statement)) return safeNodeText(statement.declarationList,sourceFile);
+  if (ts.isThrowStatement(statement)) return `Throw ${safeNodeText(statement.expression,sourceFile)}`;
   if (ts.isReturnStatement(statement)) return statement.expression
-    ? `Return ${redactSourceText(statement.expression.getText(sourceFile))}` : 'Return';
+    ? `Return ${safeNodeText(statement.expression,sourceFile)}` : 'Return';
   if (ts.isBreakStatement(statement)) return 'Break';
   return ts.SyntaxKind[statement.kind].replace(/Statement$/, '');
 }
@@ -238,7 +276,7 @@ function activityDiagram(source, entry) {
       if (ts.isIfStatement(statement)) {
         const id = nextId('decision');
         nodes.push({
-          id, label:redactSourceText(statement.expression.getText(source.ast)), kind:'decision',
+          id, label:safeNodeText(statement.expression,source.ast), kind:'decision',
           refId:entry.symbol?.id, evidence:[lines(source, statement.expression)],
         });
         for (const item of current) connect([item.id], id, item.label);
@@ -257,12 +295,12 @@ function activityDiagram(source, entry) {
           ts.isForOfStatement(statement) || ts.isForInStatement(statement)) &&
           !/\b(?:break|continue)\b/.test(statement.statement.getText(source.ast))) {
         const expression = ts.isForStatement(statement)
-          ? statement.condition.getText(source.ast)
+          ? safeNodeText(statement.condition,source.ast)
           : ts.isForOfStatement(statement) || ts.isForInStatement(statement)
-            ? statement.initializer.getText(source.ast) + ' in ' + statement.expression.getText(source.ast)
-            : statement.expression.getText(source.ast);
+            ? safeNodeText(statement.initializer,source.ast) + ' in ' + safeNodeText(statement.expression,source.ast)
+            : safeNodeText(statement.expression,source.ast);
         const id = nextId('decision');
-        nodes.push({id,label:redactSourceText(expression),kind:'decision',refId:entry.symbol?.id,evidence:[lines(source, statement)]});
+        nodes.push({id,label:expression,kind:'decision',refId:entry.symbol?.id,evidence:[lines(source, statement)]});
         for (const item of current) connect([item.id], id, item.label);
         const body = ts.isBlock(statement.statement) ? [...statement.statement.statements] : [statement.statement];
         const bodyEnds = walk(body, [id], 'Repeat', depth + 1);
@@ -291,7 +329,7 @@ function activityDiagram(source, entry) {
   const fallthrough = ts.isBlock(entry.body) ? walk(entry.body.statements, [start]) : [];
   if (!ts.isBlock(entry.body)) {
     const id = nextId('step');
-    nodes.push({id, label:'Return ' + redactSourceText(entry.body.getText(source.ast)).slice(0,240),
+    nodes.push({id, label:'Return ' + safeNodeText(entry.body,source.ast).slice(0,240),
       kind:'step', refId:entry.symbol?.id, evidence:[lines(source,entry.body)]});
     connect([start],id);
     connect([id],end);

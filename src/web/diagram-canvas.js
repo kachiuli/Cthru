@@ -29,7 +29,8 @@ function wrap(value, width = 28) {
     if (current && current.length + word.length < width) result[result.length - 1] += ' ' + word;
     else result.push(word);
   }
-  return result.length ? result.slice(0, 3) : ['Unnamed'];
+  if (result.length > 3) return [result[0],result[1],result[2].slice(0,width-1) + '…'];
+  return result.length ? result : ['Unnamed'];
 }
 
 function texts(values, x, y, className, lineHeight = 18, anchor = 'middle') {
@@ -54,6 +55,8 @@ function nodeDimensions(node) {
   if (node.kind === 'start') return {width:34,height:34};
   if (node.kind === 'end') return {width:42,height:42};
   if (node.kind === 'actor') return {width:74,height:94};
+  if (!node.members?.length && ['component','service','file','package','module','system'].includes(node.kind))
+    return {width:Math.min(NODE_WIDTH,Math.max(124,40 + node.label.length * 9)),height:nodeHeight(node)};
   return {width:node.kind === 'use-case' ? 210 : NODE_WIDTH,height:nodeHeight(node)};
 }
 
@@ -158,8 +161,18 @@ function genericLayout(diagram) {
     rowY += height + 100;
   }
   const levelCenters = new Map();
+  const columnCenters = new Map();
+  // Small component diagrams should fit beside the inspector at readable size.
+  const compact = ['component','system'].includes(diagram.kind) &&
+    diagram.edges.every(edge => (edge.label || edge.kind || '').length <= 12);
+  const padding = compact ? 20 : 40;
+  const gap = compact ? 152 : 210;
+  let columnX = padding;
   let levelY = 50;
   for (const [column, nodes] of ordered) {
+    const width = Math.max(...nodes.map(node => nodeDimensions(node).width));
+    columnCenters.set(column,columnX + width/2);
+    columnX += width + gap;
     const height = Math.max(42, ...nodes.map(node => nodeDimensions(node).height));
     levelCenters.set(column, levelY + height / 2);
     levelY += height + 105;
@@ -169,10 +182,9 @@ function genericLayout(diagram) {
       const {width, height} = nodeDimensions(node);
       positions.set(node.id, vertical
         ? {x:160 + row * 330, y:levelCenters.get(column), width, height}
-        : {x:150 + column * 430, y:rowCenters[row], width, height});
+        : {x:columnCenters.get(column), y:rowCenters[row], width, height});
     });
   }
-  const maxLevel = Math.max(0, ...level.values());
   const selfCounts = new Map();
   for (const edge of diagram.edges)
     if (edge.source === edge.target) selfCounts.set(edge.source, (selfCounts.get(edge.source) ?? 0) + 1);
@@ -181,7 +193,7 @@ function genericLayout(diagram) {
   if (!diagram.nodes.length) return {positions,width:380,height:240};
   return {
     positions,
-    width:(vertical ? Math.max(340, maxRows * 330) : Math.max(340, maxLevel * 430 + 300)) +
+    width:(vertical ? Math.max(340, maxRows * 330) : Math.max(340, columnX - gap + padding)) +
       (loopPadding || diagram.edges.some(e => level.get(e.source) === level.get(e.target)) ? 210 : 0),
     height:(vertical ? Math.max(220, levelY) : Math.max(220, rowY)) + loopPadding * 2,
   };
@@ -254,18 +266,22 @@ function geometry(edge, positions, parallelIndex, parallelCount, reciprocal, ver
   const direction = target.x >= source.x ? 1 : -1;
   const sx = source.x + direction * source.width / 2, tx = target.x - direction * target.width / 2;
   const middle = (sx + tx) / 2;
-  return {path:'M' + sx + ',' + source.y + ' C' + middle + ',' + (source.y + offset) + ' ' +
-    middle + ',' + (target.y + offset) + ' ' + tx + ',' + target.y,
+  const slope = Math.sign(target.y - source.y);
+  const sy = source.y + slope * Math.min(21,source.height / 4);
+  const ty = target.y - slope * Math.min(21,target.height / 4);
+  return {path:'M' + sx + ',' + sy + ' C' + middle + ',' + (sy + offset) + ' ' +
+    middle + ',' + (ty + offset) + ' ' + tx + ',' + ty,
     label:{x:middle,y:(source.y + target.y) / 2 + offset * .75 + 4}};
 }
 
 function diagramEdge(edge, shape, selected, marker, names) {
-  const label = wrap(edge.label || edge.kind || 'relates to', 24);
+  const label = wrap(edge.label || edge.kind || 'relates to', 21);
+  const width = Math.min(148,Math.max(64,16 + Math.max(...label.map(line => line.length)) * 8));
   const inheritance = ['extends', 'implements'].includes(edge.kind);
   const body = '<path class="diagram-edge-path' + (edge.kind === 'implements' ? ' diagram-realization' : edge.kind === 'return' ? ' diagram-return' : '') +
     '" d="' + shape.path + '" marker-end="url(#' + marker + (inheritance ? '-inherit' : '') + ')"/>' +
-    (edge.kind === 'flow' && !edge.label ? '' : '<g class="diagram-edge-label"><rect x="' + (shape.label.x - 74) + '" y="' + (shape.label.y - 16) +
-    '" width="148" height="' + (label.length * 16 + 9) + '" rx="8"/>' +
+    (edge.kind === 'flow' && !edge.label ? '' : '<g class="diagram-edge-label"><rect x="' + (shape.label.x - width / 2) + '" y="' + (shape.label.y - 16) +
+    '" width="' + width + '" height="' + (label.length * 16 + 9) + '" rx="8"/>' +
     texts(label, shape.label.x, shape.label.y, 'diagram-edge-text', 16) + '</g>');
   return interactive({...edge,edge:true}, selected, body,
     (edge.label || edge.kind || 'Relationship') + ' from ' + names.get(edge.source) + ' to ' + names.get(edge.target));
@@ -324,10 +340,11 @@ function renderSequence(diagram, selected, marker) {
       : 'M' + source.x + ',' + y + ' H' + target.x;
     const labelX = edge.source === edge.target ? source.x + 32 : (source.x + target.x) / 2;
     const message = (first + index + 1) + '. ' + (edge.label || edge.kind || 'message');
+    const lines = wrap(message, 28);
     return interactive({...edge,edge:true}, selected,
       '<path class="diagram-edge-path' + (returning ? ' diagram-return' : '') + '" d="' + path +
       '" marker-end="url(#' + marker + ')"/>' +
-      texts(wrap(message, 28), labelX, y - 9, 'diagram-edge-text', 15),
+      texts(lines, labelX, y - 9 - 15 * (lines.length - 1), 'diagram-edge-text', 15),
       (edge.label || 'Message') + ' from ' + source.label + ' to ' + target.label);
   }).join('');
   return {width:Math.max(360, diagram.nodes.length * 240 + 20),height,body:heads + edges};

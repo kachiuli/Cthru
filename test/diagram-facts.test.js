@@ -27,7 +27,7 @@ test('class diagrams preserve explicit members and heritage with source evidence
   assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
 });
 
-test('an expression-bodied method shows its implicit return', () => {
+test('an expression-bodied method shows its implicit return without copying a literal', () => {
   const [flow] = extractDiagramFacts({kind:'activity', file:file('src/math.ts'),
     text:'const math = { twice: x => 2 * x };'});
   assert.equal(flow.nodes.find(node => node.kind === 'step').label,'Return 2 * x');
@@ -144,7 +144,33 @@ test('activity labels redact URLs and credential-shaped literals', () => {
   const [diagram] = extractDiagramFacts({kind:'activity',file:file('src/connect.ts'),text});
   const labels = diagram.nodes.map(node => node.label).join(' ');
   assert.doesNotMatch(labels, /real-secret|private\.example/);
-  assert.match(labels, /\[redacted\]|\[url\]/);
+  assert.match(labels, /\[value\]/);
+});
+
+test('portable class and activity labels keep identifiers without copying literal values', () => {
+  const text = [
+    'class Session {',
+    '  connect(credential: string = "super-secret-123", retries = 7): void {}',
+    '}',
+    'function login(status: string) {',
+    '  const credential = "super-secret-123";',
+    '  send("private-value");',
+    '  if (status === "ready") return true;',
+    '}',
+  ].join('\n');
+  const subject = file('src/session.ts');
+  const [classes] = extractDiagramFacts({kind:'class',file:subject,text});
+  const activity = extractDiagramFacts({kind:'activity',file:subject,text})
+    .find(diagram => diagram.title === 'Activity · login');
+  const members = classes.nodes.flatMap(node => node.members).join(' ');
+  const labels = activity.nodes.map(node => node.label).join(' ');
+
+  assert.doesNotMatch(members + labels, /super-secret-123|private-value|\bready\b|\b7\b/);
+  assert.match(labels,/Return true/);
+  assert.match(members, /connect\(credential: string = \[default\], retries = \[default\]\)/);
+  assert.match(labels, /credential/);
+  assert.match(labels, /send\(\[value\]\)/);
+  assert.match(labels, /status === \[value\]/);
 });
 
 test('activity extraction remains bounded for deeply nested and many functions', () => {

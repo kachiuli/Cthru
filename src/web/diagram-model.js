@@ -60,7 +60,7 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
     const info = kind === 'c4' ? [item?.kind === 'group' ? 'Feature group' : words(item?.kind),
       role && !role.stale ? role.title : 'Responsibility unreviewed'] : [];
     nodes.set(id, {id, label, refId:id, kind:kind === 'c4' ? 'component' : item?.kind,
-      members:info, detail:path, role, basis:item?.kind === 'group' ? item.record.basis || 'inferred' : 'extracted',
+      members:info, detail:path, path, role, basis:item?.kind === 'group' ? item.record.basis || 'inferred' : 'extracted',
       evidence:item?.record.evidence ?? []});
   }
   let unresolved = 0, external = 0, hidden = 0;
