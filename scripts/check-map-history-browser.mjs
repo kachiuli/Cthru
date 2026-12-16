@@ -537,6 +537,24 @@ try {
   await checkCheckoutTitle();
   await resize(1440,940);
   const lens = name => click('[data-action=page][data-id="' + name + '"]');
+  await lens('Diagrams');
+  await waitFor(() => evaluate('!!document.querySelector(".diagram-component .diagram-edge")'), 'Checkout component diagram');
+  await enter('.diagram-edge[aria-label$="from checkout to storage"]');
+  assert.equal(await evaluate('document.querySelectorAll("#diagram-details .dg-cite").length'), 2,
+    'the route keeps separate source links for order submission and receipt retrieval');
+  await click('#diagram-details .dg-cite');
+  await waitFor(() => evaluate('document.querySelector("dialog[open]")?.innerText.includes("submitOrder")'),
+    'source of the first Checkout import');
+  await click('dialog[open] [data-action=close]');
+  await evaluate(`(() => {
+    const select = document.querySelector('#diagram-kind');
+    select.value = 'activity';
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await waitFor(() => evaluate('!!document.querySelector(".diagram-activity .diagram-start")'), 'Checkout flowchart');
+  await checkControls('Activity diagram');
+  await lens('Architecture map');
+  console.log('Diagrams · Checkout import citations and function flowchart');
   await enter('[data-action=first-task]');
   await enter('[data-start-tasks] [data-action=select-graph]');
   await waitFor(() => evaluate('document.querySelectorAll(".inspector .dependency-comparison tbody tr").length === 2'),

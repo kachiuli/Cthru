@@ -19,7 +19,7 @@ import { pageSourceText, searchSourceText } from './source-navigation.js';
 import { loadPotetoProject, readProjectProfile, workspaceAuthorityReview } from './poteto-project.js';
 import { readPotetoBaseline, safeGit } from './poteto-check.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
-import { updateReviewMemory } from './review-memory.js';
+import { reviewNotes, updateReviewMemory } from './review-memory.js';
 import { buildChangeReview } from './change-review.js';
 import { INITIAL_VERIFICATION_LIMIT } from './browser-state.js';
 import { executionEvidenceTime } from '../design/verification-presentation.js';
@@ -1256,6 +1256,7 @@ export function createWorkspace(
     listVerifications,
     submitAnalysis,
     reviewAction,
+    diagramWorkflows: () => current?.reviewMemory?.workflows?.length ? reviewNotes(current).workflows : [],
     changeReview: (input,design) => buildChangeReview({...current,...verificationView()},input,{design,source}),
     acquireServerLock,
     ownsServerLock: token => Boolean(serverToken && token === serverToken),

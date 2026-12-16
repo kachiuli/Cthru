@@ -265,6 +265,15 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
           switch (url.pathname) {
             case '/api/review-action':
               return workspace.reviewAction(data);
+            case '/api/diagram': {
+              if (!data.revision || !data.inventoryRevision || !data.stateRevision)
+                throw new Error('Reload the repository before opening a diagram.');
+              if (data.kind === 'sequence') return { workflows:workspace.diagramWorkflows() };
+              const { sourceDiagrams } = await import('./source-diagrams.js');
+              const result = await sourceDiagrams(workspace.state({summary:true}).snapshot, data);
+              workspace.guard(data);
+              return result;
+            }
             case '/api/change-review': {
               let design;
               if (data.design)

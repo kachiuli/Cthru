@@ -1,0 +1,68 @@
+.diagram-scroll {
+  width: 100%;
+  min-height: 340px;
+  overflow: auto;
+  border: 1px solid #e2e4ec;
+  border-radius: 14px;
+  background: linear-gradient(#f1f2f7 1px, transparent 1px),
+    linear-gradient(90deg, #f1f2f7 1px, transparent 1px), #fcfcfe;
+  background-size: 24px 24px;
+  outline: none;
+}
+
+.diagram-scroll:focus-visible { box-shadow: 0 0 0 3px #7259d52f; }
+.diagram-svg { display: block; max-width: none; min-width: 100%; font-family: Inter, system-ui, sans-serif; }
+.diagram-item { cursor: pointer; outline: none; }
+.diagram-item > rect,
+.diagram-item > ellipse,
+.diagram-item > circle,
+.diagram-item > path:not(.diagram-edge-path) {
+  fill: #fff;
+  stroke: #8d91a2;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.diagram-item:hover > rect,
+.diagram-item:focus-visible > rect,
+.diagram-item:hover > ellipse,
+.diagram-item:focus-visible > ellipse,
+.diagram-item:hover > path:not(.diagram-edge-path),
+.diagram-item:focus-visible > path:not(.diagram-edge-path) { fill: #f4f1ff; stroke: #6750b7; }
+.diagram-item.selected > rect,
+.diagram-item.selected > ellipse,
+.diagram-item.selected > circle,
+.diagram-item.selected > path:not(.diagram-edge-path) { fill: #eee9ff; stroke: #5b44b0; stroke-width: 2.5; }
+.diagram-node-title { fill: #292b35; font-size: 13px; font-weight: 700; pointer-events: none; }
+.diagram-member { fill: #525665; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; pointer-events: none; }
+.diagram-stereotype { fill: #6c7080; font-size: 10px; pointer-events: none; }
+.diagram-edge-path { fill: none; stroke: #777c8e; stroke-width: 1.65; vector-effect: non-scaling-stroke; }
+.diagram-edge-path.diagram-return,
+.diagram-edge-path.diagram-realization { stroke-dasharray: 7 5; }
+.diagram-edge:hover .diagram-edge-path,
+.diagram-edge:focus-visible .diagram-edge-path,
+.diagram-edge.selected .diagram-edge-path { stroke: #5b44b0; stroke-width: 2.6; }
+.diagram-edge-label rect { fill: #fffffff2; stroke: #e1e3eb; }
+.diagram-edge-text { fill: #4f5362; font-size: 11px; font-weight: 600; pointer-events: none; }
+.diagram-lifeline { stroke: #a6a9b6; stroke-dasharray: 6 5; }
+.diagram-start > circle { fill: #343744; }
+.diagram-end > circle:first-child { fill: #fff; }
+.diagram-end > circle:nth-child(2) { fill: #343744; }
+.diagram-decision > path { fill: #fff7dd; }
+.diagram-entity > rect,
+.diagram-class > rect,
+.diagram-interface > rect { fill: #f7fbff; }
+.diagram-service > rect,
+.diagram-component > rect,
+.diagram-system > rect,
+.diagram-process > rect,
+.diagram-participant > rect { fill: #f7f5ff; }
+.diagram-deployment-node > path { fill: #f0faf6; }
+
+@media (prefers-color-scheme: dark) {
+  .diagram-scroll {
+    border-color: #353746;
+    background-color: #1f2028;
+    background-image: linear-gradient(#292b35 1px, transparent 1px),
+      linear-gradient(90deg, #292b35 1px, transparent 1px);
+  }
+}

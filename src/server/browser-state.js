@@ -38,6 +38,7 @@ function compactFile(file, retainedSymbolIds = new Set()) {
     size: file.size,
     language: file.language,
     analysisStatus: file.analysisStatus,
+    diagramKinds: file.diagramKinds,
     analysisComplete: file.analysisComplete,
     dependenciesConfigComplete: file.dependenciesConfigComplete,
     symbolCount: symbols.length,

@@ -4,6 +4,8 @@ Cthru turns a local JavaScript or TypeScript repository into an interactive arch
 
 Your existing coding agent can add feature groups, plain-language responsibilities, and communication contracts. This workflow uses the agent you are already working with and requires no separate model API key.
 
+Open **Diagrams** to see how modules connect, trace a function or inspect a schema. You can follow a shape or arrow to its evidence and save the current page as an SVG.
+
 Open **Architecture design** from the map to draw a proposed module, change one dependency and keep the other connections intact. Save an unfinished proposal as a portable `.cthru.json` file. Your coding agent can implement it from that file, and Cthru can compare it with a fresh scan.
 
 For recent changes to the map, design editor, rule scopes and verification, see the [product review follow-up](docs/review-fixes.md).
@@ -72,6 +74,21 @@ To open a particular file, function, feature, or investigated connection, run `n
 Use `node src/cli.js status` to identify the viewer, checkout and active scan. Use `node src/cli.js stop` to stop that viewer gracefully. To keep the viewer in the current terminal, run `node src/cli.js serve "C:\path\to\repository"` and stop it with Ctrl+C. The default port is 4317. Set `CTHRU_PORT` to choose another port. The browser and CLI share one active repository per service. Use **Open repository** or `scan` to switch. Run `node src/cli.js --version` to check the installed version and scanner.
 
 If the CLI reports `VIEWER_MISMATCH` after a scanner upgrade, restart the running Cthru service from the updated checkout. For a foreground server, stop it with Ctrl+C and run the viewer command again. Restarting with the same workspace preserves the saved analysis and applies freshness checks.
+
+## Explore repository diagrams
+
+Start on **Architecture map**. Select an area or function, then choose **Diagrams** in the sidebar. Change **Scope** to **Entire repository** to broaden the search.
+
+| Question | Choose | Evidence used |
+| --- | --- | --- |
+| What depends on what? | System architecture, component, C4 | Packages, components, imports and current feature groups. The automatic C4 view approximates code components. |
+| What runs where? | Deployment | Docker Compose services and declared startup dependencies. Live placement needs separate evidence. |
+| What information moves? | Data flow | Inputs and outputs on investigated contracts |
+| How is data structured? | Entity relationship, UML class | Prisma models and relations, or TypeScript and JavaScript class declarations |
+| What happens next? | Sequence, activity / flowchart, state machine | Saved workflow order, an investigated interaction, branches inside a function, or literal switch transitions |
+| Who uses the system and why? | Use case | Actors and goals cited by your coding agent |
+
+Use **Prepare agent request** to investigate missing details. After submission choose **Reload analysis**. Read the [diagram guide and Checkout example](docs/diagrams.md) for the supported patterns and limitations. Diagrams describe the current checkout. Use **Architecture design** to propose changes.
 
 ## Explore the map
 

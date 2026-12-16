@@ -1,0 +1,545 @@
+import path from 'node:path';
+import ts from 'typescript';
+import YAML from 'yaml';
+
+const MAX_SOURCE_LENGTH = 2 * 1024 * 1024;
+const MAX_NODES = 160;
+const MAX_EDGES = 240;
+const MAX_AST_VISITS = 50_000;
+const MAX_ACTIVITY_DEPTH = 24;
+const MAX_DIAGRAMS = 40;
+
+function scriptKind(filename) {
+  const extension = path.extname(filename).toLowerCase();
+  return extension === '.tsx' ? ts.ScriptKind.TSX
+    : extension === '.jsx' ? ts.ScriptKind.JSX
+      : extension === '.js' || extension === '.mjs' || extension === '.cjs' ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+}
+
+function parsedSource(file, text) {
+  return ts.createSourceFile(file.path, text, ts.ScriptTarget.Latest, true, scriptKind(file.path));
+}
+
+function lines(source, node) {
+  return {
+    fileId: source.file.id,
+    startLine: source.ast.getLineAndCharacterOfPosition(node.getStart(source.ast)).line + 1,
+    endLine: source.ast.getLineAndCharacterOfPosition(node.getEnd()).line + 1,
+  };
+}
+
+function stablePart(value) {
+  return encodeURIComponent(String(value).replace(/\s+/g, ' ').trim()).slice(0, 180);
+}
+
+function symbolFor(source, node, name, kinds = []) {
+  const location = lines(source, node);
+  const candidates = (source.symbolsByLine.get(location.startLine) ?? []).filter(symbol =>
+    !source.claimedSymbols.has(symbol.id) &&
+    (!kinds.length || kinds.includes(symbol.kind))
+  );
+  const symbol = candidates.find(symbol => symbol.name === name && symbol.endLine === location.endLine)
+    ?? candidates.find(symbol => symbol.name === name);
+  if (symbol) source.claimedSymbols.add(symbol.id);
+  return symbol;
+}
+
+function diagram(source, kind, id, title, nodes, edges, notes = []) {
+  if (!nodes.length || nodes.length > MAX_NODES || edges.length > MAX_EDGES) return null;
+  return {
+    id: `diagram:${kind}:${stablePart(source.file.path)}:${stablePart(id)}`,
+    title,
+    kind,
+    nodes,
+    edges,
+    notes,
+  };
+}
+
+function declaredName(node, sourceFile) {
+  if (node.name) return node.name.getText(sourceFile);
+  if (ts.isConstructorDeclaration(node)) return 'constructor';
+  return '';
+}
+
+function memberLabel(member, sourceFile) {
+  const visibility = member.modifiers?.find(modifier =>
+    [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.PrivateKeyword].includes(modifier.kind)
+  )?.getText(sourceFile);
+  const prefix = visibility === 'private' ? '-' : visibility === 'protected' ? '#' : '+';
+  const name = declaredName(member, sourceFile);
+  if (!name) return '';
+  if (ts.isMethodDeclaration(member) || ts.isMethodSignature(member) || ts.isConstructorDeclaration(member)) {
+    const parameters = member.parameters.map(parameter => redactSourceText(parameter.getText(sourceFile))).join(', ');
+    const output = member.type ? `: ${member.type.getText(sourceFile)}` : '';
+    return `${prefix} ${name}(${parameters})${output}`;
+  }
+  const type = member.type ? `: ${member.type.getText(sourceFile)}` : '';
+  return `${prefix} ${name}${type}`;
+}
+
+function classDiagrams(source) {
+  const declarations = source.ast.statements.filter(statement =>
+    ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement)
+  );
+  if (!declarations.length || declarations.length > MAX_NODES / 2) return [];
+  const nodes = [];
+  const edges = [];
+  const byName = new Map();
+  for (const [index, declaration] of declarations.entries()) {
+    const name = declaration.name?.text ?? 'default';
+    const id = `type:${stablePart(name)}:${index}`;
+    const symbol = symbolFor(source, declaration, name, [ts.isClassDeclaration(declaration) ? 'class' : 'interface']);
+    const members = declaration.members.slice(0, 80).map(member => memberLabel(member, source.ast)).filter(Boolean);
+    nodes.push({
+      id,
+      label: name,
+      kind: ts.isClassDeclaration(declaration) ? 'class' : 'interface',
+      members,
+      ...(declaration.members.length > 80 && {detail:`${declaration.members.length - 80} more members omitted`}),
+      ...(symbol && {refId:symbol.id}),
+      evidence: [lines(source, declaration)],
+    });
+    byName.set(name, id);
+  }
+  const external = new Map();
+  const endpoint = (name, evidenceNode) => {
+    if (byName.has(name)) return byName.get(name);
+    if (!external.has(name)) {
+      const id = `external:${stablePart(name)}`;
+      external.set(name, id);
+      nodes.push({
+        id,
+        label:name,
+        kind:'class',
+        detail:'Referenced here. Its declaration has not been located in this file.',
+        evidence:[lines(source, evidenceNode)],
+      });
+    }
+    return external.get(name);
+  };
+  for (const [index, declaration] of declarations.entries()) {
+    for (const clause of declaration.heritageClauses ?? []) {
+      for (const [heritageIndex, type] of clause.types.entries()) {
+        const targetName = type.expression.getText(source.ast);
+        const label = clause.token === ts.SyntaxKind.ImplementsKeyword ? 'implements' : 'extends';
+        edges.push({
+          id:`heritage:${index}:${label}:${heritageIndex}`,
+          source:nodes[index].id,
+          target:endpoint(targetName, type),
+          label,
+          kind:label,
+          evidence:[lines(source, type)],
+        });
+      }
+    }
+  }
+  const result = diagram(source, 'class', 'file', `Classes in ${source.file.path}`, nodes, edges, [
+    'Shows declarations and explicit inheritance in this file. Types declared elsewhere are context nodes.',
+    'Member types do not establish runtime object relationships.',
+  ]);
+  return result ? [result] : [];
+}
+
+function functionEntries(source) {
+  const result = [];
+  const pending = [source.ast];
+  let visits = 0;
+  while (pending.length && visits++ < MAX_AST_VISITS) {
+    const node = pending.pop();
+    let body = null;
+    let name = '';
+    let kinds = [];
+    if (ts.isFunctionDeclaration(node) && node.body) {
+      body = node.body;
+      name = node.name?.text ?? 'default';
+      kinds = ['function'];
+    } else if (ts.isMethodDeclaration(node) && node.body) {
+      body = node.body;
+      name = node.name.getText(source.ast);
+      kinds = ['method'];
+    } else if (ts.isConstructorDeclaration(node) && node.body) {
+      body = node.body;
+      name = 'constructor';
+      kinds = ['constructor'];
+    } else if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) ||
+        ts.isPropertyAssignment(node) || ts.isExportAssignment(node)) {
+      const value = ts.isExportAssignment(node) ? node.expression : node.initializer;
+      if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) {
+        body = value.body;
+        name = ts.isExportAssignment(node) ? (node.isExportEquals ? 'export=' : 'default') : node.name.getText(source.ast);
+        kinds = [ts.isArrowFunction(value) ? 'arrow' : 'function'];
+      }
+    }
+    if (body) {
+      const symbol = symbolFor(source, node, name, kinds);
+      result.push({node, body, name, symbol});
+    }
+    const children = [];
+    ts.forEachChild(node, child => { children.push(child); });
+    pending.push(...children.reverse());
+  }
+  return result;
+}
+
+function redactSourceText(value) {
+  return value
+    .replace(/https?:\/\/[^\s'"`)]+/gi, '[url]')
+    .replace(/\b(password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*(['"`])[^'"`]*\2/gi,
+      '$1 = [redacted]');
+}
+
+function statementLabel(statement, sourceFile) {
+  if (ts.isExpressionStatement(statement)) return redactSourceText(statement.expression.getText(sourceFile));
+  if (ts.isVariableStatement(statement)) return redactSourceText(statement.declarationList.getText(sourceFile));
+  if (ts.isThrowStatement(statement)) return `Throw ${redactSourceText(statement.expression.getText(sourceFile))}`;
+  if (ts.isReturnStatement(statement)) return statement.expression
+    ? `Return ${redactSourceText(statement.expression.getText(sourceFile))}` : 'Return';
+  if (ts.isBreakStatement(statement)) return 'Break';
+  return ts.SyntaxKind[statement.kind].replace(/Statement$/, '');
+}
+
+function activityDiagram(source, entry) {
+  const nodes = [];
+  const edges = [];
+  let sequence = 0;
+  let truncated = false;
+  const nextId = prefix => `${prefix}:${sequence++}`;
+  const start = nextId('start');
+  const end = nextId('end');
+  const evidence = [lines(source, entry.node)];
+  nodes.push({id:start,label:'Start',kind:'start',refId:entry.symbol?.id,evidence});
+  nodes.push({id:end,label:'End',kind:'end',refId:entry.symbol?.id,evidence});
+  const connect = (sources, target, label = '') => {
+    for (const sourceId of sources) {
+      if (edges.length >= MAX_EDGES) {
+        truncated = true;
+        break;
+      }
+      edges.push({
+        id:nextId('flow'), source:sourceId, target, label, kind:'flow',
+        evidence:nodes.find(node => node.id === target)?.evidence ?? evidence,
+      });
+    }
+  };
+  function walk(statements, incoming, incomingLabel = '', depth = 0) {
+    let current = incoming.map((id, index) => ({id, label:index === 0 ? incomingLabel : ''}));
+    if (depth > MAX_ACTIVITY_DEPTH) {
+      truncated = true;
+      return current;
+    }
+    for (const statement of statements) {
+      if (!current.length) break;
+      if (nodes.length >= MAX_NODES - 1 || edges.length >= MAX_EDGES - 2) {
+        truncated = true;
+        break;
+      }
+      if (ts.isIfStatement(statement)) {
+        const id = nextId('decision');
+        nodes.push({
+          id, label:redactSourceText(statement.expression.getText(source.ast)), kind:'decision',
+          refId:entry.symbol?.id, evidence:[lines(source, statement.expression)],
+        });
+        for (const item of current) connect([item.id], id, item.label);
+        const thenStatements = ts.isBlock(statement.thenStatement)
+          ? [...statement.thenStatement.statements] : [statement.thenStatement];
+        const thenEnds = walk(thenStatements, [id], 'Yes', depth + 1);
+        const elseStatements = statement.elseStatement
+          ? ts.isBlock(statement.elseStatement) ? [...statement.elseStatement.statements] : [statement.elseStatement]
+          : [];
+        const elseEnds = elseStatements.length ? walk(elseStatements, [id], 'No', depth + 1) : [{id,label:'No'}];
+        current = [...thenEnds, ...elseEnds];
+        continue;
+      }
+      // Only expand loops modeled by a test before the body and one back edge.
+      if ((ts.isWhileStatement(statement) || (ts.isForStatement(statement) && statement.condition) ||
+          ts.isForOfStatement(statement) || ts.isForInStatement(statement)) &&
+          !/\b(?:break|continue)\b/.test(statement.statement.getText(source.ast))) {
+        const expression = ts.isForStatement(statement)
+          ? statement.condition.getText(source.ast)
+          : ts.isForOfStatement(statement) || ts.isForInStatement(statement)
+            ? statement.initializer.getText(source.ast) + ' in ' + statement.expression.getText(source.ast)
+            : statement.expression.getText(source.ast);
+        const id = nextId('decision');
+        nodes.push({id,label:redactSourceText(expression),kind:'decision',refId:entry.symbol?.id,evidence:[lines(source, statement)]});
+        for (const item of current) connect([item.id], id, item.label);
+        const body = ts.isBlock(statement.statement) ? [...statement.statement.statements] : [statement.statement];
+        const bodyEnds = walk(body, [id], 'Repeat', depth + 1);
+        for (const item of bodyEnds) connect([item.id], id, item.label || 'Next iteration');
+        current = [{id,label:'Done'}];
+        continue;
+      }
+      const id = nextId('step');
+      nodes.push({
+        id,
+        label:statementLabel(statement, source.ast).slice(0, 240),
+        kind:'activity',
+        refId:entry.symbol?.id,
+        evidence:[lines(source, statement)],
+      });
+      for (const item of current) connect([item.id], id, item.label);
+      if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) {
+        connect([id], end, ts.isThrowStatement(statement) ? 'Error' : '');
+        current = [];
+      } else {
+        current = [{id,label:''}];
+      }
+    }
+    return current;
+  }
+  const fallthrough = ts.isBlock(entry.body) ? walk(entry.body.statements, [start]) : [];
+  if (!ts.isBlock(entry.body)) {
+    const id = nextId('step');
+    nodes.push({id, label:'Return ' + redactSourceText(entry.body.getText(source.ast)).slice(0,240),
+      kind:'step', refId:entry.symbol?.id, evidence:[lines(source,entry.body)]});
+    connect([start],id);
+    connect([id],end);
+  }
+  for (const item of fallthrough) connect([item.id], end, item.label);
+  const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
+  const result = diagram(source, 'activity', identity, `Activity · ${entry.name}`, nodes, edges, [
+    'Control flow is derived from this function body. Calls are steps, without assuming what another function does.',
+    'If/else and common loops are expanded. Other compound statements remain source-linked steps.',
+    'Exceptions raised inside called functions and asynchronous scheduling are outside this diagram.',
+    ...(truncated ? ['The diagram stopped at its control-flow size or nesting limit.'] : []),
+  ]);
+  return result;
+}
+
+function activityDiagrams(source, symbolId) {
+  const entries = functionEntries(source).filter(entry => !symbolId || entry.symbol?.id === symbolId);
+  const limited = entries.length > MAX_DIAGRAMS;
+  const diagrams = entries.slice(0, MAX_DIAGRAMS)
+    .map(entry => activityDiagram(source, entry))
+    .filter(Boolean);
+  if (limited) {
+    for (const item of diagrams)
+      item.notes.push(`Only the first ${MAX_DIAGRAMS} functions are shown. Select a function for its exact diagram.`);
+  }
+  return diagrams;
+}
+
+function literalValue(node) {
+  const value = ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isNumericLiteral(node) ? node.text
+    : node.kind === ts.SyntaxKind.TrueKeyword ? 'true'
+      : node.kind === ts.SyntaxKind.FalseKeyword ? 'false' : null;
+  if (value === null || value.length > 80 || /^https?:\/\//i.test(value)) return null;
+  return value;
+}
+
+function stateDiagrams(source, symbolId) {
+  const diagrams = [];
+  for (const entry of functionEntries(source).filter(item => !symbolId || item.symbol?.id === symbolId)) {
+    if (diagrams.length >= MAX_DIAGRAMS) break;
+    const pending = [entry.body];
+    let visits = 0;
+    while (pending.length && visits++ < MAX_AST_VISITS) {
+      const node = pending.pop();
+      if (ts.isFunctionLike(node)) continue;
+      if (!ts.isSwitchStatement(node)) {
+        const children = [];
+        ts.forEachChild(node, child => { children.push(child); });
+        pending.push(...children.reverse());
+        continue;
+      }
+      const expression = node.expression.getText(source.ast);
+      if (/(?:password|passwd|secret|token|api[_-]?key|authorization)/i.test(expression)) continue;
+      const selected = expression.trim().split('.').at(-1) ?? '';
+      const stateCue = /^(?:state|status|phase|stage|step|mode|lifecycle|kind|type|discriminant)$/i.test(selected) ||
+        /(?:State|Status|Phase|Stage|Step|Mode|Lifecycle|Kind|Type|Discriminant)$/.test(selected);
+      const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
+      if (clauses.length > MAX_NODES) continue;
+      const caseLabels = new Set(clauses
+        .map(clause => literalValue(clause.expression))
+        .filter(value => value !== null));
+      const states = new Map();
+      const transitions = [];
+      let inferredReturns = false;
+      const getState = (label, evidenceNode, detail = '') => {
+        if (!states.has(label)) states.set(label, {
+          id:`state:${stablePart(label)}`, label, kind:'state', ...(detail && {detail}),
+          refId:entry.symbol?.id, evidence:evidenceNode ? [lines(source, evidenceNode)] : [],
+        });
+        return states.get(label).id;
+      };
+      for (const clause of clauses) {
+        const from = literalValue(clause.expression);
+        if (from === null) continue;
+        const sourceId = getState(from, clause.expression);
+        for (const statement of clause.statements) {
+          let target = null;
+          let basis = 'extracted';
+          if (ts.isReturnStatement(statement) && statement.expression) {
+            const returned = literalValue(statement.expression);
+            if (returned !== null && (stateCue || caseLabels.has(returned))) {
+              target = returned;
+              basis = 'inferred';
+              inferredReturns = true;
+            }
+          }
+          if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
+              statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+              statement.expression.left.getText(source.ast) === expression) {
+            const assigned = literalValue(statement.expression.right);
+            if (assigned !== null && (stateCue || caseLabels.has(assigned))) target = assigned;
+          }
+          if (target !== null) transitions.push({
+            id:`transition:${transitions.length}`,
+            source:sourceId,
+            target:getState(target, statement, 'Referenced by an explicit transition'),
+            label:'transitions to',
+            kind:'transition',
+            basis,
+            detail:basis === 'inferred' ? 'Inferred from a literal return in a state-shaped switch' : 'Explicit assignment',
+            refId:entry.symbol?.id,
+            evidence:[lines(source, statement)],
+          });
+          if (ts.isReturnStatement(statement) || ts.isBreakStatement(statement)) break;
+        }
+      }
+      if (!transitions.length) continue;
+      const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
+      const result = diagram(source, 'state', `${identity}:${expression}:${lines(source, node).startLine}`,
+        `State machine · ${entry.name} · ${expression}`, [...states.values()], transitions, [
+          'Shows literal cases with an explicit state assignment or a conservatively inferred literal return.',
+          ...(inferredReturns ? ['Return-based transitions are inferred from a state-shaped name or a target that is another case label.'] : []),
+          'Fallthrough, indirect mutations and side effects do not become inferred transitions.',
+        ]);
+      if (result && inferredReturns) result.basis = 'inferred';
+      if (result) diagrams.push(result);
+    }
+  }
+  return diagrams;
+}
+
+function prismaDiagrams(source) {
+  if (!/\.prisma$/i.test(source.file.path)) return [];
+  const rows = source.text.split(/\r?\n/);
+  const models = [];
+  let fieldsOmitted = 0;
+  for (let index = 0; index < rows.length; index++) {
+    const match = /^\s*model\s+([A-Za-z_][\w]*)\s*\{/.exec(rows[index]);
+    if (!match) continue;
+    const fields = [];
+    const relations = [];
+    const start = index;
+    for (index++; index < rows.length && !/^\s*\}/.test(rows[index]); index++) {
+      const field = /^\s*([A-Za-z_][\w]*)\s+([^\s]+)(.*)$/.exec(rows[index]);
+      if (!field || field[1].startsWith('@@')) continue;
+      const suffix = field[3] ?? '';
+      if (fields.length < 80)
+        fields.push(`${field[1]}: ${field[2]}${/@id\b/.test(suffix) ? ' [PK]' : ''}`);
+      else fieldsOmitted++;
+      const relation = /@relation\s*\(\s*fields\s*:\s*\[([^\]]+)\]\s*,\s*references\s*:\s*\[([^\]]+)\]/.exec(suffix);
+      if (relation) relations.push({
+        target:field[2].replace(/[?\[\]]/g, ''),
+        label:`${relation[1].trim()} → ${relation[2].trim()}`,
+        line:index + 1,
+      });
+    }
+    models.push({name:match[1],fields,relations,startLine:start + 1,endLine:Math.min(index + 1, rows.length)});
+    if (models.length > MAX_NODES) return [];
+  }
+  if (!models.length) return [];
+  const nodes = models.map(model => ({
+    id:`entity:${stablePart(model.name)}`, label:model.name, kind:'entity', members:model.fields,
+    refId:source.file.id,
+    evidence:[{fileId:source.file.id,startLine:model.startLine,endLine:model.endLine}],
+  }));
+  const names = new Set(models.map(model => model.name));
+  const edges = models.flatMap(model => model.relations.filter(relation => names.has(relation.target)).map((relation, index) => ({
+    id:`relation:${stablePart(model.name)}:${index}`,
+    source:`entity:${stablePart(model.name)}`,
+    target:`entity:${stablePart(relation.target)}`,
+    label:relation.label,
+    kind:'relation',
+    refId:source.file.id,
+    evidence:[{fileId:source.file.id,startLine:relation.line,endLine:relation.line}],
+  })));
+  const result = diagram(source, 'entity', 'prisma', `Entities in ${source.file.path}`, nodes, edges, [
+    'Derived from Prisma model, field, @id and explicit @relation declarations.',
+    'Implicit relations and database constraints outside this schema are not inferred.',
+    ...(fieldsOmitted ? [`${fieldsOmitted} fields beyond the per-entity display limit were omitted.`] : []),
+  ]);
+  return result ? [result] : [];
+}
+
+function composeDiagrams(source) {
+  if (!/(^|\/)(compose|docker-compose)(\.[^/]*)?\.ya?ml$/i.test(source.file.path)) return [];
+  const lineCounter = new YAML.LineCounter();
+  const document = YAML.parseDocument(source.text, {lineCounter, prettyErrors:false});
+  if (document.errors.length || !YAML.isMap(document.contents)) return [];
+  const services = document.get('services', true);
+  if (!YAML.isMap(services)) return [];
+  // Inspect only these keys. Never resolve aliases, interpolate environment variables,
+  // or serialize container settings. Cite the exact dependency even in flow syntax.
+  function nameOf(node) {
+    return YAML.isScalar(node) && typeof node.value === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(node.value) ? node.value : '';
+  }
+  function evidence(node) {
+    const line = lineCounter.linePos(node.range[0]).line;
+    return [{fileId:source.file.id,startLine:line,endLine:line}];
+  }
+  const declared = services.items.filter(pair => nameOf(pair.key));
+  const entries = declared.slice(0,100);
+  const known = new Set(declared.map(pair => nameOf(pair.key)));
+  const nodes = new Map(), edges = [];
+  for (const {key} of entries) {
+    const name = nameOf(key);
+    nodes.set(name,{id:'service:' + name, label:name, kind:'service', refId:source.file.id, evidence:evidence(key)});
+  }
+  for (const {key,value} of entries) {
+    if (!YAML.isMap(value)) continue;
+    const depends = value.get('depends_on',true);
+    const targets = YAML.isSeq(depends) ? depends.items : YAML.isMap(depends) ? depends.items.map(pair => pair.key) : [];
+    for (const target of targets) {
+      const name = nameOf(target);
+      if (!name) continue;
+      if (!nodes.has(name)) nodes.set(name,{
+        id:'service:' + name, label:name, kind:'service', evidence:evidence(target),
+        detail:known.has(name) ? 'Outside the display limit' : 'No matching service declaration in this file',
+      });
+      edges.push({
+        id:'depends:' + edges.length, source:'service:' + nameOf(key), target:'service:' + name,
+        label:'depends on', kind:'depends-on', refId:source.file.id, evidence:evidence(target),
+      });
+      if (edges.length > MAX_EDGES || nodes.size > MAX_NODES) return [];
+    }
+  }
+  const result = diagram(source, 'deployment', 'compose', `Services in ${source.file.path}`, [...nodes.values()], edges, [
+    'Shows Compose services and explicit depends_on declarations.',
+    'depends_on does not prove network traffic, health or deployment order beyond the Compose declaration.',
+    ...(declared.length > entries.length ? [`${declared.length - entries.length} services exceed the display limit.`] : []),
+  ]);
+  return result ? [result] : [];
+}
+
+/**
+ * Extract a bounded, source-backed diagram from one explicitly requested file.
+ * No repository code is executed and absence of a diagram is not evidence that
+ * the represented concept is absent from the repository.
+ * @param {{kind:string,file:{id:string,path:string,symbols?:object[]},text:string,symbolId?:string}} input
+ */
+export function extractDiagramFacts({kind, file, text, symbolId = ''}) {
+  if (!file?.id || !file?.path || typeof text !== 'string' || text.length > MAX_SOURCE_LENGTH) return [];
+  const source = {file, text, ast:null, claimedSymbols:new Set(), symbolsByLine:new Map()};
+  if (kind === 'entity') return prismaDiagrams(source);
+  if (kind === 'deployment') return composeDiagrams(source);
+  if (!['class', 'activity', 'state'].includes(kind) ||
+      !/\.(?:[cm]?[jt]sx?)$/i.test(file.path)) return [];
+  try {
+    source.ast = parsedSource(file, text);
+  } catch {
+    return [];
+  }
+  for (const symbol of file.symbols ?? []) {
+    if (!source.symbolsByLine.has(symbol.startLine)) source.symbolsByLine.set(symbol.startLine, []);
+    source.symbolsByLine.get(symbol.startLine).push(symbol);
+  }
+  if (kind === 'class') return classDiagrams(source);
+  if (kind === 'activity') return activityDiagrams(source, symbolId);
+  return stateDiagrams(source, symbolId);
+}

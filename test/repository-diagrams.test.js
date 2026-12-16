@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import test from 'node:test';
+import { createWorkspace } from '../src/server/workspace.js';
+import { compactBrowserState } from '../src/server/browser-state.js';
+import { sourceDiagrams } from '../src/server/source-diagrams.js';
+import { diagramSource } from '../src/diagram-sources.js';
+import { buildIndex } from '../src/web/items.js';
+import {
+  structuralDiagram, investigatedDiagrams, selectedFiles, diagramPages,
+} from '../src/web/diagram-model.js';
+
+test('a scanned project keeps diagram candidates across restart and refuses to diagram modified source',async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-diagram-repo-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'store');
+  await mkdir(project);
+  const source = path.join(project,'checkout.ts');
+  await writeFile(source, [
+    'import { put } from "./storage.js";',
+    'import type { Order } from "./storage.js";',
+    'export class Checkout {',
+    '  save(order:Order) { return put(order); }',
+    '}',
+  ].join('\n'));
+  await writeFile(path.join(project,'storage.ts'),'export type Order = {id:string}; export const put = order => order.id;');
+  await writeFile(path.join(project,'orders.prisma'),'model Order {\n  id Int @id\n}\n');
+  const base = path.join(root,'workspace');
+  await createWorkspace(base).scan(project);
+  const repo = createWorkspace(base);
+  await repo.initialize(project);
+  const state = repo.state();
+  const {snapshot} = state;
+  const view = compactBrowserState(state);
+  const file = view.snapshot.files.find(f => f.path === 'checkout.ts');
+  assert.ok(diagramSource('class',file));
+  assert.ok(diagramSource('activity',file));
+  assert.equal(snapshot.coverage.reusedParsedFiles,2);
+  const idx = buildIndex(view.snapshot, view.agentAnalysis);
+  const model = structuralDiagram('component',view,idx,selectedFiles(idx.getAny(file.id),idx));
+  assert.deepEqual(model.edges.map(edge => edge.kind).sort(), ['import','type']);
+  assert.equal(investigatedDiagrams('sequence',view.agentAnalysis,idx).diagrams.length,0);
+  const {diagrams} = await sourceDiagrams(snapshot,{kind:'class',fileId:file.id});
+  assert.equal(diagrams[0].nodes[0].label,'Checkout');
+  const method = snapshot.files.find(f => f.id === file.id).symbols.find(s => s.name === 'save');
+  const flow = await sourceDiagrams(snapshot,{kind:'activity',fileId:file.id,symbolId:method.id});
+  assert.equal(flow.diagrams.length,1);
+  assert.ok(flow.diagrams[0].nodes.every(n => n.refId === method.id));
+  const schema = snapshot.files.find(f => f.path === 'orders.prisma');
+  assert.equal((await sourceDiagrams(snapshot,{kind:'entity',fileId:schema.id})).diagrams[0].nodes[0].label,'Order');
+  await assert.rejects(sourceDiagrams(snapshot,{kind:'entity',fileId:'../unknown'}),/available source/);
+  await writeFile(source,'export class Other {}');
+  await assert.rejects(sourceDiagrams(snapshot,{kind:'class',fileId:file.id}),/changed/);
+});
+
+test('data returns reverse the data arrow only and a sequence follows a saved order', () => {
+  const idx = {getAny:id => ({title:id, record:{}})};
+  const step = {id:'save',type:'call',basis:'inferred',operation:'Save',sourceId:'shop',targetId:'service',
+    evidence:[{fileId:'a',startLine:1,endLine:1}],inputs:['Order'],outputs:['Receipt']};
+  const write = {...step,id:'write',sourceId:'service',targetId:'db',type:'data-access'};
+  const analysis = {relationships:[write,step,{...step,id:'old',stale:true},{...step,id:'expectation',targetId:null}]};
+  const flow = investigatedDiagrams('data-flow',analysis,idx);
+  assert.deepEqual(flow.diagrams[0].edges.map(e=>[e.source,e.target,e.label]),[
+    ['service','db','Order'],['shop','service','Order'],['service','shop','Receipt'],
+  ]);
+  assert.equal(step.sourceId,'shop');
+  const saved = {id:'checkout',title:'Checkout',steps:[{id:'save',status:'current'},{id:'write',status:'current'}],gaps:[]};
+  const sequence = () => investigatedDiagrams('sequence',analysis,idx,null,[saved]);
+  assert.deepEqual(sequence().diagrams[0].edges.map(edge => edge.id),['save','write']);
+  saved.steps[1].status='missing';
+  assert.ok(!sequence().diagrams.some(d => d.id === 'checkout'));
+  assert.ok(sequence().notices.some(n => n.includes('Checkout')));
+});
+
+test('every paged connection retains both ends, including repeated participants and disconnected nodes', () => {
+  const nodes = Array.from({length:61},(_,i) => ({id:String(i)}));
+  const edges = nodes.slice(1,60).map(({id}) => ({source:'0',target:id,id:'link-' + id}));
+  const pages = diagramPages({nodes,edges,kind:'sequence'});
+  assert.deepEqual(pages.flatMap(p=>p.edges),edges);
+  assert.deepEqual(new Set(pages.flatMap(p=>p.nodes)),new Set(nodes));
+  for (const page of pages) {
+    assert.ok(page.nodes.length <= 6);
+    const ids = new Set(page.nodes.map(n=>n.id));
+    assert.ok(page.edges.every(e => ids.has(e.source) && ids.has(e.target)));
+  }
+});

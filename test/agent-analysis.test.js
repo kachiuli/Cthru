@@ -560,6 +560,7 @@ rationale: Removal must not leave an assessment behind.
     relationships: [],
     assessments: [],
     evidenceLinks: [],
+    diagrams: [],
   });
 
   workspace = createWorkspace(workspaceBase);
@@ -570,6 +571,7 @@ rationale: Removal must not leave an assessment behind.
     relationships: [],
     assessments: [],
     evidenceLinks: [],
+    diagrams: [],
   });
 });
 

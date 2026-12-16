@@ -65,7 +65,7 @@ const READABLE_TEXT_EXTENSIONS = new Set([
   ".c", ".conf", ".cpp", ".cs", ".css", ".csv", ".go", ".graphql", ".gql",
   ".h", ".hpp", ".htm", ".html", ".ini", ".java", ".json", ".jsonc", ".kt",
   ".kts", ".less", ".md", ".mdx", ".php", ".properties", ".ps1", ".py", ".rb",
-  ".rs", ".sass", ".scala", ".scss", ".sh", ".sql", ".svelte", ".svg", ".swift",
+  ".prisma", ".rs", ".sass", ".scala", ".scss", ".sh", ".sql", ".svelte", ".svg", ".swift",
   ".toml", ".tsv", ".txt", ".vue", ".xml", ".yaml", ".yml", ".zsh",
 ]);
 
@@ -190,6 +190,7 @@ export async function scan(requestedRoot, options = {}) {
             analyzedBytes += bytes.length;
             const facts = cached ?? extractedFileFacts(sourceFile, entry.relative, compilerContext);
             file.lineCount = facts.lineCount;
+            if (facts.diagramKinds?.length) file.diagramKinds = facts.diagramKinds;
             file.symbols = facts.symbols;
             file.exports = facts.exports;
             file.exportRecords = facts.exportRecords;
@@ -468,6 +469,7 @@ function extractedFileFacts(sourceFile, filePath, compilerContext) {
   const declarations = extractDeclarations(sourceFile, filePath);
   return {
     lineCount: sourceFile.getLineStarts().length,
+    diagramKinds: declarations.diagramKinds,
     symbols: declarations.symbols,
     exports: declarations.exports,
     exportRecords: declarations.exportRecords,
@@ -554,6 +556,7 @@ function previousParsedFacts(snapshot) {
       parseContextFingerprint: file.parseContextFingerprint,
       facts: {
         lineCount: file.lineCount,
+        diagramKinds: file.diagramKinds,
         symbols,
         exports: file.legacyExports ?? file.exports ?? [],
         exportRecords: file.exports ?? [],
@@ -1605,6 +1608,8 @@ function addMissingConfigWarning(edges, warnings) {
 
 function extractDeclarations(sourceFile, filePath) {
   const symbols = [];
+  // Record candidates during the existing traversal. Build diagrams only on demand.
+  const diagramKinds = new Set();
   const exports = new Set();
   const occurrences = new Map();
   const coalescedOverloads = new Set();
@@ -1650,6 +1655,14 @@ function extractDeclarations(sourceFile, filePath) {
   }
 
   function visit(node, parentId) {
+    if (node.parent === sourceFile && (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)))
+      diagramKinds.add("class");
+    if (ts.isSwitchStatement(node) && parentId) diagramKinds.add("state");
+    if (ts.isFunctionLike(node) && node.body &&
+        (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) ||
+         ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent) ||
+         ts.isPropertyDeclaration(node.parent) || ts.isExportAssignment(node.parent)))
+      diagramKinds.add("activity");
     let nextParent = parentId;
     const defaultDeclaration = node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
     if (ts.isFunctionDeclaration(node) && (node.name || defaultDeclaration)) {
@@ -1795,7 +1808,7 @@ function extractDeclarations(sourceFile, filePath) {
     }
     visit(statement, undefined);
   }
-  return { symbols, exports: [...exports].sort(), exportRecords: collectExportRecords(sourceFile) };
+  return { symbols, diagramKinds: [...diagramKinds], exports: [...exports].sort(), exportRecords: collectExportRecords(sourceFile) };
 }
 
 function collectExportRecords(sourceFile) {

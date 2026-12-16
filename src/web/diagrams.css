@@ -1,0 +1,113 @@
+#diagrams {
+  min-width: 0;
+  line-height: 1.55;
+}
+.dg-bar, .dg-files, .dg-tools, .dg-pager, .dg-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.dg-bar { align-items: end; }
+#diagrams label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+#diagrams select, #diagram-search {
+  min-width: 0;
+  max-width: 100%;
+  height: 37px;
+  padding: 0 10px;
+  background: white;
+  border: 1px solid #ced1df;
+  border-radius: 8px;
+  color: var(--ink);
+  font: 500 13px Inter, sans-serif;
+  text-overflow: ellipsis;
+}
+#diagrams select { cursor: pointer; padding-right: 20px; }
+#diagrams #diagram-kind { font-weight: 650; }
+.dg-bar label { max-width: min(100%, 320px); }
+#diagrams .dg-check { display: flex; align-items: center; height: 37px; }
+.dg-check input { accent-color: var(--purple); }
+.dg-bar > button { margin-left: auto; }
+.dg-subhead, .dg-files small, .dg-notes { color: var(--muted); font-size: 13px; }
+.dg-subhead { margin: 10px 0 14px; }
+.dg-files { align-items: end; margin: 0 0 15px; }
+.dg-files label { flex: 1 1 280px; }
+.dg-files small { align-self: end; line-height: 37px; }
+.dg-files button { margin-left: 8px; }
+.dg-board { overflow: hidden; padding: 0; }
+.dg-heading { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.dg-heading h2, .dg-empty h2 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.dg-heading > span:last-child { margin-left: auto; color: var(--muted); font-size: 12px; }
+.dg-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(240px,25%,340px); }
+.dg-body, .dg-inspector { min-width: 0; padding: 14px; }
+.dg-tools { gap: 6px; margin-bottom: 10px; }
+.dg-tools button:last-child { margin-left: auto; }
+.dg-tools .button, .dg-pager .button { font-size: 12px; min-height: 32px; padding: 5px 9px; }
+#diagrams .diagram-scroll {
+  display: grid;
+  justify-items: safe center;
+  align-items: safe center;
+  height: clamp(360px, 51vh, 620px);
+  overscroll-behavior: contain;
+  grid-template-columns: minmax(0, 1fr);
+}
+#diagrams .diagram-svg { min-width: 0; }
+#diagrams .diagram-item.diagram-start > circle,
+#diagrams .diagram-item.diagram-end > circle:nth-child(2) { fill: #343744; }
+#diagrams .diagram-item.diagram-decision > path { fill: #fff7dd; }
+#diagrams .diagram-item:not(.diagram-edge):is(.selected,:focus-visible) > :is(path,circle,rect,ellipse) {
+  stroke: #5b44b0;
+  stroke-width: 2.5;
+  fill: var(--lavender);
+}
+.dg-pager { margin-top: 10px; justify-content: space-between; font-size: 12px; }
+.dg-inspector {
+  border-left: 1px solid var(--line);
+  overflow-y: auto;
+  max-height: clamp(475px, 67vh, 730px);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.dg-inspector h3 { font-size: 15px; margin: 10px 0; }
+#diagram-details { margin-top: 15px; }
+#diagram-details p { margin: 8px 0; }
+.dg-inspector label { position: sticky; top: -14px; background: white; padding-bottom: 8px; }
+.dg-cite {
+  display: flex;
+  margin-top: 8px;
+  padding: 8px;
+  gap: 6px;
+  width: 100%;
+  font: 500 12px/1.5 Inter, sans-serif;
+  align-items: flex-start;
+  text-align: left;
+  color: #5241a8;
+  background: #f4f2fd;
+  border-radius: 7px;
+}
+.dg-cite:hover { background: #e7e1fd; }
+.dg-cite .icon { flex: none; }
+.dg-notes:not(:empty) { padding: 10px 18px; background: #f9f9fc; border-top: 1px solid var(--line); }
+.dg-notes p { margin: 4px 0; }
+.dg-empty { text-align: center; padding: 54px 16px; }
+.dg-empty > i { color: var(--purple); margin-bottom: 10px; }
+.dg-empty p { max-width: 65ch; margin: 12px auto 20px; color: var(--muted); }
+.dg-stale { color: #82531b; }
+@media (max-width: 1120px) {
+  .dg-grid { grid-template-columns: minmax(0,1fr); }
+  .dg-inspector { border-left: none; border-top: 1px solid var(--line); max-height: none; }
+  .dg-bar > button, .dg-tools button:last-child { margin-left: 0; }
+}
+@media (max-width: 520px) {
+  .dg-bar > label, .dg-files input { width: 100%; }
+  .dg-tools { display: grid; grid-template-columns: repeat(2,1fr); }
+  .dg-inspector label { position: static; }
+  .dg-body { padding: 10px; }
+}

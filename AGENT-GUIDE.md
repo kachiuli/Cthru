@@ -18,6 +18,12 @@ Give the user a link to the selection you investigated with `cthru viewer --sele
 
 A map update is complete when the submitted records can be queried from the shared workspace, the viewer link opens the intended selection, every interpretation has source evidence, and any uncertainty or stale status remains visible.
 
+## Add a repository diagram
+
+Use `cthru query diagrams` to find previous agent work. Follow the [Checkout example](docs/diagrams.md) to add a diagram to a current `cthru template`. Use the same checkout and workspace as the viewer. Keep update files outside the subject. Inspect both sides of each claimed interaction and link individual elements to the relevant citation using `evidenceIndex`.
+
+For reusable contracts, submit relationships with inputs and outputs. A saved workflow supplies message order. Only submit a sequence when the cited source establishes the order or the diagram clearly identifies an inference. Leave unsupported steps open. Use `cthru query diagrams --stale` after a rescan and recheck citations before replacing a record.
+
 ## Use project Poteto rules
 
 For a team adopting Poteto, run `cthru poteto init --repo <checkout>`. Use the returned inventory and investigation prompt to propose requirements for one feature with cited authority or a recorded team decision. Review recipients, exclusions, and any missing-authority warning before applying the proposed patch through the project's normal editing workflow. Promote an existing local rule explicitly with `--promote <rule-id>`.
