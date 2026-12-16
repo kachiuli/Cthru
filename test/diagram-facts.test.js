@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {extractDiagramFacts} from '../src/analysis/diagram-facts.js';
+
+const file = (path, symbols = []) => ({id:'file:' + encodeURIComponent(path), path, symbols});
+
+test('class diagrams preserve explicit members and heritage with source evidence', () => {
+  const source = [
+    'interface Store { get(id: string): string }',
+    'class Base {}',
+    'class Checkout extends Base implements Store {',
+    '  private token: string;',
+    '  get(id: string): string { return id }',
+    '}',
+  ].join('\n');
+  const subject = file('src/model.ts', [
+    {id:'symbol:store',name:'Store',kind:'interface',startLine:1,endLine:1},
+    {id:'symbol:base',name:'Base',kind:'class',startLine:2,endLine:2},
+    {id:'symbol:checkout',name:'Checkout',kind:'class',startLine:3,endLine:6},
+  ]);
+  const [diagram] = extractDiagramFacts({kind:'class',file:subject,text:source});
+  assert.equal(diagram.nodes.find(node => node.label === 'Checkout').refId, 'symbol:checkout');
+  assert.deepEqual(diagram.edges.map(edge => edge.label), ['extends','implements']);
+  assert.notEqual(diagram.edges[0].id, diagram.edges[1].id);
+  assert.match(diagram.nodes.find(node => node.label === 'Checkout').members.join('\n'), /- token: string/);
+  assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
+});
+
+test('an expression-bodied method shows its implicit return without copying a literal', () => {
+  const [flow] = extractDiagramFacts({kind:'activity', file:file('src/math.ts'),
+    text:'const math = { twice: x => 2 * x };'});
+  assert.equal(flow.nodes.find(node => node.kind === 'step').label,'Return 2 * x');
+});
+
+test('activity diagrams expose branches and returns without inventing called behavior', () => {
+  const text = [
+    'export function checkout(order: Order) {',
+    '  validate(order);',
+    '  if (order.total > 0) {',
+    '    return submit(order);',
+    '  } else {',
+    '    notify("empty");',
+    '  }',
+    '  return null;',
+    '}',
+  ].join('\n');
+  const subject = file('src/checkout.ts', [
+    {id:'symbol:checkout',name:'checkout',kind:'function',startLine:1,endLine:9},
+  ]);
+  const [diagram] = extractDiagramFacts({kind:'activity',file:subject,text,symbolId:'symbol:checkout'});
+  assert.equal(diagram.nodes.find(node => node.kind === 'decision').label, 'order.total > 0');
+  assert.ok(diagram.edges.some(edge => edge.label === 'Yes'));
+  assert.ok(diagram.edges.some(edge => edge.label === 'No'));
+  assert.match(diagram.nodes.find(node => node.label.startsWith('Return submit')).label, /submit\(order\)/);
+  assert.match(diagram.notes.join(' '), /without assuming/);
+});
+
+test('state diagrams require explicit literal case transitions', () => {
+  const text = [
+    'function next(state: string) {',
+    '  switch (state) {',
+    '    case "idle": return "loading";',
+    '    case "loading": state = "done"; break;',
+    '    default: return computeState();',
+    '  }',
+    '}',
+  ].join('\n');
+  const subject = file('src/state.ts', [
+    {id:'symbol:next',name:'next',kind:'function',startLine:1,endLine:7},
+  ]);
+  const [diagram] = extractDiagramFacts({kind:'state',file:subject,text,symbolId:'symbol:next'});
+  assert.deepEqual(diagram.edges.map(edge => [diagram.nodes.find(node => node.id === edge.source).label,
+    diagram.nodes.find(node => node.id === edge.target).label]), [['idle','loading'],['loading','done']]);
+  assert.doesNotMatch(diagram.nodes.map(node => node.label).join(' '), /computeState/);
+  assert.equal(diagram.basis, 'inferred');
+  assert.deepEqual(diagram.edges.map(edge => edge.basis), ['inferred','extracted']);
+});
+
+test('state diagrams do not reinterpret arbitrary return values and stop at exits', () => {
+  const color = [
+    'function render(color: string) {',
+    '  switch (color) {',
+    '    case "red": return "#ff0000";',
+    '    case "blue": return "#0000ff";',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(extractDiagramFacts({
+    kind:'state', file:file('src/color.ts', [
+      {id:'symbol:render',name:'render',kind:'function',startLine:1,endLine:6},
+    ]), text:color,
+  }), []);
+
+  const explicit = [
+    'function move(currentState: string) {',
+    '  switch (currentState) {',
+    '    case "idle": currentState = "running"; break; currentState = "wrong";',
+    '    case "running": return "done"; return "wrong";',
+    '  }',
+    '}',
+  ].join('\n');
+  const [diagram] = extractDiagramFacts({
+    kind:'state', file:file('src/move.ts', [
+      {id:'symbol:move',name:'move',kind:'function',startLine:1,endLine:6},
+    ]), text:explicit,
+  });
+  assert.deepEqual(diagram.edges.map(edge => [edge.source,edge.target,edge.basis]),
+    [['state:idle','state:running','extracted'],['state:running','state:done','inferred']]);
+  assert.doesNotMatch(diagram.nodes.map(node => node.label).join(' '), /wrong/);
+});
+
+test('same-line duplicate names retain distinct symbol identities', () => {
+  const text = 'function run(){ return 1 } function run(){ return 2 }';
+  const subject = file('src/duplicates.js', [
+    {id:'symbol:run:1',name:'run',kind:'function',startLine:1,endLine:1},
+    {id:'symbol:run:2',name:'run',kind:'function',startLine:1,endLine:1},
+  ]);
+  const diagrams = extractDiagramFacts({kind:'activity',file:subject,text});
+  assert.deepEqual(diagrams.map(diagram => diagram.nodes[0].refId), ['symbol:run:1','symbol:run:2']);
+  assert.equal(new Set(diagrams.map(diagram => diagram.id)).size, 2);
+});
+
+test('loops with early exits or a trailing test stay intact instead of showing an incorrect back edge', () => {
+  const text = [
+    'function processQueue() {',
+    '  do { poll() } while (waiting);',
+    '  while (ready) { if (stopped) break; send() }',
+    '  while (work) { finish() }',
+    '}',
+  ].join('\n');
+  const [flow] = extractDiagramFacts({kind:'activity',file:file('queue.ts'),text});
+  assert.deepEqual(flow.nodes.filter(n => n.kind === 'decision').map(n => n.label), ['work']);
+  assert.deepEqual(flow.nodes.filter(n => n.kind === 'activity').map(n => n.evidence[0].startLine), [2,3,4]);
+});
+
+test('activity labels redact URLs and credential-shaped literals', () => {
+  const text = [
+    'function connect() {',
+    '  const token = "real-secret";',
+    '  fetch("https://private.example.test/path");',
+    '}',
+  ].join('\n');
+  const [diagram] = extractDiagramFacts({kind:'activity',file:file('src/connect.ts'),text});
+  const labels = diagram.nodes.map(node => node.label).join(' ');
+  assert.doesNotMatch(labels, /real-secret|private\.example/);
+  assert.match(labels, /\[value\]/);
+});
+
+test('portable class and activity labels keep identifiers without copying literal values', () => {
+  const text = [
+    'class Session {',
+    '  connect(credential: string = "super-secret-123", retries = 7): void {}',
+    '}',
+    'function login(status: string) {',
+    '  const credential = "super-secret-123";',
+    '  send("private-value");',
+    '  if (status === "ready") return true;',
+    '}',
+  ].join('\n');
+  const subject = file('src/session.ts');
+  const [classes] = extractDiagramFacts({kind:'class',file:subject,text});
+  const activity = extractDiagramFacts({kind:'activity',file:subject,text})
+    .find(diagram => diagram.title === 'Activity · login');
+  const members = classes.nodes.flatMap(node => node.members).join(' ');
+  const labels = activity.nodes.map(node => node.label).join(' ');
+
+  assert.doesNotMatch(members + labels, /super-secret-123|private-value|\bready\b|\b7\b/);
+  assert.match(labels,/Return true/);
+  assert.match(members, /connect\(credential: string = \[default\], retries = \[default\]\)/);
+  assert.match(labels, /credential/);
+  assert.match(labels, /send\(\[value\]\)/);
+  assert.match(labels, /status === \[value\]/);
+});
+
+test('activity extraction remains bounded for deeply nested and many functions', () => {
+  const nested = 'function nested(value) {' +
+    'if (value) {'.repeat(50) + 'return 1;' + '}'.repeat(50) + '}';
+  const [diagram] = extractDiagramFacts({kind:'activity',file:file('src/nested.ts'),text:nested});
+  assert.ok(diagram.nodes.length <= 160);
+  assert.ok(diagram.edges.length <= 240);
+  assert.match(diagram.notes.join(' '), /nesting limit/);
+
+  const many = Array.from({length:45}, (_, index) => `function fn${index}(){ return ${index}; }`).join('\n');
+  const diagrams = extractDiagramFacts({kind:'activity',file:file('src/many.ts'),text:many});
+  assert.equal(diagrams.length, 40);
+  assert.match(diagrams[0].notes.join(' '), /first 40 functions/);
+});
+
+test('Prisma entity diagrams use explicit primary keys and relations', () => {
+  const text = [
+    'model User {',
+    '  id String @id',
+    '  posts Post[]',
+    '}',
+    'model Post {',
+    '  id String @id',
+    '  authorId String',
+    '  author User @relation(fields: [authorId], references: [id])',
+    '}',
+  ].join('\n');
+  const subject = file('prisma/schema.prisma');
+  const [diagram] = extractDiagramFacts({kind:'entity',file:subject,text});
+  assert.match(diagram.nodes.find(node => node.label === 'User').members[0], /\[PK\]/);
+  assert.deepEqual(diagram.edges.map(edge => [edge.source,edge.target,edge.label]),
+    [['entity:Post','entity:User','authorId → id']]);
+  assert.deepEqual(diagram.edges[0].evidence, [{fileId:subject.id,startLine:8,endLine:8}]);
+});
+
+test('Compose deployment diagrams use list and mapping depends_on syntax', () => {
+  const text = [
+    'services:',
+    '  web:',
+    '    environment:',
+    '      PRIVATE_URL: https://private.example.test',
+    '      API_TOKEN: real-secret',
+    '    depends_on:',
+    '      - api',
+    '  api:',
+    '    depends_on:',
+    '      db:',
+    '        condition: service_healthy',
+    '  db:',
+    '    image: postgres',
+  ].join('\n');
+  const subject = file('compose.yaml');
+  const [diagram] = extractDiagramFacts({kind:'deployment',file:subject,text});
+  assert.deepEqual(diagram.edges.map(edge => [edge.source,edge.target]),
+    [['service:web','service:api'],['service:api','service:db']]);
+  assert.deepEqual(diagram.edges.map(edge => edge.evidence[0].startLine),[7,10]);
+  assert.match(diagram.notes.join(' '), /does not prove network traffic/);
+  assert.doesNotMatch(JSON.stringify(diagram), /real-secret|private\.example/);
+});
+
+test('unsupported sources and oversized inputs return no diagrams', () => {
+  assert.deepEqual(extractDiagramFacts({kind:'class',file:file('README.md'),text:'# Doc'}), []);
+  assert.deepEqual(extractDiagramFacts({kind:'deployment',file:file('config.yaml'),text:'services: {}'}), []);
+  assert.deepEqual(extractDiagramFacts({kind:'class',file:file('src/a.ts'),text:'x'.repeat(2 * 1024 * 1024 + 1)}), []);
+});

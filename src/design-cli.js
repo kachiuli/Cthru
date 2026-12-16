@@ -2,6 +2,8 @@ import { parseArgs } from 'node:util';
 import { basename } from 'node:path';
 import { open, writeFile } from 'node:fs/promises';
 import { designFileText, MAX_DESIGN_BYTES, validateDesign } from './design/document.js';
+import { validateDiagramDesign } from './design/diagram-document.js';
+import { diagramChanges, diagramImplementationPrompt, diagramFollowUp } from './design/diagram-prompt.js';
 import { buildDesignCatalog } from './server/design-context.js';
 import { preparePotetoContext } from './server/poteto-program.js';
 import { assessmentContextFingerprint, compareDesigns, designAction } from './server/design-review.js';
@@ -40,7 +42,8 @@ async function saveCopy(file, doc) {
 export async function runDesignCli(argv) {
   const [command, ...args] = argv;
   if (!command || ['help','--help'].includes(command) || args.includes('--help'))
-    return { commands, scanOptions: ['--budget-mib 1..512','--scope GLOB (repeatable)'] };
+    return { commands, scanOptions: ['--budget-mib 1..512','--scope GLOB (repeatable)'],
+      diagrams:'.diagram.cthru.json supports show, validate, diff, verify and prompt (implementation or follow-up). Checks are read-only.' };
   if (!Object.hasOwn(commands,command)) throw bad('Unknown design command. Use design help.');
   const { values, positionals } = parseArgs({ args, allowPositionals:true, options:{
     repo:{type:'string'}, purpose:{type:'string'}, text:{type:'boolean'}, record:{type:'string'},
@@ -48,9 +51,14 @@ export async function runDesignCli(argv) {
     'confirm-repository':{type:'boolean'}, replace:{type:'boolean'},
   }});
   if (positionals.length !== (['compare','attach','remove-result'].includes(command) ? 2 : 1)) throw bad(commands[command]);
-  const doc = validateDesign(await readJson(positionals[0]));
+  const input = await readJson(positionals[0]);
+  const diagram = input?.format === 'cthru-diagram';
+  const doc = diagram ? validateDiagramDesign(input) : validateDesign(input);
   if (command === 'validate') return {valid:true, id:doc.id, revision:doc.revision, status:doc.status};
   if (command === 'show') return doc;
+  if (diagram && (values.record || !['diff','verify','prompt'].includes(command) ||
+      (values.purpose && !['implementation','follow-up'].includes(values.purpose))))
+    throw bad('For diagram files, use show, validate, diff, verify or prompt with implementation or follow-up. Verification leaves the file unchanged.');
   if (command === 'compare') return compareDesigns(doc, await readJson(positionals[1]));
   if (command === 'remove-result') {
     const before = doc.agentResults.length;
@@ -63,6 +71,14 @@ export async function runDesignCli(argv) {
   const context = await preparePotetoContext('design', values.repo || '.', {
     ...(values['budget-mib'] && {budgetMiB:Number(values['budget-mib'])}), ...(values.scope && {scope:values.scope}),
   });
+  if (diagram) {
+    const {verifyDiagram} = await import('./server/diagram-review.js');
+    const report = await verifyDiagram(doc,context,{confirmRepository:values['confirm-repository']});
+    if (command === 'diff') return {...report,differences:diagramChanges(doc)};
+    if (command === 'verify') return report;
+    const prompt = values.purpose === 'follow-up' ? diagramFollowUp(doc,report) : diagramImplementationPrompt(doc,report);
+    return values.text ? prompt + '\n' : {...report,prompt};
+  }
   const catalog = await buildDesignCatalog(context);
   const report = designAction(doc, catalog, command === 'prompt' ? values.purpose || 'implementation' : null,
     basename(positionals[0]), { confirmRepository: values['confirm-repository'] === true });

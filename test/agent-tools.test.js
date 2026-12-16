@@ -50,10 +50,15 @@ test('a moved checkout can reattach interpretations without replacing independen
   const {workspace, repo, dir, file} = await subject(t);
   const role = {nodeId:file.id, title:'Sample', responsibility:'Record search samples.', basis:'inferred',
     evidence:[{fileId:file.id, startLine:1, endLine:2}]};
-  await workspace.submitAnalysis({schemaVersion:1, ...workspace.metadata(), roles:[role]});
+  const diagram = {id:'diagram:search',kind:'activity',title:'Search sample',basis:'inferred',
+    evidence:[{fileId:file.id,startLine:1,endLine:2}],
+    nodes:[{id:'start',label:'Start'},{id:'match',label:'Read match'}],
+    edges:[{id:'next',source:'start',target:'match',label:'continue'}]};
+  await workspace.submitAnalysis({schemaVersion:1, ...workspace.metadata(), roles:[role], diagrams:[diagram]});
   const transfer = JSON.parse(JSON.stringify(await portableAnalysis(workspace.state())));
   assert.equal(JSON.stringify(transfer).includes(repo), false);
   assert.equal(transfer.roles[0].stale, undefined);
+  assert.equal(transfer.diagrams[0].id,diagram.id);
   const target = path.join(dir, 'moved');
   await cp(repo, target, {recursive:true});
   const next = createWorkspace(path.join(dir, 'second-workspace'));
@@ -63,6 +68,7 @@ test('a moved checkout can reattach interpretations without replacing independen
   await assert.rejects(reattachUpdate(next.state(), {...transfer, projectKey:'different'}), /origin/);
   await next.submitAnalysis(await update());
   assert.equal(next.state().agentAnalysis.roles[0].responsibility, role.responsibility);
+  assert.equal(next.state().agentAnalysis.diagrams[0].title,diagram.title);
   await assert.rejects(update, /empty destination/);
   await writeFile(path.join(target, 'a.ts'), '// changed');
   await next.refresh();

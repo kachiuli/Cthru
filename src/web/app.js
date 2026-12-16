@@ -46,6 +46,7 @@ import { historyNotice, loadEarlierRuns, loadRecentCases } from './run-history.j
 import { checkoutConnection, firstTask, isCheckoutSample, welcome } from './getting-started.js';
 import { renderUserGuide } from './user-guide.js';
 import { openWorkflowTrace } from './workflow-trace.js';
+import { mountDiagrams } from './diagrams.js';
 import { openChangeReview } from './change-review.js';
 import { dependencySourceReferenceId, dependencyBundleCountLabel, dependencyBindingNames } from '../dependency-description.js';
 import { openRepository } from './open-repository.js';
@@ -73,6 +74,8 @@ const dialog = document.querySelector('#dialog');
 const mapPage = 'Architecture map';
 const investigationPage = 'Needs investigation';
 const designPage = 'Architecture design';
+const diagramPage = 'Diagrams';
+let diagramSettings = {};
 const defaultGraphNodes = 14;
 let view, idx, focus, selected;
 let projectedSelectionId = '';
@@ -533,6 +536,10 @@ function restoreMapLink(fragment) {
   reviewOpen = fields.get('view') === 'review';
   pendingReviewRequest = reviewOpen ? fields.get('request') ?? '' : '';
   page = fields.get('view') === 'investigations' ? investigationPage : fields.get('view') === 'design' ? designPage : mapPage;
+  if (fields.get('view') === 'diagrams') {
+    page = diagramPage;
+    diagramSettings = {kind:fields.get('diagram'), whole:fields.get('scope') === 'repository'};
+  }
   lensRepositoryWide = false;
   filter = '';
   lensRuleId = '';
@@ -569,7 +576,8 @@ function syncMapLink() {
     neighborhood: neighborhoodId,
     limit: graphNodeLimit > defaultGraphNodes && graphNodeLimit,
     rule: activeRule,
-    view: reviewOpen ? 'review' : page === investigationPage ? 'investigations' : page === designPage ? 'design' : cats.includes(page) ? 'lens' : false,
+    view: reviewOpen ? 'review' : page === investigationPage ? 'investigations' : page === designPage ? 'design' : page === diagramPage ? 'diagrams' : cats.includes(page) ? 'lens' : false,
+    ...(page === diagramPage && {diagram:diagramSettings.kind, scope:diagramSettings.whole ? 'repository' : 'selection'}),
     ...(cats.includes(page) && {
       lens: page, resolution: resolutionFilter, scope: lensRepositoryWide ? 'repository' : 'selection', lensRule: lensRuleId,
       pages: !filter && Object.entries(lensPages).map(([name, n]) => name + ':' + n).join(','),
@@ -2181,7 +2189,7 @@ function render(revealVerification = false) {
     <div class="brand"><img src="/favicon.svg" alt=""><strong>Cthru</strong><button class="icon-button nav-close" aria-label="Close navigation" ${action('mobile')}>${icon('x', 20)}</button></div>
     <div class="side-inner"><div class="nav-label">Repository</div>
     <button class="repo-switch" ${action('open')}><span class="repo-icon">${icon('folder-git-2', 18)}</span><strong>${esc(s?.name || 'Open repository')}</strong>${icon('chevrons-up-down', 14)}</button>
-    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(designPage, 'pencil-ruler', page === designPage ? null : designStatus(view))}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
+    <nav aria-label="Workspace"><div class="nav-label">Workspace</div>${nav(mapPage, 'network')}${nav(diagramPage, 'panels-top-left')}${nav(designPage, 'pencil-ruler', page === designPage ? null : designStatus(view))}${nav(investigationPage, 'list-todo')}${nav('Rules', 'notebook-tabs', view.rules?.length || 0)}
     <div class="nav-label views-label">Poteto lenses</div>${cats.map((c, i) => nav(c, catIcons[i])).join('')}</nav></div>
     <div class="side-bottom"><button ${action('agent')}><span class="tile violet">${icon('bot', 18)}</span><span><b>Use coding agent</b><small>${view.agentAnalysis?.roles?.length ?? 0} roles · ${view.agentAnalysis?.groups?.length ?? 0} groups</small></span>${icon('chevron-right', 14)}</button></div></aside>
     <button class="nav-scrim" tabindex="-1" aria-label="Dismiss navigation" ${action('mobile')}></button>
@@ -2200,7 +2208,7 @@ function render(revealVerification = false) {
     ${workspaceNotices(s)}
     ${coverageNotice(s?.coverage)}
     ${s ? historyNotice(view) : ''}
-    ${!s ? welcome() : page === mapPage ? mapContent(s) : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : lensMarkup()}
+    ${!s ? welcome() : page === mapPage ? mapContent(s) : page === diagramPage ? '<div id="diagrams"></div>' : page === designPage ? '<div id="design-host"></div>' : page === investigationPage ? renderInvestigations(investigationState, idx) : page === 'Rules' ? renderRules(view, ruleId, ruleMaintenance, { dependencyPages: ruleDependencyPages }) : lensMarkup()}
     </main><footer><span>Cthru <b>/</b> Repository explorer</span>${s ? `<span>${icon('git-commit-horizontal', 14)} Snapshot <code>${esc(stamp)}</code></span>` : ''}</footer></div>`;
   const loadingCases = document.querySelector('#loading-cases');
   if (loadingCases) {
@@ -2209,6 +2217,16 @@ function render(revealVerification = false) {
     }).catch(error => {
       loadingCases.textContent = 'Could not load recorded test cases. ' + error.message + ' ';
       loadingCases.insertAdjacentHTML('beforeend', button('Reload analysis', 'refresh', 'refresh-cw'));
+    });
+  }
+  if (page === diagramPage && s) {
+    if (diagramSettings.repository && (diagramSettings.repository !== view.repositoryId ||
+        diagramSettings.selection !== selected.id)) diagramSettings = {kind:diagramSettings.kind};
+    Object.assign(diagramSettings, {repository:view.repositoryId, selection:selected.id});
+    mountDiagrams(document.querySelector('#diagrams'), {
+      view, idx, selected, settings:diagramSettings, request, showDialog, currentAgentViewer,
+      rescan: () => rescanActive(),
+      onChange:syncMapLink, onSource:displaySource, onNotice:notice,
     });
   }
   if (page === designPage && s) {

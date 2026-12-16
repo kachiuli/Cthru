@@ -8,6 +8,7 @@ import {
   selectionFiles,
 } from '../selection.js';
 import { packageSpecifier } from '../dependency-description.js';
+import { diagramKinds } from '../diagram-sources.js';
 
 export const AGENT_ANALYSIS_SCHEMA_VERSION = 1;
 
@@ -17,6 +18,9 @@ const ASSESSMENTS = new Set(['violation-found', 'no-violation-found', 'not-evalu
 const GROUP_ID = /^group:[a-z][a-z0-9._-]*$/;
 const RELATIONSHIP_ID = /^relationship:[a-z][a-z0-9._-]*$/;
 const EVIDENCE_LINK_ID = /^evidence:[a-z][a-z0-9._-]*$/;
+const DIAGRAM_ID = /^diagram:[a-z][a-z0-9._-]*$/;
+const DIAGRAM_MEMBER_ID = /^[a-z][a-z0-9._-]*$/;
+const DIAGRAM_KINDS = new Set(diagramKinds);
 const EVIDENCE_LINK_KINDS = new Set(['test-assertion', 'guidance']);
 const GUIDANCE_CLASSIFICATIONS = new Set([
   'current-requirement',
@@ -76,7 +80,7 @@ export class AgentAnalysisError extends Error {
 }
 
 export function emptyAgentAnalysis() {
-  return { groups: [], roles: [], relationships: [], assessments: [], evidenceLinks: [] };
+  return { groups: [], roles: [], relationships: [], assessments: [], evidenceLinks: [], diagrams: [] };
 }
 
 export function repositoryId(snapshot) {
@@ -492,6 +496,70 @@ function normalizeRelationship(value, index, snapshot) {
   };
 }
 
+function diagramEvidenceIndex(value, field, evidence) {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(value) || value < 0 || value >= evidence.length)
+    throw new AgentAnalysisError(`${field} must identify one diagram evidence reference.`);
+  return value;
+}
+
+function normalizeDiagramMember(value, field, evidence, node = false) {
+  if (!isRecord(value)) throw new AgentAnalysisError(`${field} must be an object.`);
+  const id = requiredString(value.id, `${field}.id`, 120);
+  if (!DIAGRAM_MEMBER_ID.test(id))
+    throw new AgentAnalysisError(`${field}.id must be a stable lowercase slug.`);
+  return {
+    id,
+    label:requiredString(value.label, `${field}.label`, 300),
+    ...(!node ? { source:requiredString(value.source, `${field}.source`, 120),
+      target:requiredString(value.target, `${field}.target`, 120) } : {}),
+    ...(value.kind ? {kind:requiredString(value.kind, `${field}.kind`, 80)} : {}),
+    ...(value.detail ? {detail:requiredString(value.detail, `${field}.detail`, 2_000)} : {}),
+    ...(node && value.members !== undefined
+      ? {members:stringList(value.members, `${field}.members`, 30)} : {}),
+    ...(value.evidenceIndex !== undefined
+      ? {evidenceIndex:diagramEvidenceIndex(value.evidenceIndex, `${field}.evidenceIndex`, evidence)} : {}),
+  };
+}
+
+function normalizeDiagram(value, index, snapshot) {
+  const field = `diagrams[${index}]`;
+  if (!isRecord(value)) throw new AgentAnalysisError(`${field} must be an object.`);
+  if (Buffer.byteLength(JSON.stringify(value)) > 128 * 1024)
+    throw new AgentAnalysisError(`${field} exceeds 128 KiB. Split it into smaller diagrams.`);
+  const id = requiredString(value.id, `${field}.id`, 160);
+  if (!DIAGRAM_ID.test(id)) throw new AgentAnalysisError(`${field}.id must use diagram:<stable-slug>.`);
+  const kind = requiredString(value.kind, `${field}.kind`, 40);
+  if (!DIAGRAM_KINDS.has(kind)) throw new AgentAnalysisError(`${field}.kind is unsupported.`);
+  const basis = requiredString(value.basis, `${field}.basis`, 30);
+  if (!['documented', 'inferred'].includes(basis))
+    throw new AgentAnalysisError(`${field}.basis must be documented or inferred.`);
+  const evidence = validateEvidence(value.evidence, snapshot, `${field}.evidence`);
+  if (evidence.length > 30) throw new AgentAnalysisError(`${field}.evidence has at most 30 references.`);
+  if (!Array.isArray(value.nodes) || value.nodes.length === 0 || value.nodes.length > 40)
+    throw new AgentAnalysisError(`${field}.nodes must contain 1 to 40 nodes.`);
+  if (!Array.isArray(value.edges) || value.edges.length > 80)
+    throw new AgentAnalysisError(`${field}.edges must contain at most 80 edges.`);
+  const nodes = value.nodes.map((item, itemIndex) =>
+    normalizeDiagramMember(item, `${field}.nodes[${itemIndex}]`, evidence, true));
+  const edges = value.edges.map((item, itemIndex) =>
+    normalizeDiagramMember(item, `${field}.edges[${itemIndex}]`, evidence));
+  const ids = new Set();
+  for (const item of [...nodes, ...edges]) {
+    if (ids.has(item.id)) throw new AgentAnalysisError(`${field} contains duplicate local ID ${item.id}.`);
+    ids.add(item.id);
+  }
+  const nodeIds = new Set(nodes.map(item => item.id));
+  const missing = edges.find(edge => !nodeIds.has(edge.source) || !nodeIds.has(edge.target));
+  if (missing) throw new AgentAnalysisError(`${field}.edges must connect diagram-local node IDs.`);
+  return {
+    id, kind, title:requiredString(value.title, `${field}.title`, 300), basis,
+    nodes, edges, notes:stringList(value.notes ?? [], `${field}.notes`, 20), evidence,
+    sourceHashes:evidenceHashes(evidence, snapshot), snapshotRevision:snapshot.revision,
+    stale:false, staleReasons:[], updatedAt:new Date().toISOString(),
+  };
+}
+
 function relationshipSemanticFingerprint(record) {
   return hash(
     compactDefined({
@@ -707,6 +775,7 @@ const REMOVAL_KEYS = {
   relationships: 'id',
   assessments: 'id',
   evidenceLinks: 'id',
+  diagrams: 'id',
 };
 
 function normalizeRemovals(value, current) {
@@ -1130,7 +1199,7 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
       'STATE_STALE'
     );
   }
-  for (const field of ['groups', 'roles', 'relationships', 'assessments', 'evidenceLinks']) {
+  for (const field of ['groups', 'roles', 'relationships', 'assessments', 'evidenceLinks', 'diagrams']) {
     if (field in update && !Array.isArray(update[field])) {
       throw new AgentAnalysisError(`${field} must be an array when supplied.`);
     }
@@ -1151,6 +1220,9 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
   const evidenceLinks = update.evidenceLinks?.map((item, index) =>
     normalizeEvidenceLink(item, index, snapshot, rules)
   );
+  const diagrams = update.diagrams?.map((item, index) => normalizeDiagram(item, index, snapshot));
+  if ((diagrams?.length ?? 0) > 20)
+    throw new AgentAnalysisError('diagrams must contain at most 20 records per update.');
   const updatedRoleIds = new Set((roles ?? []).map((role) => role.nodeId));
   const updatedRelationshipIds = new Set((relationships ?? []).map((relationship) => relationship.id));
   const updatedEvidenceLinkIds = new Set((evidenceLinks ?? []).map((link) => link.id));
@@ -1196,7 +1268,10 @@ export function validateAndMergeAgentAnalysis({ snapshot, rules, current, update
       evidenceLinks,
       'id'
     ),
+    diagrams: mergeBy(withoutRemoved(current.diagrams ?? [], removals.diagrams, 'id'), diagrams, 'id'),
   };
+  if (analysis.diagrams.length > 20)
+    throw new AgentAnalysisError('Stored analysis can contain at most 20 diagrams.');
   analysis.roles = analysis.roles.map((role) =>
     !updatedRoleIds.has(role.nodeId) && changedGroupIds.has(role.nodeId)
       ? markRecordStale(role, STALE_REASON.membership)
@@ -1243,6 +1318,9 @@ export async function verifyAgentAnalysisEvidence(analysis, snapshot, source, up
         ...(update.evidenceLinks ?? []).map((record) =>
           analysis.evidenceLinks.find((item) => item.id === record.id)
         ),
+        ...(update.diagrams ?? []).map((record) =>
+          analysis.diagrams.find((item) => item.id === record.id)
+        ),
       ].filter(Boolean)
     : [
         ...analysis.groups,
@@ -1250,6 +1328,7 @@ export async function verifyAgentAnalysisEvidence(analysis, snapshot, source, up
         ...analysis.relationships,
         ...analysis.assessments,
         ...(analysis.evidenceLinks ?? []),
+        ...(analysis.diagrams ?? []),
       ];
   const references = [];
   for (const record of selected) {
@@ -1377,14 +1456,15 @@ export function markAgentAnalysisStale(
   const relationships = analysis.relationships ?? [];
   const assessments = analysis.assessments ?? [];
   const evidenceLinks = analysis.evidenceLinks ?? [];
+  const diagrams = analysis.diagrams ?? [];
   if (
     groups.length === 0 &&
     roles.length === 0 &&
     relationships.length === 0 &&
     assessments.length === 0 &&
-    evidenceLinks.length === 0
+    evidenceLinks.length === 0 && diagrams.length === 0
   ) {
-    return { groups, roles, relationships, assessments, evidenceLinks };
+    return { groups, roles, relationships, assessments, evidenceLinks, diagrams };
   }
   const structuralIds = knownStructuralIds(snapshot);
   const broadIds = incompleteInventory(snapshot) ? broadStructuralIds(snapshot) : new Set();
@@ -1577,12 +1657,19 @@ export function markAgentAnalysisStale(
     ]);
     return { ...refreshed, stale: reasons.length > 0, staleReasons: reasons };
   });
+  const refreshedDiagrams = diagrams.map((diagram) => {
+    const reasons = staleReasons(diagram, [
+      !hashesCurrent(diagram, snapshot) && STALE_REASON.source,
+    ]);
+    return {...diagram, stale:reasons.length > 0, staleReasons:reasons};
+  });
   return {
     groups: refreshedGroups,
     roles: refreshedRoles,
     relationships: refreshedRelationships,
     assessments: refreshedAssessments,
     evidenceLinks: refreshedEvidenceLinks,
+    diagrams: refreshedDiagrams,
   };
 }
 
@@ -2067,6 +2154,14 @@ export async function buildAgentContext({
     100,
     64_000
   );
+  const relevantDiagrams = (analysis.diagrams ?? []).filter(diagram =>
+    diagram.evidence.some(reference => fileSet.has(reference.fileId))
+  );
+  const savedDiagrams = boundedRecords(
+    relevantDiagrams.map(publicAnalysisRecord),
+    20,
+    96_000
+  );
   const boundedEdges = boundedRecords(incidentEdges, 300, 48_000);
   const boundedRules = boundedRecords(applicableRules, 100, 48_000);
   const boundedFiles = boundedRecords(files, 30, 96_000);
@@ -2115,6 +2210,7 @@ export async function buildAgentContext({
       relationships: savedRelationships.items,
       assessments: savedAssessments.items,
       evidenceLinks: savedEvidenceLinks.items,
+      diagrams: savedDiagrams.items,
     },
     truncated: {
       groups: savedGroups.truncated,
@@ -2122,6 +2218,7 @@ export async function buildAgentContext({
       relationships: savedRelationships.truncated,
       assessments: savedAssessments.truncated,
       evidenceLinks: savedEvidenceLinks.truncated,
+      diagrams: savedDiagrams.truncated,
     },
     pages: {
       files: page('files', subjectIds.length, returnedSubjectFileCount),
@@ -2132,6 +2229,7 @@ export async function buildAgentContext({
         relevantEvidenceLinks.length,
         savedEvidenceLinks.items.length
       ),
+      diagrams: page('diagrams', relevantDiagrams.length, savedDiagrams.items.length),
       ruleFindings: {
         collection: 'findings',
         total: applicableFindingCount,
@@ -2170,6 +2268,7 @@ export async function buildAgentContext({
       savedRelationships.byteTruncated ||
       savedAssessments.byteTruncated ||
       savedEvidenceLinks.byteTruncated ||
+      savedDiagrams.byteTruncated ||
       excerpts.some((excerpt) => excerpt.textTruncated),
   };
   let measured = -1;

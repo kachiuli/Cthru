@@ -67,6 +67,7 @@ const fields = {
   groups: ['id','title','parentId','fileIds','supportingFileIds','evidence'],
   roles: ['nodeId','title','responsibility','basis','inputs','outputs','effects','dependencies','consumers','evidence'],
   relationships: ['id','sourceId','targetId','targetStatus','type','mechanism','operation','description','basis','inputs','outputs','effects','errors','contractSides','evidence'],
+  diagrams: ['id','kind','title','basis','nodes','edges','notes','evidence'],
 };
 
 async function projectKey(snapshot) {
@@ -80,7 +81,7 @@ async function projectKey(snapshot) {
 export async function portableAnalysis(state) {
   const records = {};
   for (const [kind, keys] of Object.entries(fields)) {
-    const rows = state.agentAnalysis[kind];
+    const rows = state.agentAnalysis[kind] ?? [];
     if (rows.some(row=>row.stale)) throw new Error('Refresh or retract stale '+kind+' before transferring analysis.');
     records[kind] = rows.map(entry => Object.fromEntries(keys.filter(key => key in entry).map(key=>[key,entry[key]])));
   }
@@ -92,15 +93,16 @@ export async function portableAnalysis(state) {
 }
 
 export async function reattachUpdate(state, doc) {
-  if (!Object.keys(fields).every(key => Array.isArray(doc?.[key])))
-    throw new AgentAnalysisError('Expected a transfer containing groups, roles and relationships.');
+  if (!['groups','roles','relationships'].every(key => Array.isArray(doc?.[key])) ||
+      (doc?.diagrams !== undefined && !Array.isArray(doc.diagrams)))
+    throw new AgentAnalysisError('Expected a transfer containing groups, roles and relationships. Diagrams are optional for older transfers.');
   if (doc?.format !== 'cthru-interpretations-v1' || doc.scannerVersion !== SCANNER_VERSION ||
       doc.snapshotRevision !== state.snapshot.revision || doc.projectKey !== await projectKey(state.snapshot) ||
       JSON.stringify(doc.scanSettings) !== JSON.stringify(state.snapshot.scanSettings))
     throw new AgentAnalysisError('Reattachment needs matching project origin, source, scanner and scan settings.', 'SNAPSHOT_STALE');
   if (Object.values(state.agentAnalysis).some(rows=>rows.length))
     throw new AgentAnalysisError('Reattachment requires an empty destination analysis. No records replaced.');
-  const {groups,roles,relationships} = doc;
+  const {groups,roles,relationships,diagrams = []} = doc;
   return {schemaVersion:1, repositoryId:state.repositoryId, snapshotRevision:doc.snapshotRevision,
-    stateRevision:state.stateRevision, groups, roles, relationships};
+    stateRevision:state.stateRevision, groups, roles, relationships, diagrams};
 }

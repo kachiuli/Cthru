@@ -24,6 +24,7 @@ export const analysisCapabilities = Object.freeze({
   unresolvedProducers: true,
   supportingGroupFiles: true,
   relationshipMechanism: true,
+  diagrams: true,
 });
 
 const COLLECTIONS = new Set([
@@ -38,6 +39,7 @@ const COLLECTIONS = new Set([
   'relationships',
   'assessments',
   'evidence-links',
+  'diagrams',
   'rules',
   'findings',
   'investigations',
@@ -294,6 +296,23 @@ function relationshipItem(record) {
   };
 }
 
+const diagramItem = (record) => ({
+  kind: 'diagram',
+  id: record.id,
+  diagramKind: record.kind,
+  name: record.title,
+  title: record.title,
+  basis: record.basis,
+  nodes: record.nodes,
+  edges: record.edges,
+  notes: record.notes ?? [],
+  // Member evidence indexes address the full validated list (up to 30).
+  evidence: record.evidence,
+  evidenceCount: record.evidence?.length ?? 0,
+  ...staleDetails(record),
+  updatedAt: record.updatedAt,
+});
+
 const assessmentItem = (record) => ({
   kind: 'assessment',
   id: record.id ?? record.ruleId,
@@ -530,6 +549,9 @@ function analysisItems(state, collection, scope) {
         evidenceLinkRelevant(record, scope.resolved, fileIds, scope.filesForNode)
     )
     .map(evidenceLinkItem);
+  const diagrams = (state.agentAnalysis.diagrams ?? [])
+    .filter(record => !scope || record.evidence.some(ref => fileIds.has(ref.fileId)))
+    .map(diagramItem);
   return collection === 'groups'
     ? groups
     : collection === 'roles'
@@ -540,7 +562,9 @@ function analysisItems(state, collection, scope) {
           ? assessments
           : collection === 'evidence-links'
             ? evidenceLinks
-            : [...groups, ...roles, ...relationships, ...assessments, ...evidenceLinks];
+            : collection === 'diagrams'
+              ? diagrams
+              : [...groups, ...roles, ...relationships, ...assessments, ...evidenceLinks, ...diagrams];
 }
 
 function recordsFor(state, request, scope) {
@@ -619,7 +643,7 @@ function recordsFor(state, request, scope) {
         (!request.purpose || sourcePurpose(edge.from) === request.purpose))
       .map(edgeItem);
   if (
-    ['analysis', 'groups', 'roles', 'relationships', 'assessments', 'evidence-links'].includes(
+    ['analysis', 'groups', 'roles', 'relationships', 'assessments', 'evidence-links', 'diagrams'].includes(
       request.collection
     )
   )
@@ -716,6 +740,7 @@ export function workspaceMetadata(state) {
       relationships: state.agentAnalysis.relationships.length,
       assessments: state.agentAnalysis.assessments.length,
       evidenceLinks: state.agentAnalysis.evidenceLinks?.length ?? 0,
+      diagrams: state.agentAnalysis.diagrams?.length ?? 0,
     },
     rules: state.rules.length,
     verificationRuns: state.verificationRuns?.length ?? 0,

@@ -12,6 +12,7 @@ export function renderUserGuide() {
     <nav class="user-guide-jump" aria-label="Guide sections">
       <button type="button" data-guide-section="guide-first-map">First map</button>
       <button type="button" data-guide-section="guide-explore">Explore</button>
+      <button type="button" data-guide-section="guide-diagrams">Diagrams</button>
       <button type="button" data-guide-section="guide-review">Review changes</button>
       <button type="button" data-guide-section="guide-design">Design and verify</button>
       <button type="button" data-guide-section="guide-agent">Use your agent</button>
@@ -47,6 +48,25 @@ export function renderUserGuide() {
           <p>In <strong>Structure</strong>, click or tap a folder, then a file with declarations. The count shows how many items you can explore. Open a class to see its methods, or select a function with no children to read its signature, inputs, and explanation. Choose <strong>Details</strong> to inspect a node at the current level. <strong>Back</strong> restores your previous selection and zoom.</p>
           <p>Choose <strong>Features</strong> to explore groups your agent has added. Select a line or a row under <strong>Connections</strong> to see what connects the two ends and what evidence supports it. <strong>Neighbors</strong> focuses on nearby dependencies. Use <strong>Browse hidden nodes</strong> to open an omitted folder or inspect a dependency outside the repository.</p>
           <p>Repository search ranks exact names and paths first. Filter it to features, areas, folders, files, declarations, source references, or investigated connections. A source window can search later lines, copy a path and line, or open that location in VS Code when you choose the editor link.</p>
+        </section>
+
+        <section>
+          <h3 id="guide-diagrams" tabindex="-1">Read and edit a repository diagram</h3>
+          <p>Select an area on the map and open <strong>Diagrams</strong>. Choose <strong>Entire repository</strong> for a broader view. Use <strong>Inspect</strong> or select a shape or arrow to open its evidence. <strong>Fit</strong> shows the full page. Zoom in and scroll to read small labels. <strong>Save SVG</strong> exports the displayed page, which may contain source names and expressions.</p>
+          <p>Start with the component or system view to see dependencies. The C4 view groups code into candidate components. For a UML class, activity flowchart or state machine, choose a source file. Entity relationships come from Prisma schemas. Deployment shows declared Docker Compose dependencies.</p>
+          <p>Data flow uses named contract data. Sequence uses saved workflows or investigated messages. Return arrows represent data coming back. For use cases, ask your agent to identify actors and goals. Choose <strong>Prepare agent request</strong>, paste it into your coding chat, then <strong>Reload analysis</strong> after submission. Review inferred and stale claims before relying on them.</p>
+        </section>
+
+        <section>
+          <h3>Plan an intended diagram</h3>
+          <ol class="user-guide-steps">
+            <li>Choose <strong>Edit intended diagram</strong>. Existing shows the starting point. Intended is your editable copy. For one import on a grouped arrow, choose <strong>Plan this import</strong> beside the statement.</li>
+            <li>Add shapes and arrows, or select one to edit or remove it. For a proposed module, enter a repository path such as <code>src/orders</code>. Use <strong>Goal and constraints</strong> to record what should change and what must stay the same.</li>
+            <li>Review <strong>Changes</strong>. Use <strong>Save intended</strong> for an editable file and <strong>Open intended</strong> to continue later in a compatible checkout. Use <strong>File → Save as</strong> for an alternative.</li>
+            <li>Choose <strong>Implementation prompt</strong>. Review it and share it with the saved file in your coding-agent chat.</li>
+            <li>Use <strong>Verify against code</strong> after implementation. Open a result to see current evidence. Use <strong>Follow-up prompt</strong> for remaining work. Test behavior separately.</li>
+          </ol>
+          <p>Cthru can check paths, imports and supported source declarations. An agent needs to investigate communication, use cases and responsibilities. Use Architecture design for cross-module refactoring and recorded verification.</p>
         </section>
 
         <section>

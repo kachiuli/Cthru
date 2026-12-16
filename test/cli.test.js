@@ -112,6 +112,11 @@ test('an older viewer cannot silently discard submitted contract details or grou
     exec(process.execPath, [cli, 'verification-import', updateFile], { env }),
     (error) => JSON.parse(error.stderr).code === 'VIEWER_MISMATCH'
   );
+  await writeFile(updateFile, JSON.stringify({diagrams:[{id:'diagram:old-viewer'}]}));
+  await assert.rejects(
+    exec(process.execPath, [cli, 'submit', updateFile], { env }),
+    (error) => JSON.parse(error.stderr).code === 'VIEWER_MISMATCH'
+  );
   const submit = async (relationship) => {
     await writeFile(updateFile, JSON.stringify({
       schemaVersion: 1,
@@ -258,11 +263,14 @@ test('a shell agent can find nodes, inspect later source lines and save an autho
   const updateFile = path.join(tmp, 'agent-update.json');
   const update = await cmd('template');
   assert.equal(update.analysisCapabilities.testCaseChunks, true);
+  assert.equal(update.analysisCapabilities.diagrams, true);
   assert.equal(update.analysisCapabilities.contractSides, true);
   assert.equal(update.analysisCapabilities.clientExpectations, true);
   assert.equal(update.schemaGuidance.clientExpectation.targetId, null);
   assert.deepEqual(update.evidenceLinks, []);
+  assert.deepEqual(update.diagrams, []);
   assert.deepEqual(update.remove.evidenceLinks, []);
+  assert.deepEqual(update.remove.diagrams, []);
   update.roles.push({
     nodeId,
     title: 'Return the room ID',

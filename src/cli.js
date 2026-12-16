@@ -36,8 +36,8 @@ const usage = {
     'search <literal> [--file <id-or-path> | --selection NODE-ID] [--start LINE] [--end LINE] [--cursor TOKEN] [--snapshot REVISION]',
   template: 'template                     Get an empty update pinned to the current state',
   submit:
-    'submit <json-file|-> [--reattach]          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments,evidenceLinks}',
-  analysis: 'analysis [--portable] [--stale] [--kind group|role|relationship|assessment|evidence-link] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
+    'submit <json-file|-> [--reattach]          Upsert records and retract IDs in remove.{groups,roles,relationships,assessments,evidenceLinks,diagrams}',
+  analysis: 'analysis [--portable] [--stale] [--kind group|role|relationship|assessment|evidence-link|diagram] [--query TEXT] [--offset N] [--limit N] [--snapshot REVISION] [--state REVISION]',
   'verification-import':
     'verification-import <json-file|->    Import an inert recorded result; testCaseChunks may batch up to 200 named cases',
   verifications:
@@ -603,18 +603,25 @@ async function main() {
             targetId: null,
             requirement: 'source contract side with explicit evidence; target contract side is not allowed',
           },
+          diagram: {
+            id: 'diagram:<stable-slug>',
+            kind: 'system|c4|component|deployment|data-flow|entity|class|activity|sequence|state|use-case',
+            requirement: 'documented or inferred basis, source evidence, local node IDs, and ordered edges',
+          },
         },
         groups: [],
         roles: [],
         relationships: [],
         assessments: [],
         evidenceLinks: [],
+        diagrams: [],
         remove: {
           groups: [],
           roles: [],
           relationships: [],
           assessments: [],
           evidenceLinks: [],
+          diagrams: [],
         },
       };
     case 'submit': {
@@ -636,6 +643,9 @@ async function main() {
           'Restart the local Cthru service with this version to use Poteto evidence links.',
           'VIEWER_MISMATCH'
         );
+      if (((update?.diagrams?.length ?? 0) > 0 || (update?.remove?.diagrams?.length ?? 0) > 0) &&
+          !metadata.analysisCapabilities?.diagrams)
+        fail('Restart the local Cthru service with this version to use source-backed diagrams.', 'VIEWER_MISMATCH');
       const relationships = Array.isArray(update?.relationships) ? update.relationships : [];
       if (
         relationships.some(
@@ -669,7 +679,7 @@ async function main() {
       if (values.snapshot && values.snapshot !== info.snapshotRevision) snapshotStale();
       if (values.portable) {
         if (values.kind || values.stale || values.query || values.offset || values.limit)
-          fail('Portable transfer exports all current groups, roles and relationships. Remove paging and filters.');
+          fail('Portable transfer exports all current groups, roles, relationships and diagrams. Remove paging and filters.');
         return call('analysis-transfer',{stateRevision:values.state || info.stateRevision});
       }
       return {

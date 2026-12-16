@@ -5,23 +5,75 @@ import {
   validateDesign,
   validateSerializedDesign,
 } from '../design/document.js';
+import {
+  diagramDesignText,
+  validateDiagramDesign,
+} from '../design/diagram-document.js';
+import {diagramCompatibility} from '../design/diagram-identity.js';
 
-const fileTypes = [{ description: 'Cthru architecture design', accept: { 'application/json': ['.json'] } }];
-const maxBytes = MAX_DESIGN_BYTES;
-const suggestedName = name => {
+const architectureAdapter = {
+  description:'Cthru architecture design',
+  extension:'.cthru.json',
+  prefix:'cthru.design.recovery.v2:',
+  oldPrefix:'cthru.design.recovery.v1:',
+  validate:validateDesign,
+  validateSerialized:validateSerializedDesign,
+  serialize:serializeForValidation,
+  text:designFileText,
+  maxBytes:MAX_DESIGN_BYTES,
+  intentChanged(next, current) {
+    const fields = [
+      'name','status','intent','modules','changes','acceptanceChecks','bindings','referenceApprovals','governance','lineage',
+    ];
+    return fields.some(field => JSON.stringify(next[field]) !== JSON.stringify(current[field]));
+  },
+  fork(doc, saveAs = false) {
+    const now = new Date().toISOString();
+    const parentDesignId = doc.id, parentRevision = doc.revision;
+    return { ...structuredClone(doc), id: 'design:' + crypto.randomUUID(), revision: 1, createdAt: now, updatedAt: now,
+      lineage: { parentDesignId, parentRevision, rationale: '' },
+      agentResults: [], verification: { implementedIds: [], results: [] },
+      status:saveAs && doc.status === 'ready' ? 'ready' : 'draft' };
+  },
+};
+const diagramAdapter = {
+  description:'Cthru intended diagram',
+  extension:'.diagram.cthru.json',
+  prefix:'cthru.diagram.recovery.v1:',
+  oldPrefix:null,
+  validate:validateDiagramDesign,
+  validateSerialized(raw) {
+    let value;
+    try { value = JSON.parse(raw); }
+    catch { throw new Error('The diagram file must contain valid JSON.'); }
+    return validateDiagramDesign(value);
+  },
+  serialize(value) { return JSON.stringify(validateDiagramDesign(value)); },
+  text:diagramDesignText,
+  maxBytes:MAX_DESIGN_BYTES,
+  intentChanged(next, current) {
+    return ['name','objective','preserve','intended'].some(field =>
+      JSON.stringify(next[field]) !== JSON.stringify(current[field]));
+  },
+  protect(next, current) {
+    const immutable = ['format','schemaVersion','id','createdAt','updatedAt','revision','repository','existing'];
+    if (immutable.some(field => JSON.stringify(next[field]) !== JSON.stringify(current[field])))
+      throw new Error('The observed diagram, document identity and repository baseline cannot be edited.');
+  },
+  fork(doc) {
+    const now = new Date().toISOString();
+    return {...structuredClone(doc), id:'diagram-design:' + crypto.randomUUID(), revision:1,
+      createdAt:now, updatedAt:now};
+  },
+};
+
+const suggestedName = (name, extension) => {
   let safe = String(name || 'Architecture').normalize('NFC')
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
     .replace(/[ .]+$/g, '')
     .trim() || 'Architecture';
   if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe)) safe = '_' + safe;
-  return Array.from(safe).slice(0, 90).join('') + '.cthru.json';
-};
-const fork = (doc, status = 'draft') => {
-  const now = new Date().toISOString();
-  const parentDesignId = doc.id, parentRevision = doc.revision;
-  return { ...structuredClone(doc), id: 'design:' + crypto.randomUUID(), revision: 1, createdAt: now, updatedAt: now,
-    lineage: { parentDesignId, parentRevision, rationale: '' },
-    agentResults: [], verification: { implementedIds: [], results: [] }, status };
+  return Array.from(safe).slice(0, 90).join('') + extension;
 };
 
 function download(text, name) {
@@ -79,28 +131,36 @@ export function pendingDrafts(storage) {
 }
 
 export async function readDesignFile(file) {
-  if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
+  if (file.size > MAX_DESIGN_BYTES) throw new Error('A design file must fit within 2 MiB.');
   const raw = await file.text();
   return { raw, design: validateSerializedDesign(raw.replace(/^\uFEFF/, '')) };
 }
 
 export function createDesignFiles(repositoryKey, options = {}) {
   const env = options.platform || window;
+  const adapter = options.documentAdapter ?? architectureAdapter;
+  // The native file picker has conservative extension-length limits. JSON is
+  // the transport, while save validation still requires Cthru's full suffix.
+  const fileTypes = [{description:adapter.description,accept:{'application/json':['.json']}}];
+  const maxBytes = adapter.maxBytes;
   const downloadFile = options.download ?? ((text, name) => download(text, name));
-  const prefix = 'cthru.design.recovery.v2:' + encodeURIComponent(repositoryKey) + ':';
-  const oldKey = 'cthru.design.recovery.v1:' + repositoryKey;
+  const prefix = adapter.prefix + encodeURIComponent(repositoryKey) + ':';
+  const oldKey = adapter.oldPrefix ? adapter.oldPrefix + repositoryKey : null;
   let key = prefix + crypto.randomUUID();
+  let uncheckedReloadRecovery = false;
   try {
     // Duplicated tabs can inherit sessionStorage. Only an actual page reload
     // continues writing the old slot; another tab always writes its own copy.
     const priorKey = env.sessionStorage?.getItem(prefix);
-    if (priorKey?.startsWith(prefix) && env.performance?.getEntriesByType('navigation')[0]?.type === 'reload')
+    if (priorKey?.startsWith(prefix) && env.performance?.getEntriesByType('navigation')[0]?.type === 'reload') {
       key = priorKey;
+      uncheckedReloadRecovery = true;
+    }
     env.sessionStorage?.setItem(prefix, key);
   } catch { /* Local recovery still works when session storage is unavailable. */ }
-  const legacyKeys = [...new Set(options.legacyRecoveryKeys ?? [])]
+  const legacyKeys = adapter.oldPrefix ? [...new Set(options.legacyRecoveryKeys ?? [])]
     .filter(value => value && value !== repositoryKey)
-    .map(value => 'cthru.design.recovery.v1:' + value);
+    .map(value => adapter.oldPrefix + value) : [];
   const confirm = msg => env.confirm(msg);
   const backward = [], forward = [];
   let doc = null, filename = '', handle = null, diskText = null, dirty = false;
@@ -111,7 +171,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
   let lastEditTime = 0;
   let recoveryWarning = null;
   let busy = false, checker = options.checkDocument;
-  function check(value, validate = validateDesign) {
+  function check(value, validate = adapter.validate) {
     const valid = validate(value);
     checker?.(valid);
     return valid;
@@ -137,6 +197,15 @@ export function createDesignFiles(repositoryKey, options = {}) {
     key = prefix + crypto.randomUUID();
     try { env.sessionStorage?.setItem(prefix, key); } catch { /* Recovery still uses the new local slot. */ }
   }
+  function preserveUncheckedRecovery() {
+    if (!uncheckedReloadRecovery) return;
+    uncheckedReloadRecovery = false;
+    try {
+      // The caller may deliberately start a new plan before the editor asks
+      // about the previous crash copy. Give it a fresh slot first.
+      if (env.localStorage.getItem(key)) rotateRecoverySlot();
+    } catch { /* The normal recovery warning handles unavailable storage. */ }
+  }
   const permitSwitch = () => !dirty || confirm('Discard the unsaved edits to this design?');
   function recoveryCopies() {
     try {
@@ -159,13 +228,14 @@ export function createDesignFiles(repositoryKey, options = {}) {
         .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)));
     } catch { return []; }
   }
-  function install(value, name, fileHandle = null, original = null, edited = true, disposition = null) {
+  function install(value, name, fileHandle = null, original = null, edited = true, disposition = null, recovering = false) {
+    if (!recovering) preserveUncheckedRecovery();
     doc = value; filename = name || ''; handle = fileHandle; diskText = original; dirty = edited;
     fileDisposition = disposition ?? (fileHandle ? 'native' : name ? 'opened' : 'local');
     recoveryError = null;
     backward.length = forward.length = 0;
     lastEditGroup = null;
-    if (recoverable() && corruptKey === oldKey) env.localStorage.removeItem(oldKey);
+    if (recoverable() && oldKey && corruptKey === oldKey) env.localStorage.removeItem(oldKey);
     corruptKey = null;
     return true;
   }
@@ -176,22 +246,30 @@ export function createDesignFiles(repositoryKey, options = {}) {
       file = await nextHandle.getFile();
     } else if (!file) file = await upload(env);
     if (!file) return false;
-    const { raw, design: value } = await readDesignFile(file);
-    checker?.(value);
+    if (file.size > maxBytes) throw new Error('A design file must fit within 2 MiB.');
+    const raw = await file.text();
+    const value = adapter.validateSerialized(raw.replace(/^\uFEFF/, ''));
+    const checkResult = checker?.(value);
     if (!permitSwitch()) return false;
-    return install(value, file.name, nextHandle || null, nextHandle ? raw : null, false,
-      nextHandle ? 'native' : 'opened');
+    // A document created in another checkout is imported as a copy. A later
+    // save must not overwrite the original file without Save As.
+    const openAsCopy = checkResult?.openAsCopy === true;
+    return install(value, file.name, openAsCopy ? null : nextHandle || null,
+      !openAsCopy && nextHandle ? raw : null, false,
+      !openAsCopy && nextHandle ? 'native' : 'opened');
   }
   async function save(asNew) {
     if (!doc) return false;
     const original = doc;
-    const next = asNew ? fork(doc, doc.status === 'ready' ? 'ready' : 'draft') : structuredClone(doc);
-    const proposedName = asNew ? suggestedName((doc.name || 'Design') + ' alternative') : filename || suggestedName(doc.name);
+    const next = asNew ? adapter.fork(doc,true) : structuredClone(doc);
+    const proposedName = asNew ? suggestedName((doc.name || 'Design') + ' alternative',adapter.extension) :
+      filename || suggestedName(doc.name,adapter.extension);
     let target = asNew ? null : handle;
     if (!target && env.showSaveFilePicker) target = await env.showSaveFilePicker({ suggestedName: proposedName, types: fileTypes });
-    const text = designFileText(next);
+    const text = adapter.text(next);
     if (target) {
-      if (!target.name.toLowerCase().endsWith('.cthru.json')) throw new Error('Save your design with the .cthru.json extension.');
+      if (!target.name.toLowerCase().endsWith(adapter.extension))
+        throw new Error('Save this document with the ' + adapter.extension + ' extension.');
       const existing = await target.getFile();
       const sameHandle = handle && (target === handle || await target.isSameEntry?.(handle));
       if (asNew && sameHandle) throw new Error('Choose a different file for this alternative.');
@@ -246,6 +324,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
     setChecker(fn) { checker = fn; },
     replace(value, name, edited = true) { const next = check(value); return permitSwitch() && install(next, name, null, null, edited); },
     recover() {
+      uncheckedReloadRecovery = false;
       let storage, slots;
       try {
         storage = env.localStorage;
@@ -263,7 +342,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
         recoveryWarning = 'Browser recovery is unavailable. Save your design to a file.';
         return false;
       }
-      for (const candidateKey of [key, ...slots, oldKey, ...legacyKeys]) {
+      for (const candidateKey of [key, ...slots, ...(oldKey ? [oldKey] : []), ...legacyKeys]) {
         let raw;
         try { raw = storage.getItem(candidateKey); }
         catch {
@@ -293,7 +372,8 @@ export function createDesignFiles(repositoryKey, options = {}) {
           continue;
         }
         // Other tabs retain their original copy even after this copy is closed.
-        const recovered = install(next, saved.filename, null, null, Boolean(saved.dirty), saved.fileDisposition || null);
+        const recovered = install(next, saved.filename, null, null, Boolean(saved.dirty),
+          saved.fileDisposition || null, true);
         if (candidateKey === oldKey && !recoveryWarning && storage.getItem(oldKey) === raw)
           storage.removeItem(oldKey);
         return recovered;
@@ -324,16 +404,13 @@ export function createDesignFiles(repositoryKey, options = {}) {
       if (!doc) throw new Error('Open or create a design first.');
       const next = structuredClone(doc);
       mutator(next);
-      const intentFields = [
-        'name','status','intent','modules','changes','acceptanceChecks','bindings','referenceApprovals','governance','lineage',
-      ];
-      const changedIntent = intentFields.some(field =>
-        JSON.stringify(next[field]) !== JSON.stringify(doc[field]));
+      adapter.protect?.(next,doc);
+      const changedIntent = adapter.intentChanged(next,doc);
       if (!changedIntent && JSON.stringify(next) === JSON.stringify(doc)) return false;
       if (changedIntent) next.revision++;
       next.updatedAt = new Date().toISOString();
-      const serialized = serializeForValidation(next);
-      const valid = validateSerializedDesign(serialized);
+      const serialized = adapter.serialize(next);
+      const valid = adapter.validateSerialized(serialized);
       const now = Date.now();
       if (!group || lastEditGroup !== group || now - lastEditTime > 1000) {
         backward.push(doc); if (backward.length > 40) backward.shift();
@@ -344,6 +421,7 @@ export function createDesignFiles(repositoryKey, options = {}) {
     },
     editPresentation(mutator) {
       if (!doc) throw new Error('Open or create a design first.');
+      if (!Object.hasOwn(doc,'layout')) return false;
       // A gesture only changes layout. Keep each revision's module positions
       // without cloning or revalidating its entire baseline on every pan.
       const updatedAt = new Date().toISOString();
@@ -371,11 +449,50 @@ export function createDesignFiles(repositoryKey, options = {}) {
     save: (asNew = false) => fileOperation(() => save(asNew)),
     duplicate() {
       if (!doc || !permitSwitch()) return false;
-      const next = fork(doc); next.name += ' (alternative)'; return install(check(next), '');
+      const next = adapter.fork(doc); next.name += ' (alternative)'; return install(check(next), '');
     },
-    exportFile() { if (!doc) return false; downloadFile(designFileText(doc), filename || suggestedName(doc.name)); return true; },
+    exportFile() {
+      if (!doc) return false;
+      downloadFile(adapter.text(doc), filename || suggestedName(doc.name,adapter.extension));
+      return true;
+    },
     close() { return permitSwitch() && install(null, '', null, null, false); },
     ensureRecovery: () => !busy && recoverable(),
     dispose() { env.removeEventListener('beforeunload', warnOnExit); },
   };
+}
+
+export function createDiagramFiles(repositoryKey, options = {}) {
+  const userCheck = options.checkDocument;
+  const approved = new Set();
+  const currentRepository = () => typeof options.currentRepository === 'function'
+    ? options.currentRepository() : options.currentRepository;
+  // Save As changes the design ID, but keeps the confirmed source checkout.
+  const approvalKey = ({repository},active) => JSON.stringify([
+    repository.id,repository.localId,repository.remote,repository.snapshotRevision,repository.anchor,active?.id,active?.anchor,
+  ]);
+  const checkDocument = value => {
+    const current = currentRepository();
+    const active = current ?? {id:repositoryKey,name:value.repository.name,
+      snapshotRevision:value.repository.id === repositoryKey ? value.repository.snapshotRevision : ''};
+    const approval = approvalKey(value,active);
+    let match = diagramCompatibility(value.repository,active,approved.has(approval));
+    if (match.confirmable) {
+      const message = match.detail + '\n\nOpen this intended diagram in “' + active.name + '”?';
+      if (typeof (options.platform || window).confirm === 'function' &&
+          (options.platform || window).confirm(message)) {
+        approved.add(approval);
+        match = diagramCompatibility(value.repository,active,true);
+      }
+    }
+    if (!match.compatible) throw new Error('This intended diagram belongs to another repository. ' + match.detail);
+    userCheck?.(value);
+    return {openAsCopy:Boolean(value.repository.id !== active.id)};
+  };
+  const files = createDesignFiles(repositoryKey,{...options,documentAdapter:diagramAdapter,checkDocument});
+  Object.defineProperty(files,'repoConfirmed',{enumerable:true,get:() => {
+    const active = currentRepository();
+    return Boolean(files.doc && active && approved.has(approvalKey(files.doc,active)));
+  }});
+  return files;
 }

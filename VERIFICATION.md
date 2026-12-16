@@ -1,5 +1,36 @@
 # Cthru verification
 
+## Verifying intended diagrams against a checkout
+
+Started at `aaa8f921152ff9fd1ea95b957f414ad589ca78bb`. Tested the working changes committed as `f1d320f126761a476c6dc7a34c9b6f64cd6a7a87` on Windows.
+
+- `npm run check` passed the build, configured TypeScript boundaries (36 of 107 production modules), 710 Node tests and both Chrome suites. The Windows symlink test skipped for permissions. The full run preceded the final fixes for verification during edits and checkout confirmation across alternatives.
+- After those fixes, `node --test test/diagram*.test.js test/repository-diagrams.test.js` passed 85 tests. `npm run typecheck` and `npm run test:browser-navigation` passed again, including the production build. A deliberately delayed verification response in Chrome was discarded when the proposal changed, and the button worked again.
+- In a separate Chrome walkthrough, I saved a proposal from a temporary Checkout copy and opened it against another copy with matching synthetic origin metadata and newer source. The initial scan matched 2 of 5 checks. Adding the service path and routing `submitOrder` through the service matched 5 of 5, including the preserved direct `readReceipt` import. Running the copy's `check.mjs` separately confirmed order submission, receipt retrieval and missing-ID behavior.
+- Reintroducing the direct submission import reduced the result to 4 of 5. The conflict linked to lines 1 and 12 of the checkout file. I opened current source from the result and confirmed the follow-up listed just that conflict. A separate CLI regression reroutes receipts and checks that only the lost receipt route needs follow-up.
+- Chrome checks included a 390-pixel viewport and a 34-shape synthetic graph where search located a module on page 2. These were local fixtures. No private application, hosted agent or additional model key was used.
+
+Structural matches apply only to the checked paths, imports and supported syntax. Behavioral interpretations and free-text requirements still need independent evidence. Older proposals without individual references can require manual review.
+
+## Editable intended diagrams
+
+Started at `f7c03e67323e288a43f9c5dbd85c2ee029dcc5f9`. Tested the working changes committed as `128e1be94cfbe4bf6e0037595f029e7f92f30632` on Windows and Node 24.18.1.
+
+- `npm run check` passed. TypeScript checked 36 of 102 production modules. The build succeeded. Node reported 669 passes, zero failures and one Windows symlink privilege skip. Chrome navigation and Chrome Checkout both passed.
+- Chrome navigation isolated the Checkout sample's order submission from receipt retrieval, added a service, undid and redid the addition, redirected the selected import and inspected the existing citation. It downloaded editable JSON, reloaded the page, opened the file, checked the direct receipt link and generated the agent prompt. The live route remained unchanged.
+- In a separate Chrome walkthrough, a saved Checkout proposal with a second service-to-storage arrow reopened after restarting both browser and server. The existing import still opened its source. The prompt contained the preservation instruction and source references. The editor page fit a 390-pixel viewport.
+- A local synthetic workspace exercised edits, the Existing toggle and prompt generation for all 11 views. Eight started from scanner diagrams. Data flow, use case and sequence started blank. Changing message order updated the sequence. Tests also cover document validation, rejected imports, external edits, recovery and prompts after source or workspace changes.
+- At this earlier revision, the checks covered the proposal and handoff. The newer verification workflow is recorded above.
+
+## Repository diagrams
+
+Started at `159798b7f7bbafc2a8c1d023ae8bb7bc6c8e2b44`. Tested the working changes committed as `a9e88a17764d5daf51cbb586ec4328cc4c944012` on Windows, Node 24.18.1 and scanner `workspace-scan-v25`. Two trailing blank lines were removed before commit.
+
+- `npm run check` passed. TypeScript checked 36 of 99 production modules. The build succeeded. Node reported 651 passes, zero failures and one Windows symlink privilege skip. Chrome navigation and Checkout passed, including redirecting order submission, preserving receipt retrieval and catching drift.
+- A separate headless Chrome walkthrough used a synthetic web and API workspace with TypeScript, Compose, Prisma and cited analysis. All 11 diagram views rendered. Checks included opening import evidence, locating a class on the map, preparing a request, reloading analysis and checking the page at 390 pixels wide. Scanning Cthru itself also exposed a label obscured by an intermediate component. The corrected renderer routes direct links around intervening shapes. A regression covers horizontal and vertical layouts.
+- With no model key, the CLI scanned `examples/checkout/subject`, read checkout and storage sources and submitted a use-case diagram and two investigated interactions. After a restart, scoped queries and Chrome showed the saved analysis. Chrome displayed the use cases, sequence choices and four data arrows. The downloaded use-case SVG parsed as XML. See the [replay instructions](docs/diagrams.md).
+- These checks exercise source extraction and interpretation. They do not establish runtime behavior, deployment topology or compatibility with other database and deployment formats.
+
 ## Follow-up on dependency review, Design and verification · December 12, 2026
 
 Started at `d06a465946fec3acb06a57afbabbe9a192d686a0`. Tested the working changes committed as `53d469b812bd81ec8a6616cd97407318c423606e` on Windows, Node 24.18.1 and scanner `workspace-scan-v24`. This record was added separately.

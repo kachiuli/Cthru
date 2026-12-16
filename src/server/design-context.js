@@ -96,6 +96,33 @@ export async function repositorySourceContext(root) {
   }
 }
 
+function repositoryPackageAnchor(snapshot) {
+  const declaredPackages = (snapshot.packages ?? [])
+    .filter(pkg => pkg.manifestPath)
+    .map(pkg => [pkg.path, pkg.name, pkg.manifestPath])
+    .sort((left, right) => left[0].localeCompare(right[0]));
+  return declaredPackages.length ? hash(declaredPackages) : null;
+}
+
+/** Build a portable identity for intended-diagram files without machine paths or origin names. */
+export async function diagramRepository(state) {
+  const snapshot = state?.snapshot;
+  if (!snapshot) throw new Error('Scan a repository before using intended diagrams.');
+  const [remote, localId] = await Promise.all([
+    repositoryRemote(snapshot.root), localCheckoutId(snapshot.root),
+  ]);
+  const anchor = repositoryPackageAnchor(snapshot);
+  return {
+    id:state.repositoryId,
+    name:snapshot.name,
+    snapshotRevision:snapshot.revision,
+    stateRevision:state.stateRevision,
+    localId,
+    ...(remote ? {remote:hash(['repository-origin-v1',remote])} : {}),
+    ...(anchor ? {anchor,anchorKind:'package-layout'} : {}),
+  };
+}
+
 function memberHash(fileIds, filesById) {
   return hash(fileIds.map(id => {
     const file = filesById.get(id);
@@ -338,11 +365,7 @@ export async function buildDesignCatalog(state, { statements = false } = {}) {
   const [remote, localId, sourceContext] = await Promise.all([
     repositoryRemote(snapshot.root), localCheckoutId(snapshot.root), repositorySourceContext(snapshot.root),
   ]);
-  const declaredPackages = (snapshot.packages ?? [])
-    .filter(pkg => pkg.manifestPath)
-    .map(pkg => [pkg.path, pkg.name, pkg.manifestPath])
-    .sort((left, right) => left[0].localeCompare(right[0]));
-  const anchor = declaredPackages.length ? hash(declaredPackages) : null;
+  const anchor = repositoryPackageAnchor(snapshot);
   const analysis = state.agentAnalysis ?? { groups: [], roles: [], relationships: [] };
   const nodes = catalogNodes(snapshot, analysis);
   nodes.push(...externalNodes(snapshot.edges ?? []));

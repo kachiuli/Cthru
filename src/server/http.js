@@ -16,7 +16,7 @@ import { SCANNER_VERSION } from '../scanner-version.js';
 import { confirmPotetoRevision, deliveryPreview, projectMaintenance, projectRulePatch } from './poteto-program.js';
 import { buildAdoptionPlan } from './poteto-adoption.js';
 import { executionPage } from '../design/verification-presentation.js';
-import { buildDesignCatalog, sliceDesignCatalog } from './design-context.js';
+import { buildDesignCatalog, sliceDesignCatalog, diagramRepository } from './design-context.js';
 import { expandCatalogBindings } from '../design/catalog-bindings.js';
 import { designAction } from './design-review.js';
 import { validateDesign } from '../design/document.js';
@@ -265,6 +265,27 @@ export function createApp(workspace, initialError = '', lifecycle = {}) {
           switch (url.pathname) {
             case '/api/review-action':
               return workspace.reviewAction(data);
+            case '/api/diagram-repository':
+            case '/api/diagram-verify': {
+              if (!data.revision || !data.inventoryRevision || !data.stateRevision)
+                throw new Error('Reload analysis to get the current diagram workspace.');
+              const state = workspace.state({summary:true});
+              if (url.pathname === '/api/diagram-repository') return diagramRepository(state);
+              const {verifyDiagram} = await import('./diagram-review.js');
+              await workspace.assertAnalysisInputsCurrent();
+              const report = await verifyDiagram(data.design, state, {confirmRepository:data.confirmRepository});
+              workspace.guard(data);
+              return report;
+            }
+            case '/api/diagram': {
+              if (!data.revision || !data.inventoryRevision || !data.stateRevision)
+                throw new Error('Reload the repository before opening a diagram.');
+              if (data.kind === 'sequence') return { workflows:workspace.diagramWorkflows() };
+              const { sourceDiagrams } = await import('./source-diagrams.js');
+              const result = await sourceDiagrams(workspace.state({summary:true}).snapshot, data);
+              workspace.guard(data);
+              return result;
+            }
             case '/api/change-review': {
               let design;
               if (data.design)
