@@ -1,5 +1,17 @@
 # Cthru verification
 
+## Verifying intended diagrams against a checkout
+
+Started at `aaa8f921152ff9fd1ea95b957f414ad589ca78bb`. Tested the working changes committed as `f1d320f126761a476c6dc7a34c9b6f64cd6a7a87` on Windows.
+
+- `npm run check` passed the build, configured TypeScript boundaries (36 of 107 production modules), 710 Node tests and both Chrome suites. The Windows symlink test skipped for permissions. The full run preceded the final fixes for verification during edits and checkout confirmation across alternatives.
+- After those fixes, `node --test test/diagram*.test.js test/repository-diagrams.test.js` passed 85 tests. `npm run typecheck` and `npm run test:browser-navigation` passed again, including the production build. A deliberately delayed verification response in Chrome was discarded when the proposal changed, and the button worked again.
+- In a separate Chrome walkthrough, I saved a proposal from a temporary Checkout copy and opened it against another copy with matching synthetic origin metadata and newer source. The initial scan matched 2 of 5 checks. Adding the service path and routing `submitOrder` through the service matched 5 of 5, including the preserved direct `readReceipt` import. Running the copy's `check.mjs` separately confirmed order submission, receipt retrieval and missing-ID behavior.
+- Reintroducing the direct submission import reduced the result to 4 of 5. The conflict linked to lines 1 and 12 of the checkout file. I opened current source from the result and confirmed the follow-up listed just that conflict. A separate CLI regression reroutes receipts and checks that only the lost receipt route needs follow-up.
+- Chrome checks included a 390-pixel viewport and a 34-shape synthetic graph where search located a module on page 2. These were local fixtures. No private application, hosted agent or additional model key was used.
+
+Structural matches apply only to the checked paths, imports and supported syntax. Behavioral interpretations and free-text requirements still need independent evidence. Older proposals without individual references can require manual review.
+
 ## Editable intended diagrams
 
 Started at `f7c03e67323e288a43f9c5dbd85c2ee029dcc5f9`. Tested the working changes committed as `128e1be94cfbe4bf6e0037595f029e7f92f30632` on Windows and Node 24.18.1.
@@ -8,7 +20,7 @@ Started at `f7c03e67323e288a43f9c5dbd85c2ee029dcc5f9`. Tested the working change
 - Chrome navigation isolated the Checkout sample's order submission from receipt retrieval, added a service, undid and redid the addition, redirected the selected import and inspected the existing citation. It downloaded editable JSON, reloaded the page, opened the file, checked the direct receipt link and generated the agent prompt. The live route remained unchanged.
 - In a separate Chrome walkthrough, a saved Checkout proposal with a second service-to-storage arrow reopened after restarting both browser and server. The existing import still opened its source. The prompt contained the preservation instruction and source references. The editor page fit a 390-pixel viewport.
 - A local synthetic workspace exercised edits, the Existing toggle and prompt generation for all 11 views. Eight started from scanner diagrams. Data flow, use case and sequence started blank. Changing message order updated the sequence. Tests also cover document validation, rejected imports, external edits, recovery and prompts after source or workspace changes.
-- These checks verify the proposal and handoff. Diagram differences compare the two saved versions. The separate Architecture design workflow performs implementation checks.
+- At this earlier revision, the checks covered the proposal and handoff. The newer verification workflow is recorded above.
 
 ## Repository diagrams
 
