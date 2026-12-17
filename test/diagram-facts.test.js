@@ -391,6 +391,37 @@ test('loops with early exits or a trailing test stay intact instead of showing a
   assert.deepEqual(flow.nodes.filter(n => n.kind === 'activity').map(n => n.evidence[0].startLine), [2,3,4]);
 });
 
+test('a guaranteed exit inside one compact activity step cannot lead to the next statement', () => {
+  const diagrams = extractDiagramFacts({kind:'activity', file:file('exits.ts'), text:`
+    function read(ready: boolean) { switch (ready) { case true: return 1; default: return 2; } failed(); }
+    function save() { try { return 1; } finally { flush(); } failed(); }
+    function cancel() { try { flush(); } finally { throw error; } failed(); }
+    function block() { { return 1; } failed(); }
+    function once() { do { return 1; } while (true); failed(); }
+  `});
+  assert.equal(diagrams.length, 5);
+  for (const diagram of diagrams) {
+    assert.ok(!diagram.nodes.some(n => n.label === 'failed()'), diagram.title);
+    const step = diagram.nodes.find(n => n.kind === 'activity');
+    const end = diagram.nodes.find(n => n.kind === 'end');
+    assert.ok(diagram.edges.some(e => e.source === step.id && e.target === end.id), diagram.title);
+  }
+});
+
+test('compact statements with a possible exit keep the continuation visibly uncertain', () => {
+  const diagrams = extractDiagramFacts({kind:'activity', file:file('uncertain.ts'), text:`
+    function read(key) { switch (key) { case 0: break; default: return; } next(); }
+    function skip(key) { switch (key) { case 0: return; } next(); }
+    function save() { try { throw error; } catch { recover(); } finally { flush(); } next(); }
+    function write() { try { flush(); } finally { if (cancel) return; } next(); }
+  `});
+  assert.equal(diagrams.length, 4);
+  for (const diagram of diagrams) {
+    const next = diagram.nodes.find(n => n.label === 'next()');
+    assert.ok(diagram.edges.some(e => e.target === next.id && e.label === 'May continue'), diagram.title);
+  }
+});
+
 test('activity labels redact URLs and credential-shaped literals', () => {
   const text = [
     'function connect() {',

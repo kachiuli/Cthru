@@ -256,6 +256,48 @@ function canExpandLoop(body) {
   return true;
 }
 
+// Keep compound steps compact. Only remove the successor when every entry
+// into the statement must leave the function, including through finally.
+function compactCompletion(statement, depth = 0) {
+  if (depth > MAX_ACTIVITY_DEPTH) return 'uncertain';
+  const child = node => compactCompletion(node, depth + 1);
+  function sequence(statements) {
+    for (const item of statements) {
+      const outcome = child(item);
+      if (outcome !== 'next') return outcome;
+    }
+    return 'next';
+  }
+  if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return 'exit';
+  if (ts.isBlock(statement)) return sequence(statement.statements);
+  if (ts.isIfStatement(statement)) {
+    const yes = child(statement.thenStatement);
+    const no = statement.elseStatement ? child(statement.elseStatement) : 'next';
+    return yes === no ? yes : 'uncertain';
+  }
+  if (ts.isSwitchStatement(statement)) {
+    const clauses = statement.caseBlock.clauses;
+    if (!clauses.some(ts.isDefaultClause)) return 'uncertain';
+    // A case can also reach a later case's guaranteed exit by falling through.
+    for (let i = clauses.length - 1; i >= 0; i--) {
+      const outcome = sequence(clauses[i].statements);
+      if (outcome === 'uncertain' || (i === clauses.length - 1 && outcome === 'next')) return 'uncertain';
+    }
+    return 'exit';
+  }
+  if (ts.isTryStatement(statement)) {
+    const cleanup = statement.finallyBlock ? child(statement.finallyBlock) : 'next';
+    if (cleanup !== 'next') return cleanup;
+    const body = child(statement.tryBlock);
+    return statement.catchClause && child(statement.catchClause.block) !== body ? 'uncertain' : body;
+  }
+  if (ts.isDoStatement(statement) && child(statement.statement) === 'exit') return 'exit';
+  if (ts.isIterationStatement(statement, false) || ts.isBreakStatement(statement) ||
+      ts.isContinueStatement(statement) || ts.isLabeledStatement(statement) || ts.isWithStatement(statement))
+    return 'uncertain';
+  return 'next';
+}
+
 function activityDiagram(source, entry) {
   const nodes = [];
   const edges = [];
@@ -343,11 +385,13 @@ function activityDiagram(source, entry) {
         evidence:[lines(source, statement)],
       });
       for (const item of current) connect([item.id], id, item.label);
-      if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) {
-        connect([id], end, ts.isThrowStatement(statement) ? 'Error' : '');
+      const completion = compactCompletion(statement);
+      if (completion === 'exit') {
+        const label = ts.isThrowStatement(statement) ? 'Error' : ts.isReturnStatement(statement) ? '' : 'Exit';
+        connect([id], end, label);
         current = [];
       } else {
-        current = [{id,label:''}];
+        current = [{id,label:completion === 'uncertain' ? 'May continue' : ''}];
       }
     }
     return current;
