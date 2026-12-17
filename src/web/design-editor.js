@@ -38,7 +38,7 @@ import { purposeNames, sourcePurpose } from '../source-purpose.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
-const TYPES = ['runtime-import', 'type-import', 'import', 'process', 'worker',
+const TYPES = ['runtime-import', 'type-import', 'import', 'process', 'worker', 'stylesheet',
   'call', 'api', 'event', 'data-access', 'unknown'];
 const AUTHOR_STAGES = ['draft', 'ready', 'implementing'];
 const MODES = ['current', 'proposed', 'changes'];

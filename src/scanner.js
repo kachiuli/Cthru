@@ -15,7 +15,7 @@ import YAML from "yaml";
 import { SCANNER_VERSION } from "./scanner-version.js";
 import { MAX_FILES } from "./scan-options.js";
 import { matchPackageKey } from "./analysis/package-pattern.js";
-import { extensionCandidates, nextStylesheet } from "./analysis/resolution-evidence.js";
+import { extensionCandidates, stylesheetAssociation } from "./analysis/resolution-evidence.js";
 import { needsDependencyReview, unresolvedLiteral } from "./resolution-status.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
@@ -246,6 +246,10 @@ export async function scan(requestedRoot, options = {}) {
   for (const [filePath, references] of referencesByFile) {
     const importerConfig = compilerContextForFile(filePath, config);
     for (const reference of references) {
+      const resolutionFrom = reference.resolutionFrom ?? filePath;
+      const resolutionConfig = resolutionFrom === filePath
+        ? importerConfig
+        : compilerContextForFile(resolutionFrom, config);
       const resolution = reference.computed
         ? {
           to: null,
@@ -254,33 +258,42 @@ export async function scan(requestedRoot, options = {}) {
           configContext: serializableConfigContext(importerConfig),
           reason: "computed-specifier",
         }
+        : reference.resolutionUnavailableReason
+          ? {
+            to: null,
+            status: "unresolved",
+            resolutionKind: "internal-unresolved",
+            configContext: serializableConfigContext(importerConfig),
+            reason: reference.resolutionUnavailableReason,
+          }
         : resolveReference(
           reference.specifier,
-          filePath,
+          resolutionFrom,
           root,
           config,
           knownFiles,
           packageDirectories,
           reference.typeOnly,
-          reference.kind,
+          reference.resolutionMode ?? reference.kind,
           configuredConditions,
           reference.moduleLoad,
           reference.moduleLoadReason,
         );
-      if (["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
+      if (!["dynamic-import-url", "node-entry-url"].includes(reference.moduleLoadReason) &&
+          ["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
           !path.posix.extname(reference.specifier)) {
-        const base = path.posix.join(path.posix.dirname(filePath), reference.specifier);
+        const base = path.posix.join(path.posix.dirname(resolutionFrom), reference.specifier);
         resolution.association = extensionCandidates(base, knownFiles);
       }
       if (resolution.reason === "relative-target-missing") {
-        const expectedBase = path.posix.join(path.posix.dirname(filePath), reference.specifier);
+        const expectedBase = path.posix.join(path.posix.dirname(resolutionFrom), reference.specifier);
         const base = expectedBase.toLowerCase();
         const similar = resolveKnownBaseDetails(base, pathsByCaseFold,
-          importerConfig.config.options.moduleSuffixes?.map(suffix => suffix.toLowerCase()),
+          resolutionConfig.config.options.moduleSuffixes?.map(suffix => suffix.toLowerCase()),
           reference.moduleLoad !== "erased");
         const candidatePaths = similar ? pathsByCaseFold.get(similar.path) : null;
         if (candidatePaths?.length && !resolveKnownBaseDetails(expectedBase, knownFiles,
-          importerConfig.config.options.moduleSuffixes, reference.moduleLoad !== "erased")) {
+          resolutionConfig.config.options.moduleSuffixes, reference.moduleLoad !== "erased")) {
           resolution.reason = "relative-path-case-mismatch";
           resolution.association = { kind: "case-mismatch", candidatePaths };
         }
@@ -319,8 +332,13 @@ export async function scan(requestedRoot, options = {}) {
           {dependencyDeclarationCandidates: resolution.dependencyDeclarationCandidates}),
         ...(resolution.configurationContextIncomplete ? { configurationContextIncomplete: true } : {}),
         bindings: reference.bindings,
-        moduleLoad: reference.moduleLoad,
+        moduleLoad: resolution.resolutionKind === "stylesheet" ? "asset" : reference.moduleLoad,
         moduleLoadReason: reference.moduleLoadReason,
+        ...(reference.resolutionFrom ? { resolutionBase: reference.resolutionFrom } : {}),
+        ...(reference.resolutionMode ? { resolutionMode: reference.resolutionMode } : {}),
+        ...(reference.resolutionUnavailableReason
+          ? { resolutionBaseReason: reference.resolutionUnavailableReason }
+          : {}),
         ...(reference.synthetic ? { synthetic: true } : {}),
       });
     }
@@ -525,8 +543,14 @@ function previousParsedFacts(snapshot) {
       computed: Boolean(edge.computed),
       line: edge.line,
       bindings: edge.bindings ?? [],
-      moduleLoad: edge.moduleLoad,
+      // Reapply asset resolution from the original syntax on every refresh.
+      moduleLoad: edge.moduleLoad === "asset" ? "runtime" : edge.moduleLoad,
       moduleLoadReason: edge.moduleLoadReason,
+      ...(edge.resolutionBase ? { resolutionFrom: edge.resolutionBase } : {}),
+      ...(edge.resolutionMode ? { resolutionMode: edge.resolutionMode } : {}),
+      ...(edge.resolutionBaseReason
+        ? { resolutionUnavailableReason: edge.resolutionBaseReason }
+        : {}),
       ...(edge.synthetic ? { synthetic: true } : {}),
     });
     references.set(edge.from, values);
@@ -1893,14 +1917,28 @@ function extractReferences(sourceFile, compilerContext) {
   const references = [];
   const declarationFile = sourceFile.isDeclarationFile;
   const nonVerbatimLoads = analyzeNonVerbatimImportLoads(sourceFile, compilerContext);
-  const { requireBindings, entryFactories, urlNames, factoryVisible } = collectLoaderBindings(sourceFile);
+  const {
+    entryFactories,
+    urlNames,
+    pathToFileURLNames,
+    factoryVisible,
+    loaderBindingAt,
+  } = collectLoaderBindings(sourceFile);
   const add = (
     node,
     specifier,
     kind,
     typeOnly,
     bindings = [],
-    { computed = false, moduleLoad = "runtime", moduleLoadReason = "runtime-syntax", synthetic = false } = {},
+    {
+      computed = false,
+      moduleLoad = "runtime",
+      moduleLoadReason = "runtime-syntax",
+      synthetic = false,
+      resolutionFrom,
+      resolutionMode,
+      resolutionUnavailableReason,
+    } = {},
   ) => {
     if (typeof specifier !== "string") return;
     references.push({
@@ -1912,6 +1950,9 @@ function extractReferences(sourceFile, compilerContext) {
       moduleLoad,
       moduleLoadReason,
       synthetic,
+      ...(resolutionFrom ? { resolutionFrom } : {}),
+      ...(resolutionMode ? { resolutionMode } : {}),
+      ...(resolutionUnavailableReason ? { resolutionUnavailableReason } : {}),
       line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
     });
   };
@@ -2081,17 +2122,36 @@ function extractReferences(sourceFile, compilerContext) {
       node.arguments.length >= 1
     ) {
       const literal = literalText(node.arguments[0]);
-      add(node, literal ?? node.arguments[0].getText(sourceFile), "dynamic", declarationFile, [], {
-        computed: literal === undefined,
+      const requireResolve = createRequireResolveExpression(
+        node.arguments[0],
+        pathToFileURLNames,
+        factoryVisible,
+        loaderBindingAt,
+      );
+      const relativeUrl = moduleRelativeUrlExpression(node.arguments[0], urlNames, factoryVisible);
+      const urlLiteral = relativeUrl ? literalText(relativeUrl.arguments[0]) : undefined;
+      const moduleRelativeLiteral = isSafeModuleRelativeSpecifier(urlLiteral) ? urlLiteral : undefined;
+      const specifier = literal ?? requireResolve?.literal ?? moduleRelativeLiteral;
+      add(node, specifier ?? node.arguments[0].getText(sourceFile), "dynamic", declarationFile, [], {
+        computed: specifier === undefined,
         moduleLoad: declarationFile ? "erased" : "runtime",
-        moduleLoadReason: declarationFile ? "declaration-file" : "dynamic-import",
+        moduleLoadReason: declarationFile
+          ? "declaration-file"
+          : requireResolve
+            ? "dynamic-import-create-require-resolve"
+            : moduleRelativeLiteral
+              ? "dynamic-import-url"
+              : "dynamic-import",
+        resolutionFrom: requireResolve?.loader.resolutionFrom,
+        resolutionMode: requireResolve ? "require" : undefined,
+        resolutionUnavailableReason: requireResolve?.loader.reason,
       });
     } else if (entryFactories.size && !declarationFile && (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
       ts.isIdentifier(node.expression) && entryFactories.has(node.expression.text) && node.arguments?.length &&
       factoryVisible(node, node.expression.text)) {
       const kind = entryFactories.get(node.expression.text);
       if (ts.isNewExpression(node) === (kind === "worker")) {
-        const argument = node.arguments[0];
+        const argument = ts.skipParentheses(node.arguments[0]);
         const relativeUrl = isModuleRelativeUrl(argument, urlNames) && factoryVisible(argument, argument.expression.text);
         const filename = relativeUrl ? argument.arguments[0] : argument;
         const literal = literalText(filename);
@@ -2100,19 +2160,23 @@ function extractReferences(sourceFile, compilerContext) {
           moduleLoadReason: relativeUrl ? "node-entry-url" : "node-entry-path",
         });
       }
-    } else if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "require" &&
-      node.arguments.length >= 1 &&
-      requireCallIsModuleLoad(node, requireBindings)
-    ) {
-      const literal = literalText(node.arguments[0]);
-      add(node, literal ?? node.arguments[0].getText(sourceFile), "require", declarationFile, [], {
-        computed: literal === undefined,
-        moduleLoad: declarationFile ? "erased" : "runtime",
-        moduleLoadReason: declarationFile ? "declaration-file" : "require-call",
-      });
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.arguments.length >= 1) {
+      const loader = loaderBindingAt(node, node.expression.text);
+      if (loader && ["module", "uncertain-module"].includes(loader.kind)) {
+        const literal = literalText(node.arguments[0]);
+        add(node, literal ?? node.arguments[0].getText(sourceFile), "require", declarationFile, [], {
+          computed: literal === undefined,
+          moduleLoad: declarationFile ? "erased" : "runtime",
+          moduleLoadReason: declarationFile
+            ? "declaration-file"
+            : loader.source === "create-require"
+              ? "create-require-call"
+              : "require-call",
+          resolutionFrom: loader.resolutionFrom,
+          resolutionMode: loader.source === "create-require" ? "require" : undefined,
+          resolutionUnavailableReason: loader.reason,
+        });
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -2128,19 +2192,68 @@ function extractReferences(sourceFile, compilerContext) {
   return references;
 }
 
-function isModuleRelativeUrl(node, urlNames) {
-  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || !urlNames.has(node.expression.text) ||
-      node.arguments?.length !== 2) return false;
-  const base = node.arguments[1];
+function isImportMetaUrl(base) {
   return ts.isPropertyAccessExpression(base) && base.name.text === "url" &&
     ts.isMetaProperty(base.expression) && base.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
     base.expression.name.text === "meta";
+}
+
+function isModuleRelativeUrl(node, urlNames) {
+  return ts.isNewExpression(node) && ts.isIdentifier(node.expression) && urlNames.has(node.expression.text) &&
+    node.arguments?.length === 2 && isImportMetaUrl(ts.skipParentheses(node.arguments[1]));
+}
+
+function moduleRelativeUrlExpression(node, urlNames, factoryVisible) {
+  const value = ts.skipParentheses(node);
+  const candidate = ts.isPropertyAccessExpression(value) && value.name.text === "href"
+    ? ts.skipParentheses(value.expression)
+    : value;
+  return isModuleRelativeUrl(candidate, urlNames)
+    && factoryVisible(candidate, candidate.expression.text)
+    ? candidate
+    : null;
+}
+
+function isSafeModuleRelativeSpecifier(specifier) {
+  return typeof specifier === "string"
+    && (specifier.startsWith("./") || specifier.startsWith("../"))
+    && !/[\\?#%]/.test(specifier);
+}
+
+function createRequireResolveExpression(node, pathToFileURLNames, factoryVisible, loaderBindingAt) {
+  let candidate = ts.skipParentheses(node);
+  let readsHref = false;
+  if (ts.isPropertyAccessExpression(candidate) && candidate.name.text === "href") {
+    readsHref = true;
+    candidate = ts.skipParentheses(candidate.expression);
+  }
+  const wrapped = ts.isCallExpression(candidate) && ts.isIdentifier(candidate.expression)
+    && pathToFileURLNames.has(candidate.expression.text)
+    && factoryVisible(candidate, candidate.expression.text)
+    && candidate.arguments.length === 1
+    && !candidate.questionDotToken;
+  if (wrapped) candidate = ts.skipParentheses(candidate.arguments[0]);
+  else if (readsHref) return null;
+  if (!ts.isCallExpression(candidate) || candidate.arguments.length !== 1
+    || candidate.questionDotToken
+    || !ts.isPropertyAccessExpression(candidate.expression)
+    || candidate.expression.name.text !== "resolve"
+    || candidate.expression.questionDotToken
+    || !ts.isIdentifier(candidate.expression.expression)) return null;
+  const loader = loaderBindingAt(candidate, candidate.expression.expression.text);
+  if (loader?.source !== "create-require") return null;
+  const literal = literalText(ts.skipParentheses(candidate.arguments[0]));
+  // A builtin resolves to its name, not a filename. Wrapping it creates a
+  // working-directory-dependent URL and cannot prove a builtin dependency.
+  if (wrapped && BUILT_INS.has(literal)) return null;
+  return { loader, literal };
 }
 
 function collectLoaderBindings(sourceFile) {
   const bindings = new Map();
   const entryFactories = new Map();
   const urlNames = new Set(["URL"]);
+  const pathToFileURLNames = new Set();
   const createRequireNames = new Set();
   const moduleNamespaces = new Set();
   const factoryImportBindings = new WeakSet();
@@ -2158,6 +2271,7 @@ function collectLoaderBindings(sourceFile) {
         else if (builtin === "child_process" && imported === "fork") entryFactories.set(element.name.text, "process");
         else if (builtin === "worker_threads" && imported === "Worker") entryFactories.set(element.name.text, "worker");
         else if (builtin === "url" && imported === "URL") urlNames.add(element.name.text);
+        else if (builtin === "url" && imported === "pathToFileURL") pathToFileURLNames.add(element.name.text);
         else continue;
         factoryImportBindings.add(element);
       }
@@ -2167,8 +2281,12 @@ function collectLoaderBindings(sourceFile) {
     }
   }
 
-  const add = (scope, kind) => {
-    if (scope && !bindings.has(scope)) bindings.set(scope, kind);
+  const loaderNames = new Set(["require"]);
+  const add = (scope, name, binding) => {
+    if (!scope || !loaderNames.has(name)) return;
+    const scoped = bindings.get(scope) ?? new Map();
+    scoped.set(name, scoped.has(name) ? { kind: "local" } : binding);
+    bindings.set(scope, scoped);
   };
   const variableScope = (node) => {
     if (ts.isCatchClause(node.parent)) return node.parent;
@@ -2176,8 +2294,13 @@ function collectLoaderBindings(sourceFile) {
     const blockScoped = ts.isVariableDeclarationList(list) && Boolean(list.flags & ts.NodeFlags.BlockScoped);
     return enclosingBindingScope(list, blockScoped);
   };
-  const factoryNames = new Set([...createRequireNames, ...moduleNamespaces, ...entryFactories.keys()]);
-  if (entryFactories.size) for (const name of urlNames) factoryNames.add(name);
+  const factoryNames = new Set([
+    ...createRequireNames,
+    ...moduleNamespaces,
+    ...entryFactories.keys(),
+    ...urlNames,
+    ...pathToFileURLNames,
+  ]);
   const factoryShadows = new Map();
   const importClauseFor = (node) => ts.isImportSpecifier(node) ? node.parent.parent : node.parent;
   const addFactoryShadow = (scope, names) => {
@@ -2208,6 +2331,10 @@ function collectLoaderBindings(sourceFile) {
 
   function collectFactoryShadows(node) {
     if (ts.isVariableDeclaration(node)) {
+      // Index only possible loaders. Check their scope again once all
+      // declarations, including later shadows, have been collected.
+      if (ts.isIdentifier(node.name) && createRequireInitializer(node.initializer))
+        loaderNames.add(node.name.text);
       addFactoryShadow(variableScope(node), bindingNames(node.name));
     } else if (ts.isParameter(node)) {
       addFactoryShadow(node.parent, bindingNames(node.name));
@@ -2236,43 +2363,78 @@ function collectLoaderBindings(sourceFile) {
   }
   collectFactoryShadows(sourceFile);
 
+  const sourcePath = path.posix.normalize(sourceFile.fileName.replaceAll("\\", "/"));
+  const createRequireBase = (initializer) => {
+    if (initializer.arguments.length !== 1) return null;
+    const argument = ts.skipParentheses(initializer.arguments[0]);
+    if (isImportMetaUrl(argument)) return sourcePath;
+    const relativeUrl = moduleRelativeUrlExpression(argument, urlNames, factoryVisible);
+    const literal = relativeUrl ? literalText(relativeUrl.arguments[0]) : undefined;
+    if (!isSafeModuleRelativeSpecifier(literal) || /\/(?:\.{1,2})?$/.test(literal)) return null;
+    const candidate = path.posix.normalize(path.posix.join(path.posix.dirname(sourcePath), literal));
+    return !path.posix.isAbsolute(candidate) && candidate !== ".." && !candidate.startsWith("../")
+      ? candidate
+      : null;
+  };
+
   function visit(node) {
-    if (ts.isVariableDeclaration(node) && bindingNames(node.name).includes("require")) {
+    if (ts.isVariableDeclaration(node)) {
       const scope = variableScope(node);
-      const moduleLoader = ts.isIdentifier(node.name)
-        && createRequireInitializer(node.initializer);
-      add(scope, moduleLoader ? "module" : "local");
-    } else if (ts.isParameter(node) && bindingNames(node.name).includes("require")) {
-      add(node.parent, "local");
+      const initializer = ts.isIdentifier(node.name) && createRequireInitializer(node.initializer)
+        ? node.initializer
+        : null;
+      const immutable = ts.isVariableDeclarationList(node.parent)
+        && Boolean(node.parent.flags & ts.NodeFlags.Const);
+      const resolutionFrom = initializer && immutable ? createRequireBase(initializer) : null;
+      const loader = !initializer
+        ? { kind: "local" }
+        : !immutable
+          ? { kind: "uncertain-module", source: "create-require", reason: "create-require-binding-mutable" }
+          : resolutionFrom
+            ? { kind: "module", source: "create-require", resolutionFrom }
+            : { kind: "uncertain-module", source: "create-require", reason: "create-require-base-unavailable" };
+      for (const name of bindingNames(node.name)) add(scope, name, loader);
+    } else if (ts.isParameter(node)) {
+      for (const name of bindingNames(node.name)) add(node.parent, name, { kind: "local" });
     } else if (
       (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))
-      && node.name?.text === "require"
+      && node.name
     ) {
-      add(enclosingBindingScope(node, true), "local");
+      add(enclosingBindingScope(node, true), node.name.text, { kind: "local" });
     } else if (
       (ts.isFunctionExpression(node) || ts.isClassExpression(node))
-      && node.name?.text === "require"
+      && node.name
     ) {
-      add(node, "local");
-    } else if (ts.isCatchClause(node) && node.variableDeclaration?.name
-      && bindingNames(node.variableDeclaration.name).includes("require")) {
-      add(node, "local");
-    } else if (ts.isImportClause(node) && !node.isTypeOnly && node.name?.text === "require") {
-      add(sourceFile, "local");
+      add(node, node.name.text, { kind: "local" });
+    } else if (ts.isImportClause(node) && !node.isTypeOnly && node.name) {
+      add(sourceFile, node.name.text, { kind: "local" });
     } else if (
       (ts.isImportSpecifier(node) || ts.isNamespaceImport(node))
-      && node.name.text === "require"
       && !importClauseFor(node).isTypeOnly
       && (!ts.isImportSpecifier(node) || !node.isTypeOnly)
     ) {
-      add(sourceFile, "local");
-    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && node.name.text === "require") {
-      add(enclosingBindingScope(node, true), "local");
+      add(sourceFile, node.name.text, { kind: "local" });
+    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly) {
+      add(enclosingBindingScope(node, true), node.name.text, { kind: "local" });
     }
     ts.forEachChild(node, visit);
   }
   visit(sourceFile);
-  return { requireBindings: bindings, entryFactories, urlNames, factoryVisible };
+  const loaderBindingAt = (node, name) => {
+    if (!loaderNames.has(name)) return null;
+    for (let current = node.parent; current; current = current.parent) {
+      const binding = bindings.get(current)?.get(name);
+      if (binding) return binding;
+    }
+    return name === "require" ? { kind: "module", source: "commonjs-require" } : null;
+  };
+  return {
+    entryFactories,
+    urlNames,
+    pathToFileURLNames,
+    factoryVisible,
+    loaderBindingAt,
+  };
 }
 
 function enclosingBindingScope(node, blockScoped) {
@@ -2289,14 +2451,6 @@ function enclosingBindingScope(node, blockScoped) {
     )) return current;
   }
   return null;
-}
-
-function requireCallIsModuleLoad(node, bindings) {
-  for (let current = node.parent; current; current = current.parent) {
-    const binding = bindings.get(current);
-    if (binding) return binding === "module";
-  }
-  return true;
 }
 
 function staticImportModuleLoad(node, sourceFile, compilerContext, nonVerbatimLoads) {
@@ -2481,18 +2635,20 @@ function resolveReference(
 ) {
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
-  if (referenceKind === "process" || referenceKind === "worker") {
+  const dynamicUrl = moduleLoadReason === "dynamic-import-url";
+  if (dynamicUrl || referenceKind === "process" || referenceKind === "worker") {
     // An import.meta.url target names an exact file. TypeScript paths and
     // extension substitution do not apply. String paths depend on the caller's cwd.
-    if (moduleLoadReason !== "node-entry-url")
+    if (!dynamicUrl && moduleLoadReason !== "node-entry-url")
       return { to:null, status:"unresolved", resolutionKind:"internal-unresolved", configContext,
         reason:"node-entry-path" };
     const relative = specifier && !/^(?:[a-z][a-z\d+.-]*:|\/)|[\\?#%]/i.test(specifier);
     const candidate = path.posix.join(path.posix.dirname(fromFile), specifier);
     if (relative && knownFiles.get(candidate)?.supported && !isSensitivePath(candidate, root))
-      return { to:candidate, status:"resolved", resolutionKind:"node-entry", configContext };
+      return { to:candidate, status:"resolved", resolutionKind:dynamicUrl ? "module-relative-url" : "node-entry", configContext };
     return { to:null, status:"unresolved", resolutionKind:"relative-unresolved", configContext,
-      reason:relative && !knownFiles.has(candidate) ? "relative-target-missing" : "node-entry-unavailable" };
+      reason:relative && !knownFiles.has(candidate) ? "relative-target-missing" :
+        dynamicUrl ? "module-url-unavailable" : "node-entry-unavailable" };
   }
   if (BUILT_INS.has(specifier)) {
     return { to: null, status: "external", resolutionKind: "builtin", externalKind: "runtime-builtin", configContext };
@@ -2599,10 +2755,13 @@ function resolveReference(
           moduleLoad === "runtime" && exactRelativePath.endsWith(".css")) {
         const importer = packageDetailsForFile(fromFile, packageDirectories);
         const next = preferredDependencyDeclaration(importer.details?.dependencyDeclarations.get("next"));
-        const association = nextStylesheet({
+        const vite = declarationList(importer.details?.dependencyDeclarations.get("vite"));
+        const association = stylesheetAssociation({
           file: fromFile, sourcePath: exactRelativePath, sideEffect:moduleLoadReason === "side-effect-import",
           packagePath: importer.path, manifestPath: importer.details?.manifestPath,
           nextVersion: next?.specifier, configPath: compilerContext.path,
+          viteVersion: vite.length === 1 ? vite[0].specifier : undefined,
+          types: compilerContext.config.options.types,
           plugins: compilerContext.config.options.plugins,
         });
         if (association) return {

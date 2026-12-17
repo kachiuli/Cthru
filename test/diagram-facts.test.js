@@ -27,6 +27,40 @@ test('class diagrams preserve explicit members and heritage with source evidence
   assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
 });
 
+test('UML distinguishes optional members from optional parameters', () => {
+  const [diagram] = extractDiagramFacts({kind:'class', file:file('options.ts'), text:`
+    interface Options {
+      port: number;
+      limit?: number;
+      onReady?(): void;
+      onError?(reason?: string): void;
+    }
+    class Defaults { protected limit?: number; }`});
+  assert.deepEqual(diagram.nodes[0].members, [
+    '+ port: number', '+ limit?: number', '+ onReady?(): void', '+ onError?(reason?: string): void',
+  ]);
+  assert.deepEqual(diagram.nodes[1].members, ['# limit?: number']);
+});
+
+test('UML keeps static ownership, accessors, readonly properties and callable signatures', () => {
+  const [diagram] = extractDiagramFacts({kind:'class', file:file('jobs.ts'), text:`
+    class Job {
+      static run() {}
+      run() {}
+      get ready(): boolean { return true; }
+      set ready(value: boolean) {}
+      private static readonly key = "never-copy-this";
+    }
+    interface Reader {
+      readonly id: number;
+      (value: number): string;
+    }`});
+  assert.deepEqual(diagram.nodes[0].members, [
+    '+ static run()', '+ run()', '+ get ready(): boolean', '+ set ready(value: boolean)', '- static readonly key',
+  ]);
+  assert.deepEqual(diagram.nodes[1].members, ['+ readonly id: number', '+ (value: number): string']);
+});
+
 test('class diagrams distinguish native private members from public and protected members', () => {
   const [js] = extractDiagramFacts({kind:'class', file:file('vault.mjs'), text:`
     export class Vault {
@@ -276,6 +310,23 @@ test('activity diagrams distinguish values, async values and property names at t
   }
 });
 
+test('an omitted for condition repeats until an explicit exit', () => {
+  const [pump, poll, stop, drain] = extractDiagramFacts({kind:'activity', file:file('pump.js'), text:`
+    function pump() { for (;;) { tick(); } finished(); }
+    function poll() { for (;;) { if (bad) throw error; if (ready) return value; continue; } }
+    function stop() { for (;;) { if (done) break; tick(); } finished(); }
+    function drain() { for (; more;) tick(); finished(); }
+  `});
+  assert.deepEqual(pump.nodes.map(n => n.label), ['Start', 'for (;;)', 'tick()']);
+  assert.deepEqual(pump.edges.map(e => e.label), ['', 'Repeat', 'Next iteration']);
+  assert.ok(!poll.edges.some(e => e.label === 'Done'));
+  assert.ok(poll.edges.some(e => e.label === 'No' && e.target === poll.nodes.find(n => n.kind === 'decision').id));
+  assert.equal(poll.edges.filter(e => e.target === poll.nodes.find(n => n.kind === 'end').id).length, 2);
+  assert.match(stop.notes.join(' '), /single steps/);
+  assert.ok(stop.nodes.some(n => n.label === 'finished()'));
+  assert.ok(drain.edges.some(e => e.label === 'Done' && e.target === drain.nodes.find(n => n.label === 'finished()').id));
+});
+
 test('a literal true polling loop has a back edge and no normal exit', () => {
   const [flow] = extractDiagramFacts({kind:'activity', file:file('poll.mjs'), text:`
     export function poll() {
@@ -338,6 +389,38 @@ test('loops with early exits or a trailing test stay intact instead of showing a
   const [flow] = extractDiagramFacts({kind:'activity',file:file('queue.ts'),text});
   assert.deepEqual(flow.nodes.filter(n => n.kind === 'decision').map(n => n.label), ['work']);
   assert.deepEqual(flow.nodes.filter(n => n.kind === 'activity').map(n => n.evidence[0].startLine), [2,3,4]);
+});
+
+test('a guaranteed exit inside one compact activity step cannot lead to the next statement', () => {
+  const diagrams = extractDiagramFacts({kind:'activity', file:file('exits.ts'), text:`
+    function read(ready: boolean) { switch (ready) { case true: return 1; default: return 2; } failed(); }
+    function save() { try { return 1; } finally { flush(); } failed(); }
+    function override() { try { return 1; } finally { if (cancel) return 2; } failed(); }
+    function cancel() { try { flush(); } finally { throw error; } failed(); }
+    function block() { { return 1; } failed(); }
+    function once() { do { return 1; } while (true); failed(); }
+  `});
+  assert.equal(diagrams.length, 6);
+  for (const diagram of diagrams) {
+    assert.ok(!diagram.nodes.some(n => n.label === 'failed()'), diagram.title);
+    const step = diagram.nodes.find(n => n.kind === 'activity');
+    const end = diagram.nodes.find(n => n.kind === 'end');
+    assert.ok(diagram.edges.some(e => e.source === step.id && e.target === end.id), diagram.title);
+  }
+});
+
+test('compact statements with a possible exit keep the continuation visibly uncertain', () => {
+  const diagrams = extractDiagramFacts({kind:'activity', file:file('uncertain.ts'), text:`
+    function read(key) { switch (key) { case 0: break; default: return; } next(); }
+    function skip(key) { switch (key) { case 0: return; } next(); }
+    function save() { try { throw error; } catch { recover(); } finally { flush(); } next(); }
+    function write() { try { flush(); } finally { if (cancel) return; } next(); }
+  `});
+  assert.equal(diagrams.length, 4);
+  for (const diagram of diagrams) {
+    const next = diagram.nodes.find(n => n.label === 'next()');
+    assert.ok(diagram.edges.some(e => e.target === next.id && e.label === 'May continue'), diagram.title);
+  }
 });
 
 test('activity labels redact URLs and credential-shaped literals', () => {

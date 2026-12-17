@@ -56,12 +56,39 @@ test('a scanned project keeps diagram candidates across restart and refuses to d
   await assert.rejects(sourceDiagrams(snapshot,{kind:'class',fileId:file.id}),/changed/);
 });
 
-test('application diagrams omit colocated e2e imports without changing scan or rule scope', async t => {
+test('a direct type-only import rules out projections while its literal union is current', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-state-import-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  await mkdir(project);
+  const types = path.join(project,'states.ts');
+  await writeFile(types,'export type Mode = "a" | "b" | "done";');
+  await writeFile(path.join(project,'demo.ts'), `
+    import type {Mode, Mode as Phase} from "./states.ts";
+    function view(phase: Mode) {switch (phase) {case "a": return "list"; case "b": return "card";}}
+    function next(phase: Phase) {switch (phase) {case "b": return "done";}}
+  `);
+  const {snapshot} = await createWorkspace(path.join(root,'analysis')).scan(project);
+  const read = () => sourceDiagrams(snapshot,{kind:'state',fileId:'file:demo.ts'});
+  const {diagrams} = await read();
+  assert.equal(diagrams.length,1);
+  assert.match(diagrams[0].title,/next/);
+  assert.equal(diagrams[0].edges[0].label,'transitions to');
+  assert.deepEqual(diagrams[0].edges[0].evidence.map(e => e.fileId), ['file:demo.ts','file:states.ts']);
+  await writeFile(types,'export type Mode = string;');
+  const stale = await read();
+  assert.equal(stale.diagrams.length,2);
+  assert.ok(stale.diagrams.every(d => d.edges.every(e => e.label === 'may transition to')));
+});
+
+test('application diagrams omit colocated e2e and fixture imports without changing scan or rule scope', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(),'cthru-diagram-e2e-'));
   t.after(() => rm(root,{recursive:true,force:true}));
   const project = path.join(root,'project');
   const browser = path.join(project,'features','checkout','verification','browser');
   await mkdir(browser,{recursive:true});
+  for (const name of ['fixtures.mjs','service.ts'])
+    await writeFile(path.join(browser,'..',name),'import "../cart.js";');
   await writeFile(path.join(project,'features','checkout','cart.ts'),'export const cart = () => [];\n');
   await writeFile(path.join(browser,'cart.e2e.ts'),[
     'import { test } from "@playwright/test";',
@@ -75,6 +102,10 @@ test('application diagrams omit colocated e2e imports without changing scan or r
   const e2e = snapshot.files.find(file => file.path === 'features/checkout/verification/browser/cart.e2e.ts');
   const testEdge = snapshot.edges.find(edge => edge.sourceId === e2e.id && edge.targetId === cart.id);
   assert.ok(testEdge,'the scanner retains the e2e import');
+  const fixtureEdge = snapshot.edges.find(edge => edge.from.endsWith('verification/fixtures.mjs'));
+  const serviceEdge = snapshot.edges.find(edge => edge.from.endsWith('verification/service.ts'));
+  assert.equal(fixtureEdge.targetId,cart.id);
+  assert.equal(serviceEdge.targetId,cart.id);
 
   const rule = parseRule(`
 id: checkout-sources
@@ -86,16 +117,19 @@ scope:
 rationale: Presentation filters must not change governed files.
 `);
   const evaluation = evaluateRule(snapshot,rule);
-  assert.deepEqual(new Set(evaluation.included),new Set([cart.id,e2e.id]));
+  assert.deepEqual(new Set(evaluation.included),new Set([cart.id,e2e.id,fixtureEdge.sourceId,serviceEdge.sourceId]));
 
   const idx = buildIndex(snapshot);
   const scope = new Set(evaluation.included);
   const application = structuralDiagram('component',{snapshot},idx,scope);
   assert.ok(application.nodes.some(node => node.path === cart.path));
   assert.ok(!application.edges.some(edge => edge.refs.includes(testEdge)));
+  assert.ok(!application.edges.some(edge => edge.refs.includes(fixtureEdge)));
+  assert.ok(application.edges.some(edge => edge.refs.includes(serviceEdge)));
 
   const withSupport = structuralDiagram('component',{snapshot},idx,scope,true);
   assert.ok(withSupport.edges.some(edge => edge.refs.includes(testEdge)));
+  assert.ok(withSupport.edges.some(edge => edge.refs.includes(fixtureEdge)));
   assert.equal(snapshot.edges.find(edge => edge.id === testEdge.id),testEdge);
   assert.deepEqual(evaluateRule(snapshot,rule).included, evaluation.included);
 });

@@ -351,7 +351,7 @@ export function edgeLabel(e) {
 }
 
 export function moduleLoadLabel(edge) {
-  if (edge.resolutionKind === 'stylesheet') return 'Bundled stylesheet';
+  if (edge.resolutionKind === 'stylesheet') return 'Stylesheet path only';
   if (isNodeEntry(edge.kind)) return 'Runtime launch';
   return ({
     runtime: 'Runtime load',

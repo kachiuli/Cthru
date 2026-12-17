@@ -38,7 +38,7 @@ export interface StructuralEdgeRecord extends DependencyReference {
   conditionContext?: {selectionCertain?: boolean};
   configurationContextIncomplete?: boolean;
   dependencyDeclarationCandidates?: Array<{manifestPath?: string}>;
-  moduleLoad?: 'runtime' | 'erased' | 'uncertain';
+  moduleLoad?: 'runtime' | 'erased' | 'uncertain' | 'asset';
   reason?: string;
   [key: string]: unknown;
 }

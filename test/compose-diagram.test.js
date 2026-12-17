@@ -5,6 +5,44 @@ import {extractDiagramFacts} from '../src/analysis/diagram-facts.js';
 
 const file = {id:'file:compose.yaml', path:'compose.yaml'};
 
+test('Compose deployment diagrams resolve direct service aliases with source evidence', () => {
+  const text = [
+    'x-template: &app',
+    '  image: example',
+    '  depends_on: [db]',
+    'services:',
+    '  db: { image: example }',
+    '  api: *app',
+    '  worker:',
+    '    <<: *app',
+  ].join('\n');
+
+  const [diagram] = extractDiagramFacts({kind:'deployment', file, text});
+
+  assert.deepEqual(diagram.edges.map(edge => [edge.source, edge.target]), [
+    ['service:api', 'service:db'],
+    ['service:worker', 'service:db'],
+  ]);
+  assert.deepEqual(diagram.edges.map(edge => edge.evidence.map(item => item.startLine)), [
+    [3, 6],
+    [3, 8],
+  ]);
+});
+
+test('Compose deployment diagrams report unsafe direct service aliases as uncertain', () => {
+  const text = [
+    'x-invalid: &invalid not-a-service-map',
+    'services:',
+    '  db: { image: example }',
+    '  api: *invalid',
+  ].join('\n');
+
+  const [diagram] = extractDiagramFacts({kind:'deployment', file, text});
+
+  assert.deepEqual(diagram.edges, []);
+  assert.match(diagram.notes.join(' '), /service mappings could not be resolved safely.*api/i);
+});
+
 test('Compose deployment diagrams resolve inherited depends_on while preserving direct declarations and overrides', () => {
   const text = [
     'x-app: &app',
