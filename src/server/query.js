@@ -200,6 +200,7 @@ function edgeItem(edge) {
     typeOnly: Boolean(edge.typeOnly),
     moduleLoad: edge.moduleLoad ?? null,
     moduleLoadReason: edge.moduleLoadReason ?? null,
+    ...(edge.resolutionMode && {resolutionMode:edge.resolutionMode, resolutionBase:edge.resolutionBase ?? null}),
     line: edge.line,
     resolutionKind: edge.resolutionKind,
     externalKind: edge.externalKind ?? null,

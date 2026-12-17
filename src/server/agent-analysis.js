@@ -1999,6 +1999,11 @@ function compactSelection(selected, files) {
         typeOnly: Boolean(selected.edge.typeOnly),
         moduleLoad: selected.edge.moduleLoad,
         moduleLoadReason: selected.edge.moduleLoadReason,
+        ...(selected.edge.resolutionMode && {
+          resolutionMode: selected.edge.resolutionMode,
+          resolutionBase: selected.edge.resolutionBase ?? null,
+          resolutionBaseReason: selected.edge.resolutionBaseReason,
+        }),
       },
     };
   }

@@ -767,6 +767,8 @@ function structuralFacts(item, idx, view, subjects) {
       row("Kind", edgeLabel(record)) +
         row("Module load", moduleLoadLabel(record)) +
         (record.moduleLoadReason ? row("Load evidence", words(record.moduleLoadReason)) : "") +
+        (record.resolutionMode === "require" ? row("CommonJS resolution base", record.resolutionBase || "Unverified") : "") +
+        (record.moduleLoadReason === "dynamic-import-url" ? row("URL base", "This module’s import.meta.url") : "") +
         row("Resolution", record.resolution) +
         (record.externalKind ? row("External classification", words(record.externalKind)) : "") +
         (record.resolutionKind ? row("Resolution method", words(record.resolutionKind)) : "") +
