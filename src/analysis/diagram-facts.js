@@ -368,8 +368,64 @@ function literalValue(node) {
   return value;
 }
 
+function stateTypeDeclarations(sourceFile) {
+  const declarations = new Map();
+  for (const statement of sourceFile.statements.slice(0, MAX_AST_VISITS)) {
+    if (!ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement)) continue;
+    const name = statement.name.text;
+    declarations.set(name, declarations.has(name) ? null : statement);
+  }
+  return declarations;
+}
+
+function stateKey(node) {
+  const value = literalValue(node);
+  if (value === null) return null;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return 'string:' + value;
+  return node.kind + ':' + value;
+}
+
+// Only use closed, local parameter types to rule out inferred transitions.
+// Unresolved, recursive or open types leave the existing heuristic in place.
+function stateSwitchDomain(expression, entry, declarations) {
+  const value = ts.skipParentheses(expression);
+  const property = ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+  const subject = property === undefined ? value : value.expression;
+  if (!ts.isIdentifier(subject)) return null;
+  const owner = entry.body.parent;
+  const parameter = owner.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === subject.text);
+  const values = new Set();
+  let visits = 0;
+  function collect(type, field, depth = 0) {
+    if (!type || depth > 12 || ++visits > MAX_NODES * 4) return false;
+    if (ts.isParenthesizedTypeNode(type)) return collect(type.type, field, depth + 1);
+    if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+      const name = type.typeName.text;
+      const declaration = declarations.get(name);
+      if (!declaration || declaration.typeParameters || type.typeArguments ||
+          owner.typeParameters?.some(p => p.name.text === name)) return false;
+      const target = ts.isTypeAliasDeclaration(declaration) ? declaration.type : declaration;
+      return collect(target, field, depth + 1);
+    }
+    if (field !== undefined) {
+      if (!ts.isTypeLiteralNode(type) && !ts.isInterfaceDeclaration(type)) return false;
+      const matches = type.members.filter(m => ts.isPropertySignature(m) &&
+        (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) && m.name.text === field);
+      return matches.length === 1 && collect(matches[0].type, undefined, depth + 1);
+    }
+    if (ts.isUnionTypeNode(type)) return type.types.every(t => collect(t, undefined, depth + 1));
+    if (!ts.isLiteralTypeNode(type)) return false;
+    const key = stateKey(type.literal);
+    if (key === null) return false;
+    values.add(key);
+    return values.size <= MAX_NODES;
+  }
+  return collect(parameter?.type, property) ? values : null;
+}
+
 function stateDiagrams(source, symbolId) {
   const diagrams = [];
+  const typeDeclarations = stateTypeDeclarations(source.ast);
   for (const entry of functionEntries(source).filter(item => !symbolId || item.symbol?.id === symbolId)) {
     if (diagrams.length >= MAX_DIAGRAMS) break;
     const pending = [entry.body];
@@ -394,8 +450,9 @@ function stateDiagrams(source, symbolId) {
         /(?:Kind|Type|Discriminant)$/.test(selected);
       const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
       if (clauses.length > MAX_NODES) continue;
+      const switchDomain = stateSwitchDomain(node.expression, entry, typeDeclarations);
       const caseLabels = new Set(clauses
-        .map(clause => literalValue(clause.expression))
+        .map(clause => stateKey(clause.expression))
         .filter(value => value !== null));
       const states = new Map();
       const transitions = [];
@@ -416,7 +473,9 @@ function stateDiagrams(source, symbolId) {
           let basis = 'extracted';
           if (ts.isReturnStatement(statement) && statement.expression) {
             const returned = literalValue(statement.expression);
-            if (returned !== null && (stateCue || caseLabels.has(returned))) {
+            const key = stateKey(statement.expression);
+            if (returned !== null && (caseLabels.has(key) ||
+                (stateCue && (!switchDomain || switchDomain.has(key))))) {
               target = returned;
               basis = 'inferred';
               inferredReturns = true;
@@ -426,7 +485,7 @@ function stateDiagrams(source, symbolId) {
               statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
               statement.expression.left.getText(source.ast) === expression) {
             const assigned = literalValue(statement.expression.right);
-            if (assigned !== null && (stateCue || discriminator || caseLabels.has(assigned))) target = assigned;
+            if (assigned !== null && (stateCue || discriminator || caseLabels.has(stateKey(statement.expression.right)))) target = assigned;
           }
           if (target !== null) transitions.push({
             id:`transition:${transitions.length}`,

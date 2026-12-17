@@ -77,6 +77,74 @@ test('state diagrams require explicit literal case transitions', () => {
   assert.deepEqual(diagram.edges.map(edge => edge.basis), ['inferred','extracted']);
 });
 
+test('state diagrams suppress inferred returns outside a closed switched-property domain', () => {
+  const text = [
+    'type Mode = "a" | "b";',
+    'type View = "card" | "list";',
+    'function viewFor(m: { phase: Mode }): View {',
+    '  switch (m.phase) {',
+    '    case "a": return "card";',
+    '    case "b": return "list";',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(extractDiagramFacts({kind:'state', file:file('src/view.ts'), text}), []);
+});
+
+test('state diagrams use interface property unions as contradictory transition evidence', () => {
+  const text = [
+    'type Phase = "idle" | "running";',
+    'interface Model { phase: Phase }',
+    'function labelFor(model: Model) {',
+    '  switch (model.phase) {',
+    '    case "idle": return "Waiting";',
+    '    case "running": return "In progress";',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(extractDiagramFacts({kind:'state', file:file('src/model.ts'), text}), []);
+});
+
+test('state diagrams resolve named object annotations on arrow-function parameters', () => {
+  const text = [
+    'type Phase = "open" | "closed";',
+    'type Model = { phase: Phase };',
+    'const iconFor = (model: Model) => {',
+    '  switch (model.phase) {',
+    '    case "open": return "expanded";',
+    '    case "closed": return "collapsed";',
+    '  }',
+    '};',
+  ].join('\n');
+  assert.deepEqual(extractDiagramFacts({kind:'state', file:file('src/icon.ts'), text}), []);
+});
+
+test('numeric states do not become string display labels with the same spelling', () => {
+  const text = `function label(phase: 1 | 2) {
+    switch (phase) { case 1: return "1"; case 2: return "2"; }
+  }`;
+  assert.deepEqual(extractDiagramFacts({kind:'state', file:file('labels.ts'), text}), []);
+});
+
+test('closed state unions keep matching returns, terminal states and explicit mutations', () => {
+  const text = [
+    'type Phase = "idle" | "running" | "done" | "failed";',
+    'function next(phase: Phase) {',
+    '  switch (phase) {',
+    '    case "idle": return "running";',
+    '    case "running": return "done";',
+    '    case "failed": phase = "archived"; break;',
+    '  }',
+    '}',
+  ].join('\n');
+  const [diagram] = extractDiagramFacts({kind:'state', file:file('src/phase.ts'), text});
+  assert.deepEqual(diagram.edges.map(edge => [edge.source, edge.target, edge.basis]), [
+    ['state:idle','state:running','inferred'],
+    ['state:running','state:done','inferred'],
+    ['state:failed','state:archived','extracted'],
+  ]);
+});
+
 test('message formatters on event discriminators do not create state machines', () => {
   const text = `
     function label(event) {
