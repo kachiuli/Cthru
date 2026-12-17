@@ -115,7 +115,7 @@ export function mountDiagrams(host, options) {
     const files = scope();
     sourceList = view.snapshot.files.filter(file => (!files || files.has(file.id)) && diagramSource(kind,file));
     if (!currentFile()) s.fileId = (sourceList.find(file => file.id === selected.file?.id) ??
-      sourceList.find(file => sourcePurpose(file.path) === 'application') ?? sourceList[0])?.id;
+      sourceList.find(file => (file.purpose ?? sourcePurpose(file.path)) === 'application') ?? sourceList[0])?.id;
     const file = currentFile();
     host.innerHTML = toolbar() + `<div class="dg-subhead">${esc(diagramTypes[kind][1])}</div>
       ${file ? `<div class="dg-files"><label>Source file <select id="diagram-file"></select></label>

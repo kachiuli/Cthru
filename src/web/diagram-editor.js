@@ -55,7 +55,7 @@ function itemForm(showDialog, doc, edge, item, selectedId, apply) {
   const collection = edge ? edges : nodes;
   const type = edge ? sequence ? 'message' : 'arrow' : 'shape';
   const choices = new Set(kinds[doc.existing.kind][edge ? 1 : 0].split(' '));
-  if (edge && structural) choices.add('process').add('worker');
+  if (edge && structural) choices.add('process').add('worker').add('stylesheet');
   if (item) choices.add(item.kind);
   const labels = diagramLabels(nodes);
   const endpoints = id => nodes.map(n => option(n.id, labels.get(n.id), id)).join('');

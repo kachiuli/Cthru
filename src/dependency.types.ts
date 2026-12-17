@@ -27,6 +27,7 @@ export interface DependencyReference {
   sourceId?: string | null;
   targetId?: string | null;
   sourcePath?: string;
+  purpose?: string;
   targetPath?: string;
   sourceHash?: string;
   targetHash?: string;

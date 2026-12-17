@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {scanRepository} from '../src/analysis/scanner.js';
 
 import { sourcePurpose } from '../src/source-purpose.js';
 import { queryWorkspace } from '../src/server/query.js';
@@ -20,6 +24,27 @@ test('classifies colocated end-to-end specs as tests without hiding ordinary sou
   }
   assert.equal(sourcePurpose('features/checkout/e2e-client.ts'), 'application');
   assert.equal(sourcePurpose('features/checkout/cart.ts'), 'application');
+});
+
+test('an offline review cycle stays out of application views until production imports its helper', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-offline-review-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const folder = path.join(root,'modules/demo/verification');
+  await mkdir(folder,{recursive:true});
+  await writeFile(path.join(folder,'review-driver.mjs'),'export * from "./privacy.mjs";');
+  await writeFile(path.join(folder,'privacy.mjs'),'export const review = () => import("./review-driver.mjs");');
+  const state = {snapshot:await scanRepository(root),agentAnalysis:{groups:[],roles:[],relationships:[],assessments:[]},rules:[]};
+  const edges = purpose => queryWorkspace(state,{collection:'edges',purpose}).items;
+  assert.equal(edges('application').length,0);
+  assert.equal(edges('tests').length,2);
+  assert.equal(state.snapshot.edges.length,2);
+  const diagram = support => structuralDiagram('component',state,buildIndex(state.snapshot),null,support);
+  assert.equal(diagram(false).edges.length,0);
+  assert.equal(diagram(true).edges.length,2);
+
+  await writeFile(path.join(root,'app.mjs'),'import "./modules/demo/verification/privacy.mjs";');
+  state.snapshot = await scanRepository(root,{previousSnapshot:state.snapshot});
+  assert.deepEqual(edges('application').map(e => e.sourcePath).sort(),['app.mjs','modules/demo/verification/privacy.mjs']);
 });
 
 test('verification drivers and checks stay out of the application dependency view', () => {

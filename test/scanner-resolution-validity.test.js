@@ -9,6 +9,7 @@ import { resolutionSummary } from "../src/resolution-status.js";
 import { evaluateRule, parseRule } from "../src/server/rules.js";
 import { buildDesignCatalog } from "../src/server/design-context.js";
 import { buildIndex } from "../src/web/items.js";
+import { structuralDiagram } from "../src/web/diagram-model.js";
 import { inspector } from "../src/web/inspector.js";
 import { dependencyTypeLabel } from "../src/dependency-description.js";
 
@@ -261,7 +262,10 @@ test("an explicit Next app maps existing CSS resources without certifying ordina
     assert.equal(style.association.kind, "next-css");
     assert.equal(style.association.manifestPath, "package.json");
     assert.equal(style.association.configPath, "tsconfig.json");
-    assert.equal(snapshot.files.find(file => file.id === style.targetId).analysisStatus,"unsupported");
+    const file = snapshot.files.find(file => file.id === style.targetId);
+    assert.equal(file.analysisStatus,"css-imports-only");
+    assert.equal(file.analysisComplete,false);
+    assert.equal(file.supported,false, "a stylesheet is not a parsed JavaScript module");
   }
   assert.equal(snapshot.coverage.stylesheetReferences,2);
   assert.equal(edge("./gone.module.css").targetId,null);
@@ -344,6 +348,116 @@ check: {kind: forbid-import, targets: [screen.css]}`);
   }
   await write(root,"tsconfig.json",JSON.stringify({extends:"./absent.json",compilerOptions:config}));
   assert.equal((await scanRepository(root)).coverage.stylesheetReferences,0);
+});
+
+test("a Vite workspace stylesheet retains the public export and loader evidence across refresh", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-export-css-"));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const manifest = {workspaces:["packages/*"], dependencies:{"@demo/ui":"workspace:*"}};
+  const enableVite = () => write(root,"package.json",JSON.stringify({...manifest,devDependencies:{vite:"^8.3.6"}}));
+  await enableVite();
+  await write(root,"tsconfig.json",JSON.stringify({compilerOptions:{
+    module:"ESNext",moduleResolution:"Bundler",types:["vite/client"],
+  }}));
+  await write(root,"packages/ui/package.json",JSON.stringify({name:"@demo/ui",exports:{
+    "./style.css":"./style.css", "./gone.css":"./missing.css",
+    "./custom.css":"./custom.scss", "./upper.CSS":"./upper.CSS",
+  }}));
+  await write(root,"main.ts",[
+    'import "./a.css";','import "@demo/ui/style.css";','import "@demo/ui/gone.css";',
+    'import "@demo/ui/custom.css";', 'import "@demo/ui/upper.CSS";',
+  ].join("\n"));
+  await write(root,"packages/ui/style.css","body {}");
+  await write(root,"packages/ui/upper.CSS","body {}");
+  await write(root,"packages/ui/custom.scss","body {}");
+  await write(root,"a.css","");
+  const snapshot = await scanRepository(root);
+  const exported = scan => scan.edges.find(e => e.specifier === "@demo/ui/style.css");
+  const style = exported(snapshot);
+  assert.equal(style.to,"packages/ui/style.css");
+  assert.equal(style.moduleLoad,"asset");
+  assert.equal(style.resolutionKind,"stylesheet");
+  assert.equal(style.association.exportTarget,"./style.css");
+  assert.equal(style.workspaceDeclaration.targetPackageName,"@demo/ui");
+  assert.equal(style.dependencyDeclaration.specifier,"workspace:*");
+  assert.equal(snapshot.coverage.stylesheetReferences,2);
+  assert.equal(snapshot.edges.find(e => e.specifier.endsWith("/gone.css")).resolution,"unresolved");
+  for (const requested of ["@demo/ui/custom.css","@demo/ui/upper.CSS"]) {
+    const unverified = snapshot.edges.find(e => e.specifier === requested);
+    assert.equal(unverified.moduleLoad,"uncertain");
+    assert.equal(unverified.resolution,"unresolved");
+  }
+  const view = {snapshot,rules:[],agentAnalysis:{groups:[],roles:[],relationships:[],assessments:[]}};
+  const idx = buildIndex(snapshot,view.agentAnalysis);
+  const html = inspector(view,idx.getAny(style.id),idx);
+  assert.match(html,/Vite declaration/);
+  assert.match(html,/Public export/);
+  assert.doesNotMatch(html,/Runtime import/);
+
+  await write(root,"package.json",JSON.stringify(manifest));
+  const unknown = await scanRepository(root,{previousSnapshot:snapshot});
+  assert.equal(exported(unknown).resolution,"unresolved");
+  assert.equal(exported(unknown).reason,"unsupported-asset-reference");
+  assert.equal(exported(unknown).moduleLoad,"uncertain");
+  assert.equal(exported(unknown).association.exportTarget,"./style.css");
+  await enableVite();
+  assert.deepEqual(exported(await scanRepository(root,{previousSnapshot:unknown})),style);
+});
+
+test("reachable CSS imports keep line evidence, stop at cycles and never become executable imports", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-css-chain-"));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  await write(root,"package.json",JSON.stringify({devDependencies:{vite:"^8.3.6"}}));
+  await write(root,"tsconfig.json",JSON.stringify({compilerOptions:{
+    module:"ESNext",moduleResolution:"Bundler",types:["vite/client"],
+  }}));
+  await write(root,"main.ts",'import "./a.css";');
+  await write(root,"a.css",[
+    '/* @import "./hidden.css"; */',
+    '@import "https://example.org/no.css";',
+    '@import url("./url.css");',
+    "@import './styles/b.css';",
+    'a { content: \'@import "./hidden.css";\' }',
+  ].join("\r\n"));
+  await write(root,"styles/b.css",'@import "../a.css";\n@import "./missing.css";');
+  await write(root,"hidden.css",'@import "./a.css";');
+  await write(root,"url.css","");
+  const snapshot = await scanRepository(root);
+  assert.deepEqual(snapshot.edges.map(e => [e.from,e.line,e.to,e.moduleLoad]).sort(),[
+    ["a.css",4,"styles/b.css","asset"],["main.ts",1,"a.css","asset"],
+    ["styles/b.css",1,"a.css","asset"],["styles/b.css",2,null,"asset"],
+  ]);
+  const link = snapshot.edges.find(e => e.from === "a.css");
+  assert.equal(link.specifier,"./styles/b.css");
+  assert.equal(link.resolutionKind,"stylesheet");
+  assert.equal(link.association.transformVerified,false);
+  assert.equal(snapshot.coverage.unresolvedLiterals,1);
+  assert.equal(snapshot.coverage.stylesheetReferences,3);
+  assert.equal(snapshot.coverage.stylesheetImportFiles,2);
+  assert.equal(snapshot.coverage.parsedFiles,1);
+  assert.match(resolutionSummary(snapshot),/partial CSS/i);
+  const view = {snapshot,rules:[],agentAnalysis:{groups:[],roles:[],relationships:[],assessments:[]}};
+  const idx = buildIndex(snapshot,view.agentAnalysis);
+  const missing = snapshot.edges.find(e => !e.to);
+  const diagram = structuralDiagram("component",view,idx,null);
+  assert.ok(diagram.edges.some(edge => edge.kind === "stylesheet" && edge.refs.includes(link)));
+  assert.match(inspector(view,idx.getAny(link.sourceId),idx),/Partial CSS/);
+  const evidence = inspector(view,idx.getAny(missing.id),idx);
+  assert.match(evidence,/Stylesheet import/);
+  assert.doesNotMatch(evidence,/Runtime load/);
+  assert.deepEqual((await scanRepository(root,{previousSnapshot:snapshot})).edges,snapshot.edges);
+  for (const options of [{scope:["**/*.ts"]},{maxTotalAnalyzedBytes:24}]) {
+    const limited = await scanRepository(root,options);
+    assert.equal(limited.edges.length,1);
+    assert.equal(limited.coverage.skippedStylesheets,1);
+    assert.equal(limited.dependencyResolutionComplete,false);
+    const catalog = await buildDesignCatalog({...view,snapshot:limited});
+    assert.equal(catalog.nodes.find(node => node.id === "repository").analysisComplete,false);
+  }
+  await write(root,"package.json","{}");
+  const unknown = await scanRepository(root,{previousSnapshot:snapshot});
+  assert.equal(unknown.edges.length,1);
+  assert.equal(unknown.edges[0].to,null);
 });
 
 test("Vite raw and URL queries associate existing relative assets without certifying a loader", async t => {

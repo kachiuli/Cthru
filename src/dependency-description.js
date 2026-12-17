@@ -253,7 +253,7 @@ export function dependencyBundleCountExplanation(references = []) {
  * the original source statement.
  * @param {(DependencyReference & {selectionId?:string})[]} references */
 export function dependencyReferenceGroups(references = []) {
-  /** @type {Map<string, {key:string, label:string, sourcePath:string, referenceIds:string[], statements:{key:string, label:string, referenceIds:string[]}[]}>} */
+  /** @type {Map<string, {key:string, label:string, sourcePath:string, purpose?:string, referenceIds:string[], statements:{key:string, label:string, referenceIds:string[]}[]}>} */
   const files = new Map();
   const byStatement = new Map();
   const seen = new Set();
@@ -262,6 +262,7 @@ export function dependencyReferenceGroups(references = []) {
     const fileKey = reference.sourcePath ?? reference.path ?? reference.sourceId ?? `unknown:${statementKey}`;
     const file = files.get(fileKey) ?? {
       key: fileKey, label: reference.sourcePath ?? reference.path ?? reference.sourceId ?? 'Unknown source',
+      ...(reference.purpose && {purpose:reference.purpose}),
       sourcePath: reference.sourcePath ?? reference.path ?? '', referenceIds: [], statements: [],
     };
     if (!files.has(fileKey)) files.set(fileKey, file);

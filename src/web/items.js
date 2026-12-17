@@ -246,7 +246,9 @@ export function buildIndex(s, analysis = {}) {
       'file',
       f.id,
       basename(f.path),
-      !f.supported ? 'Inventory only' : testFile(f.path) ? 'Test file' :
+      f.analysisStatus === 'css-imports-only' ? 'CSS imports only' :
+        f.analysisStatus === 'css-imports-limited' ? 'CSS scan limited' :
+        !f.supported ? 'Inventory only' : testFile(f.path) ? 'Test file' :
         /^check\.[cm]?[jt]s$/i.test(f.path) ? 'Check script' : words(f.language),
       f.supported ? 'file-code-2' : 'file-text',
       f.supported ? 'blue' : 'slate',
@@ -292,6 +294,7 @@ export function buildIndex(s, analysis = {}) {
   }
   const get = (kind, id) => items.get(kind + ':' + id);
   const getAny = (id) => byId.get(id);
+  const snapshotFiles = createFilesForNode(s, analysis);
   const addSymbols = (fileId, symbols) => {
     const file = files.get(fileId);
     if (!file) return [];
@@ -328,7 +331,11 @@ export function buildIndex(s, analysis = {}) {
     getAny,
     addSymbols,
     declarationChildren: (id) => nestedDeclarations.get(id) ?? [],
-    filesForNode: createFilesForNode(s, analysis),
+    // Declarations can arrive after the compact snapshot built its scope index.
+    filesForNode(id) {
+      const symbol = get('symbol', id);
+      return symbol ? [symbol.file.id] : snapshotFiles(id);
+    },
     physicalChildren,
     physicalForPath,
     root: get('repository', 'repository'),
@@ -336,7 +343,7 @@ export function buildIndex(s, analysis = {}) {
 }
 
 export function edgeLabel(e) {
-  if (e.resolutionKind === 'stylesheet') return 'Stylesheet import';
+  if (e.moduleLoad === 'asset' || e.resolutionKind === 'stylesheet') return 'Stylesheet import';
   if (isNodeEntry(e.kind)) return dependencyTypeLabel(e);
   const syntax = ({
     're-export': 're-export',
@@ -352,6 +359,7 @@ export function edgeLabel(e) {
 
 export function moduleLoadLabel(edge) {
   if (edge.resolutionKind === 'stylesheet') return 'Stylesheet path only';
+  if (edge.moduleLoad === 'asset') return 'Stylesheet path unresolved';
   if (isNodeEntry(edge.kind)) return 'Runtime launch';
   return ({
     runtime: 'Runtime load',

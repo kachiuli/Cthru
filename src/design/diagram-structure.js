@@ -1,7 +1,7 @@
 import {dependencyBindingNames,isNodeEntry} from '../dependency-description.js';
 
 const STRUCTURAL_KINDS = new Set([
-  'import','type','re-export','dynamic-import','require','process','worker','uncertain',
+  'import','type','re-export','dynamic-import','require','process','worker','uncertain','stylesheet',
 ]);
 
 function incomplete(snapshot) {
@@ -120,6 +120,7 @@ function endpointMatches(edge,side,node,indexes) {
 }
 
 function kindMatches(kind,edge) {
+  if (kind === 'stylesheet') return edge.moduleLoad === 'asset';
   if (kind === 'type') return Boolean(edge.typeOnly || edge.moduleLoad === 'erased');
   if (kind === 're-export') return edge.kind === 're-export' && edge.moduleLoad === 'runtime' && !edge.typeOnly;
   if (kind === 'dynamic-import' || kind === 'require' || isNodeEntry(kind))

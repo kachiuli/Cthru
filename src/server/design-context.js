@@ -137,8 +137,9 @@ function membershipFingerprint(fileIds) {
 function memberCompleteness(fileIds, filesById) {
   const files = fileIds.map(id => filesById.get(id)).filter(Boolean);
   const missing = fileIds.length - files.length;
-  const incomplete = files.filter(file => file.supported && file.analysisComplete !== true);
-  const unsupported = files.filter(file => !file.supported);
+  const incomplete = files.filter(file => (file.supported || file.analysisStatus?.startsWith('css-imports-')) &&
+    file.analysisComplete !== true);
+  const unsupported = files.filter(file => !file.supported && !file.analysisStatus?.startsWith('css-imports-'));
   return {
     analysisComplete: incomplete.length === 0 && missing === 0,
     dependenciesConfigComplete: files.every(file => !file.supported || file.dependenciesConfigComplete !== false) && missing === 0,
@@ -272,6 +273,7 @@ function catalogReferences(snapshot, analysis, nodes) {
       sourceId: edge.sourceId,
       targetId: edge.targetId ?? (edge.resolution === 'external' && edge.specifier ? 'external:' + edge.specifier : null),
       type: dependencyType(edge),
+      ...(edge.purpose && {purpose:edge.purpose}),
       kind: edge.kind,
       specifier: edge.specifier,
       line: edge.line,

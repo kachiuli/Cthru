@@ -141,7 +141,7 @@ function dependencyComparison(item, idx, comparisonPlan) {
   const summary = `${first}–${last} of ${matched.length} matching · ${rows.length} total`;
   const allGroups = dependencyReferenceGroups(entries);
   const purposes = Object.entries(allGroups.reduce((counts, file) => {
-    const purpose = sourcePurpose(file.sourcePath);
+    const purpose = file.purpose ?? sourcePurpose(file.sourcePath);
     counts[purpose] = (counts[purpose] ?? 0) + 1;
     return counts;
   }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()} source file${count === 1 ? '' : 's'}`).join(' · ');
@@ -167,7 +167,7 @@ function dependencyComparison(item, idx, comparisonPlan) {
       } : null;
     },
     evidenceHtml: row => {
-      const purpose = purposeNames[sourcePurpose(row.reference.sourcePath ?? row.reference.path)];
+      const purpose = purposeNames[row.reference.purpose ?? sourcePurpose(row.reference.sourcePath ?? row.reference.path)];
       const context = `<small class="dependency-purpose">${esc(purpose)} source</small>`;
       if (row.reference.evidence?.length)
         return context + '<div class="dependency-source">' + evidenceList(row.reference.evidence, idx) + '</div>';
@@ -643,7 +643,9 @@ function structuralFacts(item, idx, view, subjects) {
     html += `<div class="path-box"><code>${esc(file.path)}</code></div>`;
     html += section(
       "File structure",
-      row("Analysis", file.analysisStatus ? words(file.analysisStatus) : file.supported ? "Parsed source" : "Inventory only") +
+      row("Analysis", file.analysisStatus === "css-imports-only" ? "Partial CSS analysis · quoted relative @import paths only" :
+        file.analysisStatus === "css-imports-limited" ? "CSS imports limited by scope, budget or source access" :
+        file.analysisStatus ? words(file.analysisStatus) : file.supported ? "Parsed source" : "Inventory only") +
         row("Source evidence access", file.readable === false ? "Unavailable (format, size, or credential safety restriction)" : "Available") +
         (file.configContext?.path ? row("Compiler project", file.configContext.path) : "") +
         (file.configContext?.status === "missing" ? projectGap(file.configContext) :
@@ -740,7 +742,9 @@ function structuralFacts(item, idx, view, subjects) {
       ? "This file can launch the target module as a child process at runtime."
       : record.kind === "worker"
         ? "This file can launch the target module in a worker at runtime."
-        : record.resolutionKind === "stylesheet"
+        : record.moduleLoadReason === "css-import"
+      ? "The stylesheet contains a quoted relative @import. Cthru checks only its exact path. Conditions, loading and CSS transformations remain unverified."
+      : record.resolutionKind === "stylesheet"
       ? "The configured project points to this stylesheet. Only the asset path was checked. CSS transformations, classes and build output remain unverified."
       : record.moduleLoad === "runtime"
       ? `This file can load the target module at runtime.`
@@ -780,9 +784,10 @@ function structuralFacts(item, idx, view, subjects) {
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;
-    if (association?.kind === "vite-css") {
-      html += section("Stylesheet evidence", row("Vite declaration", association.manifestPath + " · " + association.viteVersion) +
-        row("vite/client and Bundler resolution", association.configPath));
+    const stylesheet = association?.stylesheet ?? association;
+    if (stylesheet?.kind === "vite-css") {
+      html += section("Stylesheet evidence", row("Vite declaration", stylesheet.manifestPath + " · " + stylesheet.viteVersion) +
+        row("vite/client and Bundler resolution", stylesheet.configPath));
     }
     if (association?.kind === "next-css") {
       html += section("Stylesheet evidence", row("Next.js declaration", association.manifestPath + " · " + association.nextVersion) +
@@ -794,8 +799,8 @@ function structuralFacts(item, idx, view, subjects) {
         : "The configured resolver did not select these paths. Check the required extension and module format.";
       html += section("Possible files · unresolved", "<p>" + message + "</p>" + list(association.candidatePaths));
     }
-    if (association?.kind === "unsupported-asset") {
-      html += section("Asset found · loader unverified", row("File", association.sourcePath) +
+    if (stylesheet?.kind === "unsupported-asset") {
+      html += section("Asset found · loader unverified", row("File", stylesheet.sourcePath) +
         "<p>Check the build configuration before relying on this import.</p>");
     }
     if (association?.kind === "case-mismatch") {

@@ -439,7 +439,7 @@ function endpointLabel(visible, endpoint) {
 }
 
 function extractedEdgeType(edge) {
-  if (edge.resolutionKind === 'stylesheet') return 'stylesheet import';
+  if (edge.moduleLoad === 'asset' || edge.resolutionKind === 'stylesheet') return 'stylesheet import';
   if (isNodeEntry(edge.kind)) return dependencyTypeLabel(edge).toLowerCase();
   const syntax = ({
     're-export': 're-export',
