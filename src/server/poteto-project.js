@@ -158,8 +158,8 @@ export function parsePotetoProfile(text) {
   let scan;
   if (value.scan !== undefined) {
     if (!record(value.scan) || !Object.keys(value.scan).length ||
-        Object.keys(value.scan).some(key => !['budgetMiB', 'scope'].includes(key) || value.scan[key] == null)) {
-      errors.push('scan must specify a budgetMiB or scope.');
+        Object.keys(value.scan).some(key => !['budgetMiB', 'maxFiles', 'scope'].includes(key) || value.scan[key] == null)) {
+      errors.push('scan must specify budgetMiB, maxFiles or scope.');
     } else {
       try {
         const normalized = scanSettings(value.scan);

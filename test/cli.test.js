@@ -58,6 +58,51 @@ test('a detached viewer reports its owner, protects shutdown, stops and can reop
   assert.equal((await cmd('viewer', subject)).snapshotRevision, scan.snapshotRevision);
 });
 
+test('an inventory cap can omit tiny files even with a large byte budget, then be raised independently', async t => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'cthru-inventory-cli-'));
+  t.after(() => rm(tmp, {recursive:true, force:true}));
+  const repo = path.join(tmp, 'repo');
+  await mkdir(repo);
+  await writeFile(path.join(repo, 'main.ts'), "import './tile.svg';");
+  await writeFile(path.join(repo, 'tile.svg'), '<svg/>');
+  for (const name of ['a.txt','b.txt','c.txt']) await writeFile(path.join(repo, name), '');
+  const store = path.join(tmp, 'analysis');
+  const workspace = createWorkspace(store);
+  const server = createApp(workspace);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = {...process.env, CTHRU_PORT:String(server.address().port), CTHRU_WORKSPACE:store};
+  const cmd = async (...args) => JSON.parse((await exec(process.execPath,[cli,...args],{env})).stdout);
+
+  const limited = await cmd('scan',repo,'--budget-mib','96','--max-files','4');
+  assert.equal(limited.coverage.inventoryCandidates,5);
+  assert.equal(limited.coverage.inventoriedFiles,4);
+  assert.equal(limited.coverage.omittedByInventoryLimit,1);
+  assert.equal(limited.coverage.inventoryTruncated,true);
+  assert.equal(limited.coverage.skippedByLimit,0);
+  assert.equal((await cmd('refresh')).coverage.omittedByInventoryLimit,1);
+  const raised = await cmd('scan',repo,'--max-files','12000');
+  assert.deepEqual(raised.scanSettings,{budgetMiB:96,maxFiles:12000,scope:['**']});
+  assert.equal(raised.coverage.inventoriedFiles,5);
+  assert.equal(raised.coverage.omittedByInventoryLimit,0);
+  assert.equal(raised.coverage.inventoryTruncated,false);
+  assert.notEqual(raised.snapshotRevision,limited.snapshotRevision);
+  assert.equal((await cmd('refresh')).snapshotRevision,raised.snapshotRevision);
+  const reopened = createWorkspace(store);
+  await reopened.initialize(repo);
+  assert.deepEqual(reopened.state().snapshot.scanSettings,raised.scanSettings);
+});
+
+test('invalid inventory limits stop before the CLI opens a viewer', async () => {
+  for (const value of ['0','-1','1.5','nonsense','100001','1e30']) {
+    await assert.rejects(exec(process.execPath,[cli,'scan','.', '--max-files=' + value]),error => {
+      assert.equal(error.code,2);
+      assert.match(JSON.parse(error.stderr).error,/--max-files.*1 to 100000/);
+      return true;
+    });
+  }
+});
+
 test('the CLI rejects a running viewer with missing or obsolete scanner semantics', async (t) => {
   let version;
   const server = createServer((_req, res) => {

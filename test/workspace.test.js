@@ -137,10 +137,56 @@ test('scan settings retain inventory, distinguish parse limits, and survive refr
   assert.notEqual(second.snapshot.revision, first.snapshot.revision);
   const warm = await workspace.scan(repo);
   assert.equal(warm.snapshot.coverage.reusedParsedFiles, warm.snapshot.coverage.parsedFiles);
-  assert.deepEqual((await workspace.refresh()).snapshot.scanSettings, { budgetMiB: 2, scope: ['*.ts'] });
+  assert.deepEqual((await workspace.refresh()).snapshot.scanSettings, { budgetMiB: 2, maxFiles: 10_000, scope: ['*.ts'] });
   const reopened = createWorkspace(store);
   await reopened.initialize(repo);
   assert.equal(reopened.state().snapshot.revision, second.snapshot.revision);
+});
+
+test('preview reports both limits, preserves the selected scope and estimates omitted inventory without rescanning', async t => {
+  const dir = await temporaryDirectory(t,'cthru-preview-inventory-');
+  const repo = path.join(dir,'subject');
+  await mkdir(repo);
+  for (const file of ['entry.ts','other.js','text.txt','another.txt']) await writeFile(path.join(repo,file),'');
+  const workspace = createWorkspace(path.join(dir,'analysis'));
+  const limited = await workspace.scan(repo,{budgetMiB:96,maxFiles:3,scope:['*.ts']});
+  const server = createApp(workspace);
+  const url = await listen(server);
+  t.after(() => close(server));
+  const preview = maxFiles => post(url,'/api/scan-preview',guarded(limited,{scanSettings:{maxFiles}}));
+  for (const [cap,retained,omitted] of [[2,2,2],[12000,4,0]]) {
+    const {response,value} = await preview(cap);
+    assert.equal(response.status,200);
+    assert.deepEqual([value.maxFiles,value.budgetMiB,value.inventoryCandidates,value.inventoriedFiles,
+      value.omittedByInventoryLimit,value.inventoryTruncated],[cap,96,4,retained,omitted,omitted>0]);
+    assert.deepEqual(value.patterns,[{pattern:'*.ts',count:1}]);
+  }
+  for (const invalid of [null,0,-1,3.5,'12000',100001]) {
+    const {response,value} = await preview(invalid);
+    assert.equal(response.ok,false);
+    assert.match(value.error,/inventory limit/i);
+  }
+  assert.equal(workspace.state().snapshot.coverage.omittedByInventoryLimit,1);
+});
+
+test('a local file limit survives refresh and restart until the project scan settings change', async t => {
+  const {root, repository} = await temporarySubject(t, 'cthru-project-scan-');
+  const store = path.join(root, 'analysis');
+  const profile = path.join(repository, '.poteto', 'project.yaml');
+  await mkdir(path.dirname(profile));
+  const setLimit = limit => writeFile(profile,
+    `schemaVersion: 1\nprojectId: team\nscan: {budgetMiB: 96, maxFiles: ${limit}}\n`);
+  await setLimit(12000);
+  const workspace = createWorkspace(store);
+  await workspace.scan(repository, {maxFiles: 16000});
+  const refreshed = (await workspace.refresh()).snapshot;
+  assert.deepEqual(refreshed.scanSettings, {budgetMiB:96, maxFiles:16000, scope:['**']});
+  assert.deepEqual(refreshed.scanSettingsSource, {budgetMiB:'project', maxFiles:'workspace', scope:'default'});
+  const reopened = createWorkspace(store);
+  await reopened.initialize(repository);
+  assert.equal(reopened.state().snapshot.scanSettings.maxFiles, 16000);
+  await setLimit(14000);
+  assert.equal((await reopened.refresh()).snapshot.scanSettings.maxFiles, 14000);
 });
 
 test('an invalid Poteto profile retains the last map and reviewed scan settings', async t => {
@@ -154,7 +200,7 @@ test('an invalid Poteto profile retains the last map and reviewed scan settings'
   await writeFile(profile, 'schemaVersion: 1\nprojectId: retained-scope\nscan:\n  budgetMiB: 96\n  scope: [apps/**]\n');
   const workspace = createWorkspace(path.join(temporary, 'workspace'));
   const first = await workspace.scan(repository);
-  assert.deepEqual(first.snapshot.scanSettings, { budgetMiB: 96, scope: ['apps/**'] });
+  assert.deepEqual(first.snapshot.scanSettings, { budgetMiB: 96, maxFiles: 10_000, scope: ['apps/**'] });
   assert.deepEqual([first.snapshot.coverage.parsedFiles, first.snapshot.coverage.excludedFiles], [1, 1]);
 
   await writeFile(profile, 'schemaVersion: [\n');
@@ -163,7 +209,7 @@ test('an invalid Poteto profile retains the last map and reviewed scan settings'
   const retained = await workspace.refresh();
   assert.ok(retained.ruleErrors.some(message => message.includes('last valid map')));
   assert.equal(retained.snapshot.revision, first.snapshot.revision);
-  assert.deepEqual(retained.snapshot.scanSettings, { budgetMiB: 96, scope: ['apps/**'] });
+  assert.deepEqual(retained.snapshot.scanSettings, { budgetMiB: 96, maxFiles: 10_000, scope: ['apps/**'] });
   assert.deepEqual([retained.snapshot.coverage.parsedFiles, retained.snapshot.coverage.excludedFiles], [1, 1]);
 
   await writeFile(profile, 'schemaVersion: 1\nprojectId: retained-scope\nscan:\n  scope: [lib/**]\n');

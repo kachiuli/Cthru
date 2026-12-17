@@ -634,6 +634,7 @@ export function designReportHtml(report, design, catalog) {
       ['Source commit', checkpointContext.sourceCommit],
       ['Working tree', checkpointContext.dirty === undefined ? '' : checkpointContext.dirty ? 'Had uncommitted changes' : 'Clean'],
       ['Scan budget', checkpointContext.scanSettings?.budgetMiB == null ? '' : checkpointContext.scanSettings.budgetMiB + ' MiB'],
+      ['Inventory file limit', checkpointContext.scanSettings?.maxFiles],
       ['Scan scope', checkpointContext.scanSettings?.scope?.join(', ')],
       ['Rule fingerprints', checkpointContext.ruleFingerprints ? Object.keys(checkpointContext.ruleFingerprints).length + ' recorded' : '']]
       .filter(([, value]) => value !== undefined && value !== '').map(([label, value]) =>

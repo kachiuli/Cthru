@@ -13,13 +13,14 @@ import picomatch from "picomatch";
 import ts from "typescript";
 import YAML from "yaml";
 import { SCANNER_VERSION } from "./scanner-version.js";
+import { MAX_FILES } from "./scan-options.js";
 import { matchPackageKey } from "./analysis/package-pattern.js";
 import { extensionCandidates, nextStylesheet } from "./analysis/resolution-evidence.js";
 import { needsDependencyReview, unresolvedLiteral } from "./resolution-status.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SOURCE_BYTES = MAX_ANALYZED_FILE_BYTES;
-export const MAX_FILES = 10_000;
+export { MAX_FILES };
 export const MAX_TOTAL_ANALYZED_BYTES = 30 * 1024 * 1024;
 
 const INVENTORY_PRIORITY = Object.freeze({
@@ -689,7 +690,7 @@ async function inventory(requestedRoot, options) {
   if (collection.limitReached)
     warnings.push({
       code: "file-limit-reached",
-      message: `${discovered.length} files were retained, giving configuration and requested source priority. The ${maxFiles}-file limit left out ${Math.max(0, collection.candidateFiles - discovered.length)} files. Scan a smaller folder or increase maxFiles in the scanner API. This inventory is incomplete.`,
+      message: `${discovered.length} files were retained, giving configuration and requested source priority. The ${maxFiles}-file limit left out ${Math.max(0, collection.candidateFiles - discovered.length)} files. Scan a smaller folder or increase maxFiles using --max-files or Scan settings. This inventory is incomplete.`,
     });
   discovered.sort((left, right) => left.relative.localeCompare(right.relative));
   const discoveryWarnings = warnings

@@ -41,7 +41,7 @@ test('a second checkout receives the same policy before editing and the browser 
   await file(original, '.poteto/rules/web-storage.yaml', await readFile(example, 'utf8'));
   const profilePath = path.join(original, '.poteto/project.yaml');
   await writeFile(profilePath, (await readFile(profilePath, 'utf8')).replace(/ci: advisory\b/, 'ci: all') +
-    '\nscan:\n  budgetMiB: 96\n  scope: ["apps/**", "packages/**"]\n');
+    '\nscan:\n  budgetMiB: 96\n  maxFiles: 12000\n  scope: ["apps/**", "packages/**"]\n');
   // A new rule changes the generated instructions' policy fingerprint.
   const update = await cmd(original, 'init', '--format', 'patch');
   if (update.stdout) {
@@ -57,20 +57,20 @@ test('a second checkout receives the same policy before editing and the browser 
   const second = JSON.parse((await cmd(clone, ...args)).stdout);
   assert.equal(first.projectId, second.projectId);
   assert.deepEqual(first.matches, second.matches);
-  assert.deepEqual(first.scanSettings, {budgetMiB:96,scope:['apps/**','packages/**']});
+  assert.deepEqual(first.scanSettings, {budgetMiB:96,maxFiles:12000,scope:['apps/**','packages/**']});
   assert.deepEqual(second.scanSettings, first.scanSettings);
-  assert.deepEqual(first.scanSettingsSource, {budgetMiB:'project',scope:'project'});
+  assert.deepEqual(first.scanSettingsSource, {budgetMiB:'project',maxFiles:'project',scope:'project'});
   const batch = JSON.parse((await cmd(clone, ...args, '--path', 'apps/web/test/excluded.js')).stdout);
   assert.deepEqual(batch.results[0].matches, second.matches);
   assert.equal(batch.results[1].excluded[0].ruleId, 'web-storage');
   // The prospective web file does not exist yet, so the enforced check has no subjects.
-  await assert.rejects(cmd(clone, 'check', '--budget-mib', '48'), error => {
+  await assert.rejects(cmd(clone, 'check', '--budget-mib', '48', '--max-files', '16000'), error => {
     assert.equal(error.code, 2);
     const override = JSON.parse(error.stdout);
     assert.equal(override.status, 'incomplete');
     assert.equal(override.incompleteRules.items[0].ruleId, 'web-storage');
-    assert.deepEqual(override.scanSettingsSource, {budgetMiB:'override',scope:'project'});
-    assert.deepEqual(override.scanSettings, {budgetMiB:48,scope:first.scanSettings.scope});
+    assert.deepEqual(override.scanSettingsSource, {budgetMiB:'override',maxFiles:'override',scope:'project'});
+    assert.deepEqual(override.scanSettings, {budgetMiB:48,maxFiles:16000,scope:first.scanSettings.scope});
     return true;
   });
   assert.match(second.matches[0].instruction, /storage service/);

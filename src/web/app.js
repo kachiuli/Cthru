@@ -1,6 +1,7 @@
 import { openSearch, openSource } from './source-browser.js';
 import './style.css';
 import { scanProgressLabel } from '../scan-progress.js';
+import { MAX_FILES, MAX_FILE_LIMIT } from '../scan-options.js';
 import './graph.css';
 import './investigations.css';
 import './lenses.css';
@@ -1006,8 +1007,8 @@ function openPath(withDesign = false, task = '') {
 }
 
 function showScanSettings() {
-  const settings = view.snapshot.scanSettings ?? { budgetMiB: 30, scope: ['**'] };
-  showDialog('Scan settings', `<form id="scan-settings-form" class="dialog-pad"><p>Change parsing coverage for this repository. Cthru will rescan source without running the project.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="5">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label><p class="quiet">Current origin · budget ${esc(view.snapshot.scanSettingsSource?.budgetMiB ?? 'default')} · scope ${esc(view.snapshot.scanSettingsSource?.scope ?? 'default')}</p><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close')}<button type="submit" class="button primary">${icon('scan-line')}Rescan with these settings</button></div></form>`);
+  const settings = view.snapshot.scanSettings ?? { budgetMiB: 30, maxFiles: MAX_FILES, scope: ['**'] };
+  showDialog('Scan settings', `<form id="scan-settings-form" class="dialog-pad"><p>Change parsing coverage for this repository. Cthru will rescan source without running the project.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"><small>Caps eligible JavaScript and TypeScript content by size.</small></label><label class="field">Inventory file limit<input name="maxFiles" type="number" min="1" max="${MAX_FILE_LIMIT}" value="${Number(settings.maxFiles) || MAX_FILES}"><small>Caps all inventoried files independently of the parsing budget.</small></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="5">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label><p class="quiet">Current origin · budget ${esc(view.snapshot.scanSettingsSource?.budgetMiB ?? 'default')} · inventory limit ${esc(view.snapshot.scanSettingsSource?.maxFiles ?? 'default')} · scope ${esc(view.snapshot.scanSettingsSource?.scope ?? 'default')}</p><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close')}<button type="submit" class="button primary">${icon('scan-line')}Rescan with these settings</button></div></form>`);
   const form = dialog.querySelector('#scan-settings-form');
   const coverage = view.snapshot.coverage ?? {};
   if (coverage.additionalBudgetBytes) {
@@ -1035,17 +1036,21 @@ function showScanSettings() {
   let version=0, timer;
   const settingsForForm = () => ({
     budgetMiB:Number(form.elements.budget.value),
+    maxFiles:Number(form.elements.maxFiles.value),
     scope:form.elements.scope.value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean),
   });
   const showMatches = async () => {
     const generation = ++version;
     const result = await request('scan-preview',{scanSettings:settingsForForm()});
     if (version !== generation || !form.isConnected) return;
-    const limit = view.snapshot.coverage?.inventoryTruncated ? ' Incomplete inventory. Raising the parsing budget alone cannot restore omitted paths.' : '';
+    const inventoryLimit = result.maxFiles;
+    const inventory = ` Inventory limit ${inventoryLimit.toLocaleString()} ${inventoryLimit === 1 ? 'file' : 'files'}. Estimate from the current scan: ` +
+      `${result.inventoriedFiles.toLocaleString()} of ${result.inventoryCandidates.toLocaleString()} known candidates retained` +
+      (result.omittedByInventoryLimit ? ` · ${result.omittedByInventoryLimit.toLocaleString()} omitted by the file limit.` : '.');
     const budget = result.recommended > result.budgetMiB
       ? (result.recommended > 512 ? ' Narrow this scope to stay below 512 MiB.' : ' Allow at least ' + result.recommended + ' MiB for this selection.') : '';
-    hint.textContent = result.count + ' source files in the current inventory. ' +
-      result.patterns.map(p=>p.pattern+' ('+p.count+')').join(' · ') + budget + limit;
+    hint.textContent = `Parsing budget ${result.budgetMiB} MiB. ${result.count} matching source files in the current inventory. ` +
+      result.patterns.map(p=>p.pattern+' ('+p.count+')').join(' · ') + budget + inventory;
     return result;
   };
   const preview = () => showMatches().catch(error=>{hint.textContent=error.message;});
@@ -2095,7 +2100,7 @@ function staleExplanations() {
 
 function scannerNoticeGuidance(code) {
   if (code === 'file-limit-reached')
-    return 'Scan a smaller folder or raise maxFiles in the scanner API. The parsing budget does not change the file limit.';
+    return 'Increase the inventory file limit or scan a smaller repository. The parsing budget does not change this limit.';
   if (code === 'analysis-size-limit')
     return 'Increase the parsing budget or narrow the source scopes, then rescan.';
   if (code === 'parse-diagnostic')
@@ -2319,8 +2324,8 @@ function coverageNotice(c) {
   if (!c) return '';
   const skipped = (c.skippedByLimit ?? 0) + (c.skippedByError ?? 0);
   if (!skipped && !c.partialParsedFiles && !c.inventoryTruncated && !c.excludedFiles) return '';
-  const canExpand = c.additionalBudgetBytes > 0 && c.recommendedBudgetMiB <= 512;
-  return `<div class="alert" role="status"><strong>Limited scan</strong> · ${c.parsedFiles} parsed · ${skipped} skipped · ${c.partialParsedFiles || 0} partial · ${c.excludedFiles || 0} outside scope${c.inventoryTruncated ? ' · Inventory truncated' : ''}.
+  const canExpand = !c.inventoryTruncated && c.additionalBudgetBytes > 0 && c.recommendedBudgetMiB <= 512;
+  return `<div class="alert" role="status"><strong>Limited scan</strong> · ${c.parsedFiles} parsed · ${skipped} skipped · ${c.partialParsedFiles || 0} partial · ${c.excludedFiles || 0} outside scope${c.inventoryTruncated ? ` · ${Number(c.omittedByInventoryLimit || 0).toLocaleString()} omitted by the inventory limit` : ''}.
     Missing imports may be outside coverage.
     ${canExpand ? button('Rescan with ' + c.recommendedBudgetMiB + ' MiB', 'scan-full', 'scan-line') : button('Review scan settings','scan-settings','settings-2')}</div>`;
 }

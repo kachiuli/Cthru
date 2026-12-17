@@ -13,6 +13,7 @@ import {
   endpointNames,
 } from "./items.js";
 import { recordRelevantToSelection, selectionFiles } from "../selection.js";
+import { MAX_FILES } from "../scan-options.js";
 import { communicationTypes, contractEvidenceLabel, operationsOnImportRoute } from "../contract.js";
 import { resolutionSummary } from "../resolution-status.js";
 import {
@@ -539,6 +540,8 @@ function structuralFacts(item, idx, view, subjects) {
         (c.additionalBudgetBytes ? row("Additional parse budget suggested", `${Math.ceil(c.additionalBudgetBytes / 1048576)} MiB`) : "") +
         (c.budgetSkippedAreas?.length ? row("Areas skipped by budget", c.budgetSkippedAreas.join(", ")) : "") +
         row("Resolution coverage", resolutionSummary(snapshot)) +
+        row("Inventory file limit", snapshot.scanSettings?.maxFiles ?? MAX_FILES) +
+        row("Parsing budget", `${snapshot.scanSettings?.budgetMiB ?? 30} MiB`) +
         row("Parsing scope", (snapshot.scanSettings?.scope ?? ["**"]).join(", ")));
       html += `<details class="technical-details"><summary>Technical scan details · ${esc(resolutionSummary(snapshot))}</summary>${scanDetails}`;
     }

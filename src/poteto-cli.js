@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { cliScanSettings, scanFlags, scanOptionsHelp } from './scan-options.js';
 import { confirmPotetoRevision, preparePotetoContext, runPotetoOperation } from './server/poteto-program.js';
 import { MAX_INSTRUCTION_PATHS } from './server/poteto-project.js';
 
@@ -10,7 +11,7 @@ const commands = {
   baseline: 'baseline --repo . [--format raw]    Print proposed .poteto/baseline.json',
   sync: 'sync --repo . --check [--format patch]    Inspect agent instruction drift',
 };
-const common = ['repo', 'budget-mib', 'scope'];
+const common = ['repo', ...Object.keys(scanFlags)];
 const permitted = {
   init: ['agent', 'promote', 'format', 'offset', 'limit', 'snapshot'], instructions: ['path', 'task'],
   review: ['since', 'limit', 'offset'], check: ['limit', 'offset'], baseline: ['format'], sync: ['check', 'format'],
@@ -30,14 +31,14 @@ function numberOption(value, min, max, label) {
 export async function runPotetoCli(argv) {
   const [command, ...args] = argv;
   if (!command || command === 'help' || command === '--help' || args.includes('--help'))
-    return { name: 'Cthru Poteto', commands, scanOptions: ['--budget-mib 1..512', '--scope <glob> (repeatable)'] };
+    return { name: 'Cthru Poteto', commands, scanOptions: scanOptionsHelp };
   if (!Object.hasOwn(commands, command)) usage('Unknown Poteto command. Use cthru poteto help.');
   const { values } = parseArgs({ args, options: {
     repo: { type: 'string' }, path: { type: 'string', multiple: true }, task: { type: 'string' },
     agent: { type: 'string', multiple: true }, promote: { type: 'string', multiple: true },
     format: { type: 'string' }, check: { type: 'boolean' }, since: { type: 'string' },
     offset: { type: 'string' }, limit: { type: 'string' }, snapshot: { type: 'string' },
-    'budget-mib': { type: 'string' }, scope: { type: 'string', multiple: true },
+    ...scanFlags,
   } });
   for (const flag of Object.keys(values))
     if (![...common, ...permitted[command]].includes(flag)) usage('Unexpected --' + flag + '. Use ' + commands[command]);
@@ -49,10 +50,7 @@ export async function runPotetoCli(argv) {
   if (command === 'sync' && !values.check) usage(commands.sync);
   if (values.format && values.format !== 'json' && values.format !== (command === 'baseline' ? 'raw' : 'patch'))
     usage(commands[command]);
-  const settings = {
-    budgetMiB: numberOption(values['budget-mib'], 1, 512, '--budget-mib'),
-    scope: values.scope,
-  };
+  const settings = cliScanSettings(values);
   const options = {
     agents: values.agent, promote: values.promote, paths: values.path, task: values.task, since: values.since,
     limit: numberOption(values.limit, 1, 200, '--limit'), offset: numberOption(values.offset, 0, Number.MAX_SAFE_INTEGER, '--offset'),

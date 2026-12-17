@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { SCANNER_VERSION } from './scanner-version.js';
+import { cliScanSettings, scanFlags, MAX_FILE_LIMIT } from './scan-options.js';
 import { selectionFragment } from './viewer-link.js';
 import { encodeCursor } from './server/source-navigation.js';
 
@@ -17,14 +18,14 @@ const installation = fileURLToPath(new URL('../', import.meta.url));
 const usage = {
   status: 'status                        Show the local viewer, active checkout and scan progress',
   stop: 'stop                          Gracefully stop the viewer for this workspace',
-  serve: 'serve [repository-path]       Run the viewer in this terminal until stopped',
+  serve: 'serve [repository-path] [--max-files N] [--budget-mib N] [--scope GLOB ...]   Run the viewer in this terminal until stopped',
   design: 'design show|validate|compare|diff|verify|prompt|attach|remove-result <file>  Portable architecture proposals. Use design help for options.',
   poteto: 'poteto init|instructions|check|review|baseline|sync --repo <path>  Use poteto help for options',
   viewer: 'viewer [repository-path] [--selection NODE-ID] [--view investigations|design|review]     Open the local viewer',
   review: 'review [--selection ID] [--member REF ...] [--request ID] [--archived] [--depth 2] [--design FILE] [--since COMMIT] [--markdown] [--excerpts] [--offset N]   Review the active checkout',
   'mark-reviewed': 'mark-reviewed                 Pin the active scan as the comparison baseline',
   'review-save': 'review-save <action.json|->    Save a versioned workflow, investigation response, or maintainer decision',
-  scan: 'scan <repository-path> [--budget-mib 96] [--scope GLOB ...]   Scan and remember the parsing budget and inclusion globs',
+  scan: `scan <repository-path> [--max-files N] [--budget-mib 96] [--scope GLOB ...]   Inventory 1..${MAX_FILE_LIMIT} files (default 10000), independently of the parsing budget`,
   repair: 'repair <repository-path>          Archive a damaged large-workspace manifest and rebuild structural facts',
   refresh: 'refresh [repository-path]    Rescan the active repository after a batch of edits',
   snapshot: 'snapshot [--kind KIND] [--query TEXT] [--limit N] [--offset N] | --full',
@@ -316,8 +317,7 @@ async function main() {
       resolution: { type: 'string' },
       purpose: { type: 'string' },
       rule: { type: 'string' },
-      'budget-mib': { type: 'string' },
-      scope: { type: 'string', multiple: true },
+      ...scanFlags,
       stale: { type: 'boolean' },
       member: { type:'string', multiple:true },
       archived: { type:'boolean' },
@@ -365,14 +365,9 @@ async function main() {
   const url = 'http://127.0.0.1:' + integer(process.env.CTHRU_PORT, 4317, 1, 65535);
   const handlesPath = ['viewer', 'scan', 'repair', 'refresh', 'serve'].includes(command);
   const subject = handlesPath && argument ? await realpath(path.resolve(argument)) : undefined;
-  const hasSettings = values['budget-mib'] !== undefined || values.scope !== undefined;
-  if (hasSettings && !['scan', 'serve'].includes(command)) fail('Use scan or serve to change the parsing budget or scope.');
-  const scanSettings = hasSettings
-    ? {
-        ...(values['budget-mib'] !== undefined && { budgetMiB: integer(values['budget-mib'], 30, 1, 512) }),
-        ...(values.scope && { scope: values.scope }),
-      }
-    : undefined;
+  const hasSettings = Object.keys(scanFlags).some(flag => values[flag] !== undefined);
+  if (hasSettings && !['scan', 'serve'].includes(command)) fail('Use scan or serve to change the file limit, parsing budget or scope.');
+  const scanSettings = hasSettings ? cliScanSettings(values) : undefined;
   if (command === 'status' || command === 'stop') return manageViewer(command, url);
   if (command === 'serve') {
     const { startViewer } = await import('./server/http.js');
@@ -773,9 +768,12 @@ try {
   } else if (human && output.version && !output.viewerUrl)
     text = `Cthru ${output.version} (${output.scannerVersion})\n`;
   else if (human && output.viewerUrl && (output.status || ['viewer','scan','refresh'].includes(argv[0]))) {
+    const {scanSettings:settings,coverage} = output;
+    const inventory = settings && coverage &&
+      `Inventory: ${coverage.inventoriedFiles} of ${coverage.inventoryCandidates} files · ${coverage.omittedByInventoryLimit} omitted · limit ${settings.maxFiles} files · parsing budget ${settings.budgetMiB} MiB`;
     text = [output.repositoryName || 'Cthru viewer', output.root, output.status,
       output.scanProgress && scanProgressLabel(output.scanProgress), output.viewerUrl,
-      output.resolutionSummary, output.scanError].filter(Boolean).join('\n') + '\n';
+      inventory, output.resolutionSummary, output.scanError].filter(Boolean).join('\n') + '\n';
   } else text = JSON.stringify(output, null, human ? 2 : undefined) + '\n';
   process.stdout.write(text);
 } catch (error) {

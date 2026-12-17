@@ -1,5 +1,13 @@
 # Cthru verification
 
+## Relative asset queries and inventory limits
+
+Tested the changes to `552465f728981754a204f2548d043e46d9c69fc5` on Windows with Node 24.18.1. Both reproductions used temporary repositories.
+
+- [Issue 1](https://github.com/kachiuli/Cthru/issues/1) — `./tile.svg?raw` and `./tile.svg?url` now point to the same inventoried `tile.svg` as the plain import. All three require bundler review. The missing `./absent.svg?raw` still reports a missing path. Tests also cover unknown queries, package names, source modules and paths outside the checkout. The exact filename containing `?` is tested on systems that support it.
+- [Issue 2](https://github.com/kachiuli/Cthru/issues/2) — ran the reported four-file example with 9,997 additional empty text files. At 96 MiB the default retained 10,000 of 10,001 files and reported one omission. The original CLI rejected `--max-files 12000`. The updated CLI retained all 10,001 files at that setting, with zero omissions and the same byte budget after `refresh`. The automated CLI regression uses a smaller fixture with five files and a four-file limit.
+- `npm run check` passed the configured TypeScript checks, production build, 715 Node tests and both Chrome suites. Windows skipped one symlink test for lack of permissions. Chrome checked the budget, file-limit preview, omitted count, rescan and reopening another checkout with its own settings.
+
 ## Verifying intended diagrams against a checkout
 
 Started at `aaa8f921152ff9fd1ea95b957f414ad589ca78bb`. Tested the working changes committed as `f1d320f126761a476c6dc7a34c9b6f64cd6a7a87` on Windows.
