@@ -239,11 +239,27 @@ function statementLabel(statement, sourceFile) {
   return ts.SyntaxKind[statement.kind].replace(/Statement$/, '');
 }
 
+// A break in a nested loop or switch belongs to that construct. Comments
+// and string literals mentioning jumps have no effect on control flow.
+function canExpandLoop(body) {
+  const pending = [body];
+  let visits = 0;
+  while (pending.length) {
+    const node = pending.pop();
+    if (++visits > MAX_AST_VISITS || ts.isBreakStatement(node) ||
+        (ts.isContinueStatement(node) && node.label)) return false;
+    if (ts.isFunctionLike(node) || ts.isIterationStatement(node, false) || ts.isSwitchStatement(node)) continue;
+    ts.forEachChild(node, child => { pending.push(child); });
+  }
+  return true;
+}
+
 function activityDiagram(source, entry) {
   const nodes = [];
   const edges = [];
   let sequence = 0;
   let truncated = false;
+  let collapsedLoop = false;
   const nextId = prefix => `${prefix}:${sequence++}`;
   const start = nextId('start');
   const end = nextId('end');
@@ -262,7 +278,7 @@ function activityDiagram(source, entry) {
       });
     }
   };
-  function walk(statements, incoming, incomingLabel = '', depth = 0) {
+  function walk(statements, incoming, incomingLabel = '', depth = 0, loopId) {
     let current = incoming.map((id, index) => ({id, label:index === 0 ? incomingLabel : ''}));
     if (depth > MAX_ACTIVITY_DEPTH) {
       truncated = true;
@@ -274,6 +290,10 @@ function activityDiagram(source, entry) {
         truncated = true;
         break;
       }
+      if (ts.isContinueStatement(statement) && loopId && !statement.label) {
+        for (const item of current) connect([item.id], loopId, item.label || 'Next iteration');
+        return [];
+      }
       if (ts.isIfStatement(statement)) {
         const id = nextId('decision');
         nodes.push({
@@ -283,19 +303,19 @@ function activityDiagram(source, entry) {
         for (const item of current) connect([item.id], id, item.label);
         const thenStatements = ts.isBlock(statement.thenStatement)
           ? [...statement.thenStatement.statements] : [statement.thenStatement];
-        const thenEnds = walk(thenStatements, [id], 'Yes', depth + 1);
+        const thenEnds = walk(thenStatements, [id], 'Yes', depth + 1, loopId);
         const elseStatements = statement.elseStatement
           ? ts.isBlock(statement.elseStatement) ? [...statement.elseStatement.statements] : [statement.elseStatement]
           : [];
-        const elseEnds = elseStatements.length ? walk(elseStatements, [id], 'No', depth + 1) : [{id,label:'No'}];
+        const elseEnds = elseStatements.length ? walk(elseStatements, [id], 'No', depth + 1, loopId) : [{id,label:'No'}];
         current = [...thenEnds, ...elseEnds];
         continue;
       }
-      // Only expand loops modeled by a test before the body and one back edge.
-      if ((ts.isWhileStatement(statement) || (ts.isForStatement(statement) && statement.condition) ||
-          ts.isForOfStatement(statement) || ts.isForInStatement(statement)) &&
-          !/\b(?:break|continue)\b/.test(statement.statement.getText(source.ast))) {
-        let expression = safeNodeText(ts.isForStatement(statement) ? statement.condition : statement.expression, source.ast);
+      const test = ts.isForStatement(statement) ? statement.condition
+        : ts.isWhileStatement(statement) ? statement.expression : null;
+      const loop = Boolean(test) || ts.isForOfStatement(statement) || ts.isForInStatement(statement);
+      if (loop && canExpandLoop(statement.statement)) {
+        let expression = safeNodeText(test ?? statement.expression, source.ast);
         if (ts.isForOfStatement(statement) || ts.isForInStatement(statement)) {
           const mode = statement.awaitModifier ? 'for await' : 'for';
           const operator = ts.isForOfStatement(statement) ? 'of' : 'in';
@@ -305,11 +325,12 @@ function activityDiagram(source, entry) {
         nodes.push({id,label:expression,kind:'decision',refId:entry.symbol?.id,evidence:[lines(source, statement)]});
         for (const item of current) connect([item.id], id, item.label);
         const body = ts.isBlock(statement.statement) ? [...statement.statement.statements] : [statement.statement];
-        const bodyEnds = walk(body, [id], 'Repeat', depth + 1);
+        const bodyEnds = walk(body, [id], 'Repeat', depth + 1, id);
         for (const item of bodyEnds) connect([item.id], id, item.label || 'Next iteration');
-        current = [{id,label:'Done'}];
+        current = test && ts.skipParentheses(test).kind === ts.SyntaxKind.TrueKeyword ? [] : [{id,label:'Done'}];
         continue;
       }
+      if (loop) collapsedLoop = true;
       const id = nextId('step');
       nodes.push({
         id,
@@ -337,10 +358,12 @@ function activityDiagram(source, entry) {
     connect([id],end);
   }
   for (const item of fallthrough) connect([item.id], end, item.label);
+  const visible = edges.some(edge => edge.target === end) ? nodes : nodes.filter(node => node.id !== end);
   const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
-  const result = diagram(source, 'activity', identity, `Activity · ${entry.name}`, nodes, edges, [
+  const result = diagram(source, 'activity', identity, `Activity · ${entry.name}`, visible, edges, [
     'Control flow is derived from this function body. Calls are steps, without assuming what another function does.',
     'If/else and common loops are expanded. Other compound statements remain source-linked steps.',
+    ...(collapsedLoop ? ['Some loops remain single steps. Check the source for jumps and possible exits.'] : []),
     'Exceptions raised inside called functions and asynchronous scheduling are outside this diagram.',
     ...(truncated ? ['The diagram stopped at its control-flow size or nesting limit.'] : []),
   ]);

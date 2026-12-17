@@ -276,6 +276,57 @@ test('activity diagrams distinguish values, async values and property names at t
   }
 });
 
+test('a literal true polling loop has a back edge and no normal exit', () => {
+  const [flow] = extractDiagramFacts({kind:'activity', file:file('poll.mjs'), text:`
+    export function poll() {
+      while (true) { work(); }
+      unreachable();
+    }`});
+  const labels = new Map(flow.nodes.map(node => [node.id, node.label]));
+  assert.deepEqual([...labels.values()], ['Start', 'true', 'work()']);
+  assert.deepEqual(flow.edges.map(edge => [labels.get(edge.source), labels.get(edge.target), edge.label]), [
+    ['Start', 'true', ''], ['true', 'work()', 'Repeat'], ['work()', 'true', 'Next iteration'],
+  ]);
+});
+
+test('comments, inner breaks and continue cannot end a polling loop', () => {
+  const [flow] = extractDiagramFacts({kind:'activity', file:file('poll.mjs'), text:`
+    function poll() {
+      while (true) {
+        /* Do not break the outer loop. */
+        while (busy) { if (ready) break; wait(); }
+        if (idle) continue;
+        work();
+      }
+      unreachable();
+    }`});
+  assert.ok(!flow.nodes.some(node => node.kind === 'end' || node.label === 'unreachable()'));
+  const repeat = flow.nodes.find(node => node.label === 'true');
+  const idle = flow.nodes.find(node => node.label === 'idle');
+  assert.ok(flow.edges.some(edge => edge.source === idle.id && edge.target === repeat.id && edge.label === 'Yes'));
+});
+
+test('only real exits from a true loop reach the end, and conditional loops still finish', () => {
+  const [poll, drain, stop] = extractDiagramFacts({kind:'activity', file:file('poll.ts'), text:`
+    function poll() {
+      while ((true)) {
+        if (failed) throw error;
+        if (ready) return value;
+        work();
+      }
+    }
+    function drain() { while (ready) { work(); } finish(); }
+    function stop() { while (true) { if (done) break; work(); } finish(); }
+  `});
+  const end = poll.nodes.find(node => node.kind === 'end');
+  assert.deepEqual(poll.edges.filter(edge => edge.target === end.id)
+    .map(edge => poll.nodes.find(node => node.id === edge.source).label), ['Throw error', 'Return value']);
+  const finish = drain.nodes.find(node => node.label === 'finish()');
+  assert.ok(drain.edges.some(edge => edge.label === 'Done' && edge.target === finish.id));
+  assert.ok(stop.nodes.some(node => node.label === 'finish()'));
+  assert.match(stop.notes.join(' '), /single steps.*possible exits/);
+});
+
 test('loops with early exits or a trailing test stay intact instead of showing an incorrect back edge', () => {
   const text = [
     'function processQueue() {',
