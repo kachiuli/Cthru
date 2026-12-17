@@ -8,7 +8,7 @@ export const purposeNames = {
 /** @param {string} [path] @returns {keyof typeof purposeNames} */
 export function sourcePurpose(path = '') {
   if (/(^|\/)(__fixtures__|fixtures?|__mocks__)(\/|$)|\.fixture\.[^/]+$/i.test(path)) return 'fixtures';
-  if (/(^|\/)(__tests__|tests?|spec|e2e)(\/|$)|\.(test|spec)\.[^/]+$/i.test(path)) return 'tests';
+  if (/(^|\/)(__tests__|tests?|spec|e2e)(\/|$)|\.(test|spec|e2e)\.[^/]+$/i.test(path)) return 'tests';
   if (/(^|\/)(docs?|documentation)(\/|$)/i.test(path)) return 'docs';
   if (/(^|\/)(generated|\.next)(\/|$)|(^|\/)next-env\.d\.ts$|\.generated\./i.test(path)) return 'generated';
   if (/(^|\/)(tools?|scripts|\.github|ci)(\/|$)|\.config\.[cm]?[jt]s$/i.test(path)) return 'tooling';
