@@ -2420,6 +2420,14 @@ function moduleLoadNodeKey(node) {
   return `${node.pos}:${node.end}`;
 }
 
+function viteAssetQuerySourcePath(specifier, fromFile, knownFiles) {
+  const match = specifier.match(/^(.+)\?(?:raw|url)$/);
+  if (!match) return null;
+  const candidate = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), match[1]));
+  const file = knownFiles.get(candidate);
+  return file && !file.supported ? candidate : null;
+}
+
 function resolveReference(
   specifier,
   fromFile,
@@ -2529,8 +2537,14 @@ function resolveReference(
     );
     const exactRelativePath = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
     const exactUnsupportedAsset = knownFiles.get(exactRelativePath);
-    if (!outputAssociation && exactUnsupportedAsset && !exactUnsupportedAsset.supported) {
-      if (useConfiguredResolution && referenceKind === "import" && !typeOnly &&
+    const queryAssetPath = exactUnsupportedAsset
+      ? null
+      : viteAssetQuerySourcePath(specifier, fromFile, knownFiles);
+    const unsupportedAssetPath = exactUnsupportedAsset && !exactUnsupportedAsset.supported
+      ? exactRelativePath
+      : queryAssetPath;
+    if (!outputAssociation && unsupportedAssetPath) {
+      if (!queryAssetPath && useConfiguredResolution && referenceKind === "import" && !typeOnly &&
           moduleLoad === "runtime" && exactRelativePath.endsWith(".css")) {
         const importer = packageDetailsForFile(fromFile, packageDirectories);
         const next = preferredDependencyDeclaration(importer.details?.dependencyDeclarations.get("next"));
@@ -2550,7 +2564,7 @@ function resolveReference(
         resolutionKind: "relative-unresolved",
         configContext,
         reason: "unsupported-asset-reference",
-        association: { kind: "unsupported-asset", sourcePath: exactRelativePath },
+        association: { kind: "unsupported-asset", sourcePath: unsupportedAssetPath },
       };
     }
     return outputAssociation

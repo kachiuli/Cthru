@@ -254,6 +254,8 @@ When opening a different repository, Cthru uses that checkout’s settings unles
 
 The scanner analyzes JS, JSX, TS, TSX, and modern module extensions. It inventories other files and reports excluded, unsupported, skipped, external, and unresolved references separately. Missing edges never establish independence.
 
+For relative asset imports such as `./tile.svg?raw` and `./tile.svg?url`, Cthru keeps the original import and links the inventoried asset for review. An exact filename takes precedence. The bundler's runtime behavior remains unverified.
+
 For [Next.js App Router styles](https://nextjs.org/docs/app/getting-started/css), Cthru can link an exact relative CSS side-effect import or CSS Module under `app/` or `src/app/` when the owning package declares Next.js and its complete Bundler project uses the Next.js plugin. The stylesheet stays inventory-only. Cthru does not run a loader or verify class names. Nearby files suggested for extensionless Node ESM imports remain candidates.
 
 Design keeps individual results from a limited scan. A truncated inventory, partially parsed source or skipped file prevents an overall verified verdict. Deliberately excluded files are listed separately.
