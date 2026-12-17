@@ -385,8 +385,12 @@ function stateDiagrams(source, symbolId) {
       const expression = node.expression.getText(source.ast);
       if (/(?:password|passwd|secret|token|api[_-]?key|authorization)/i.test(expression)) continue;
       const selected = expression.trim().split('.').at(-1) ?? '';
-      const stateCue = /^(?:state|status|phase|stage|step|mode|lifecycle|kind|type|discriminant)$/i.test(selected) ||
-        /(?:State|Status|Phase|Stage|Step|Mode|Lifecycle|Kind|Type|Discriminant)$/.test(selected);
+      // A formatter can switch on event.type or event.kind and return any text.
+      // Only a state-specific name supports a return to a previously unseen state.
+      const stateCue = /^(?:state|status|phase|stage|step|mode|lifecycle)$/i.test(selected) ||
+        /(?:State|Status|Phase|Stage|Step|Mode|Lifecycle)$/.test(selected);
+      const discriminator = /^(?:kind|type|discriminant)$/i.test(selected) ||
+        /(?:Kind|Type|Discriminant)$/.test(selected);
       const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
       if (clauses.length > MAX_NODES) continue;
       const caseLabels = new Set(clauses
@@ -421,16 +425,18 @@ function stateDiagrams(source, symbolId) {
               statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
               statement.expression.left.getText(source.ast) === expression) {
             const assigned = literalValue(statement.expression.right);
-            if (assigned !== null && (stateCue || caseLabels.has(assigned))) target = assigned;
+            if (assigned !== null && (stateCue || discriminator || caseLabels.has(assigned))) target = assigned;
           }
           if (target !== null) transitions.push({
             id:`transition:${transitions.length}`,
             source:sourceId,
-            target:getState(target, statement, 'Referenced by an explicit transition'),
+            target:getState(target, statement, basis === 'inferred' ? 'Inferred from a return value' : 'Explicit assignment'),
             label:'transitions to',
             kind:'transition',
             basis,
-            detail:basis === 'inferred' ? 'Inferred from a literal return in a state-shaped switch' : 'Explicit assignment',
+            detail:basis === 'inferred'
+              ? (caseLabels.has(target) ? 'Returned value matches a switch case' : 'Inferred from a return in a state switch')
+              : 'Explicit assignment',
             refId:entry.symbol?.id,
             evidence:[lines(source, statement)],
           });
@@ -441,8 +447,8 @@ function stateDiagrams(source, symbolId) {
       const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
       const result = diagram(source, 'state', `${identity}:${expression}:${lines(source, node).startLine}`,
         `State machine · ${entry.name} · ${expression}`, [...states.values()], transitions, [
-          'Shows literal cases with an explicit state assignment or a conservatively inferred literal return.',
-          ...(inferredReturns ? ['Return-based transitions are inferred from a state-shaped name or a target that is another case label.'] : []),
+          'Assignments to the value being switched on are shown as explicit transitions.',
+          ...(inferredReturns ? ['A return suggests a transition when it matches a case or the switch names a state, such as orderStatus.'] : []),
           'Fallthrough, indirect mutations and side effects do not become inferred transitions.',
         ]);
       if (result && inferredReturns) result.basis = 'inferred';

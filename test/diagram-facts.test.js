@@ -77,6 +77,53 @@ test('state diagrams require explicit literal case transitions', () => {
   assert.deepEqual(diagram.edges.map(edge => edge.basis), ['inferred','extracted']);
 });
 
+test('message formatters on event discriminators do not create state machines', () => {
+  const text = `
+    function label(event) {
+      switch (event.type) {
+        case "open": return "Welcome to the lobby!";
+        case "close": return "The window is closed.";
+      }
+    }
+    function localized(event) {
+      switch (event.kind) {
+        case "open": return "ようこそ";
+        case "close": return "Fenêtre fermée";
+      }
+    }
+    function title(actionType) {
+      switch (actionType) { case "save": return "Save changes"; }
+    }`;
+  const diagrams = extractDiagramFacts({kind:'state', file:file('labels.js'), text});
+  assert.deepEqual(diagrams.map(item => item.title), []);
+});
+
+test('event switches keep case-to-case returns and explicit assignments, including terminal states', () => {
+  const text = [
+    'function next(event) {',
+    '  switch (event.type) {',
+    '    case "idle": return "active";',
+    '    case "active": return "idle";',
+    '    case "stop": event.type = "処理 完了"; break;',
+    '    case "help": return "Display help";',
+    '  }',
+    '}',
+    'function finish(orderState) {',
+    '  switch (orderState) { case "en attente": return "livraison terminée"; }',
+    '}',
+  ].join('\n');
+  const [events, order] = extractDiagramFacts({kind:'state', file:file('transitions.js'), text});
+  function transitions(diagram) {
+    const labels = new Map(diagram.nodes.map(node => [node.id,node.label]));
+    return diagram.edges.map(edge =>
+      [labels.get(edge.source),labels.get(edge.target),edge.basis,edge.evidence[0].startLine]);
+  }
+  assert.deepEqual(transitions(events), [
+    ['idle','active','inferred',3], ['active','idle','inferred',4], ['stop','処理 完了','extracted',5],
+  ]);
+  assert.deepEqual(transitions(order), [['en attente','livraison terminée','inferred',10]]);
+});
+
 test('state diagrams do not reinterpret arbitrary return values and stop at exits', () => {
   const color = [
     'function render(color: string) {',
