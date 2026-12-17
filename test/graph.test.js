@@ -1101,6 +1101,17 @@ test('projects workspace applications before ancillary directories and drills th
   );
 });
 
+test('verification fixture links remain available under Fixtures and All files', () => {
+  const subject = structuredClone(snapshot);
+  subject.files[0].path = 'web/verification/fixtures.mjs';
+  const idx = buildIndex(subject, analysis);
+  const link = purpose => projectGraph({snapshot:subject, analysis, idx, focus:idx.root, purpose})
+    .edges.find(edge => edge.members.includes('edge:web-api'));
+  assert.equal(link('application'), undefined);
+  assert.equal(link('fixtures').purposeCounts.fixtures, 1);
+  assert.equal(link('all').purposeCounts.fixtures, 1);
+});
+
 test('application view hides a test-only import without hiding the investigated API contract', () => {
   const subject = structuredClone(snapshot);
   subject.files[0].path = 'src/web/app.test.ts';
