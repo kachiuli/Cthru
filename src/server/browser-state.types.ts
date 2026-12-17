@@ -23,6 +23,7 @@ export interface StructuralFileRecord {
   size?: number;
   language?: string;
   analysisStatus?: string;
+  purpose?: string;
   analysisComplete?: boolean;
   dependenciesConfigComplete?: boolean;
   symbols?: StructuralSymbolRecord[];
