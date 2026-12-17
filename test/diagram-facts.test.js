@@ -27,6 +27,24 @@ test('class diagrams preserve explicit members and heritage with source evidence
   assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
 });
 
+test('class diagrams distinguish native private members from public and protected members', () => {
+  const [js] = extractDiagramFacts({kind:'class', file:file('vault.mjs'), text:`
+    export class Vault {
+      #secret = 1;
+      #read() { return this.#secret; }
+      reveal() { return this.#read(); }
+    }`});
+  assert.deepEqual(js.nodes[0].members, ['- #secret', '- #read()', '+ reveal()']);
+
+  const [ts] = extractDiagramFacts({kind:'class', file:file('vault.ts'), text:`
+    class Vault {
+      private value: number;
+      protected read() { return this.value; }
+      public reveal() { return this.read(); }
+    }`});
+  assert.deepEqual(ts.nodes[0].members, ['- value: number', '# read()', '+ reveal()']);
+});
+
 test('an expression-bodied method shows its implicit return without copying a literal', () => {
   const [flow] = extractDiagramFacts({kind:'activity', file:file('src/math.ts'),
     text:'const math = { twice: x => 2 * x };'});
@@ -256,6 +274,57 @@ test('activity diagrams distinguish values, async values and property names at t
     assert.ok(flow.edges.some(edge => edge.source === body && edge.target === loop.id && edge.label === 'Next iteration'));
     assert.ok(flow.edges.some(edge => edge.source === loop.id && edge.label === 'Done'));
   }
+});
+
+test('a literal true polling loop has a back edge and no normal exit', () => {
+  const [flow] = extractDiagramFacts({kind:'activity', file:file('poll.mjs'), text:`
+    export function poll() {
+      while (true) { work(); }
+      unreachable();
+    }`});
+  const labels = new Map(flow.nodes.map(node => [node.id, node.label]));
+  assert.deepEqual([...labels.values()], ['Start', 'true', 'work()']);
+  assert.deepEqual(flow.edges.map(edge => [labels.get(edge.source), labels.get(edge.target), edge.label]), [
+    ['Start', 'true', ''], ['true', 'work()', 'Repeat'], ['work()', 'true', 'Next iteration'],
+  ]);
+});
+
+test('comments, inner breaks and continue cannot end a polling loop', () => {
+  const [flow] = extractDiagramFacts({kind:'activity', file:file('poll.mjs'), text:`
+    function poll() {
+      while (true) {
+        /* Do not break the outer loop. */
+        while (busy) { if (ready) break; wait(); }
+        if (idle) continue;
+        work();
+      }
+      unreachable();
+    }`});
+  assert.ok(!flow.nodes.some(node => node.kind === 'end' || node.label === 'unreachable()'));
+  const repeat = flow.nodes.find(node => node.label === 'true');
+  const idle = flow.nodes.find(node => node.label === 'idle');
+  assert.ok(flow.edges.some(edge => edge.source === idle.id && edge.target === repeat.id && edge.label === 'Yes'));
+});
+
+test('only real exits from a true loop reach the end, and conditional loops still finish', () => {
+  const [poll, drain, stop] = extractDiagramFacts({kind:'activity', file:file('poll.ts'), text:`
+    function poll() {
+      while ((true)) {
+        if (failed) throw error;
+        if (ready) return value;
+        work();
+      }
+    }
+    function drain() { while (ready) { work(); } finish(); }
+    function stop() { while (true) { if (done) break; work(); } finish(); }
+  `});
+  const end = poll.nodes.find(node => node.kind === 'end');
+  assert.deepEqual(poll.edges.filter(edge => edge.target === end.id)
+    .map(edge => poll.nodes.find(node => node.id === edge.source).label), ['Throw error', 'Return value']);
+  const finish = drain.nodes.find(node => node.label === 'finish()');
+  assert.ok(drain.edges.some(edge => edge.label === 'Done' && edge.target === finish.id));
+  assert.ok(stop.nodes.some(node => node.label === 'finish()'));
+  assert.match(stop.notes.join(' '), /single steps.*possible exits/);
 });
 
 test('loops with early exits or a trailing test stay intact instead of showing an incorrect back edge', () => {

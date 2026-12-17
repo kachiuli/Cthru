@@ -1,5 +1,14 @@
 # Cthru verification
 
+## Private members and polling loops
+
+Reproduced both reports on `e8278b6`. Tested `1c88e5efa30b4727a6ce5059a51706bcdcc58184` on Windows with Node 24.18.1. Used a temporary scanned directory of JavaScript examples, leaving the source files unexecuted.
+
+- [#14](https://github.com/kachiuli/Cthru/issues/14) Both the UML class box and its Chrome inspector showed `- #secret`, `- #read()` and `+ reveal()`. The regression also checks TypeScript private, protected and public members.
+- [#15](https://github.com/kachiuli/Cthru/issues/15) Chrome showed the polling loop with **Repeat** and **Next iteration** and no **Done** or **End**. Selecting the decision showed lines 2–4. A conditional loop still reached `finish()`. A nested example routed `continue` to the outer test and kept the inner loop with `break` as a source-linked step.
+
+`npm run check` passed the configured TypeScript checks, production build, 750 Node tests and both Chrome workflows. The Windows symlink test skipped.
+
 ## Diagram accuracy and Node entry points
 
 Tested `730180270def4ff01ed0f08cdb5b415ac461260b` on Windows with Node 24.18.1, starting from `8b0c99c`. The remaining working-tree edits were documentation. The examples below used temporary synthetic repositories.
