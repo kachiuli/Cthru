@@ -38,7 +38,8 @@ import { purposeNames, sourcePurpose } from '../source-purpose.js';
 
 export { bundleDesignEdges, designEditorModel, designProjection, findInternalReferenceEdge } from './design-projection.js';
 
-const TYPES = ['runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown'];
+const TYPES = ['runtime-import', 'type-import', 'import', 'process', 'worker',
+  'call', 'api', 'event', 'data-access', 'unknown'];
 const AUTHOR_STAGES = ['draft', 'ready', 'implementing'];
 const MODES = ['current', 'proposed', 'changes'];
 const PARENT_KINDS = new Set(['repository', 'package', 'component', 'directory', 'group', 'proposed-module']);

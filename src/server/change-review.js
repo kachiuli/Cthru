@@ -114,7 +114,7 @@ function selectedDependencies(state, selection, files, depth, filesForNode) {
     for (const relation of relationships) for (const f of filesForNode(relation.sourceId)) firstHop.add(f);
     for (const edge of snapshot.edges)
       if (!direct.has(edge.id) && firstHop.has(edge.targetId))
-        add(edge, 'Imports a direct participant’s file. Operation use at this level is unconfirmed.', 2);
+        add(edge, 'References a direct participant’s file. Operation use at this level is unconfirmed.', 2);
   }
   return { dependencies, relationships, related, filesForNode, exports, declarationFile: file };
 }

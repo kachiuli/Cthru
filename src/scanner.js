@@ -265,7 +265,7 @@ export async function scan(requestedRoot, options = {}) {
           reference.kind,
           configuredConditions,
           reference.moduleLoad,
-          reference.moduleLoadReason === "side-effect-import",
+          reference.moduleLoadReason,
         );
       if (["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
           !path.posix.extname(reference.specifier)) {
@@ -1893,7 +1893,7 @@ function extractReferences(sourceFile, compilerContext) {
   const references = [];
   const declarationFile = sourceFile.isDeclarationFile;
   const nonVerbatimLoads = analyzeNonVerbatimImportLoads(sourceFile, compilerContext);
-  const requireBindings = collectRequireBindings(sourceFile);
+  const { requireBindings, entryFactories, urlNames, factoryVisible } = collectLoaderBindings(sourceFile);
   const add = (
     node,
     specifier,
@@ -2086,6 +2086,20 @@ function extractReferences(sourceFile, compilerContext) {
         moduleLoad: declarationFile ? "erased" : "runtime",
         moduleLoadReason: declarationFile ? "declaration-file" : "dynamic-import",
       });
+    } else if (entryFactories.size && !declarationFile && (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
+      ts.isIdentifier(node.expression) && entryFactories.has(node.expression.text) && node.arguments?.length &&
+      factoryVisible(node, node.expression.text)) {
+      const kind = entryFactories.get(node.expression.text);
+      if (ts.isNewExpression(node) === (kind === "worker")) {
+        const argument = node.arguments[0];
+        const relativeUrl = isModuleRelativeUrl(argument, urlNames) && factoryVisible(argument, argument.expression.text);
+        const filename = relativeUrl ? argument.arguments[0] : argument;
+        const literal = literalText(filename);
+        add(node, literal ?? (ts.isIdentifier(filename) ? filename.text : "<computed entry>"), kind, false, [], {
+          computed: literal === undefined,
+          moduleLoadReason: relativeUrl ? "node-entry-url" : "node-entry-path",
+        });
+      }
     } else if (
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -2114,26 +2128,40 @@ function extractReferences(sourceFile, compilerContext) {
   return references;
 }
 
-function collectRequireBindings(sourceFile) {
+function isModuleRelativeUrl(node, urlNames) {
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || !urlNames.has(node.expression.text) ||
+      node.arguments?.length !== 2) return false;
+  const base = node.arguments[1];
+  return ts.isPropertyAccessExpression(base) && base.name.text === "url" &&
+    ts.isMetaProperty(base.expression) && base.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    base.expression.name.text === "meta";
+}
+
+function collectLoaderBindings(sourceFile) {
   const bindings = new Map();
+  const entryFactories = new Map();
+  const urlNames = new Set(["URL"]);
   const createRequireNames = new Set();
   const moduleNamespaces = new Set();
   const factoryImportBindings = new WeakSet();
 
   for (const statement of sourceFile.statements) {
-    if (!ts.isImportDeclaration(statement) || !["module", "node:module"].includes(literalText(statement.moduleSpecifier))) {
-      continue;
-    }
-    if (statement.importClause?.isTypeOnly) continue;
+    if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly) continue;
+    const builtin = literalText(statement.moduleSpecifier)?.replace(/^node:/, "");
+    if (!["module", "child_process", "worker_threads", "url"].includes(builtin)) continue;
     const named = statement.importClause?.namedBindings;
     if (named && ts.isNamedImports(named)) {
       for (const element of named.elements) {
-        if (!element.isTypeOnly && (element.propertyName?.text ?? element.name.text) === "createRequire") {
-          createRequireNames.add(element.name.text);
-          factoryImportBindings.add(element);
-        }
+        if (element.isTypeOnly) continue;
+        const imported = element.propertyName?.text ?? element.name.text;
+        if (builtin === "module" && imported === "createRequire") createRequireNames.add(element.name.text);
+        else if (builtin === "child_process" && imported === "fork") entryFactories.set(element.name.text, "process");
+        else if (builtin === "worker_threads" && imported === "Worker") entryFactories.set(element.name.text, "worker");
+        else if (builtin === "url" && imported === "URL") urlNames.add(element.name.text);
+        else continue;
+        factoryImportBindings.add(element);
       }
-    } else if (named && ts.isNamespaceImport(named)) {
+    } else if (builtin === "module" && named && ts.isNamespaceImport(named)) {
       moduleNamespaces.add(named.name.text);
       factoryImportBindings.add(named);
     }
@@ -2148,7 +2176,8 @@ function collectRequireBindings(sourceFile) {
     const blockScoped = ts.isVariableDeclarationList(list) && Boolean(list.flags & ts.NodeFlags.BlockScoped);
     return enclosingBindingScope(list, blockScoped);
   };
-  const factoryNames = new Set([...createRequireNames, ...moduleNamespaces]);
+  const factoryNames = new Set([...createRequireNames, ...moduleNamespaces, ...entryFactories.keys()]);
+  if (entryFactories.size) for (const name of urlNames) factoryNames.add(name);
   const factoryShadows = new Map();
   const importClauseFor = (node) => ts.isImportSpecifier(node) ? node.parent.parent : node.parent;
   const addFactoryShadow = (scope, names) => {
@@ -2243,15 +2272,15 @@ function collectRequireBindings(sourceFile) {
     ts.forEachChild(node, visit);
   }
   visit(sourceFile);
-  return bindings;
+  return { requireBindings: bindings, entryFactories, urlNames, factoryVisible };
 }
 
 function enclosingBindingScope(node, blockScoped) {
   for (let current = node?.parent; current; current = current.parent) {
-    if (ts.isSourceFile(current) || ts.isFunctionLike(current)) return current;
+    if (ts.isSourceFile(current) || ts.isFunctionLike(current) ||
+        ts.isClassStaticBlockDeclaration(current) || ts.isModuleBlock(current)) return current;
     if (blockScoped && (
       ts.isBlock(current)
-      || ts.isModuleBlock(current)
       || ts.isCaseBlock(current)
       || ts.isCatchClause(current)
       || ts.isForStatement(current)
@@ -2448,10 +2477,23 @@ function resolveReference(
   referenceKind = "import",
   configuredConditions = [],
   moduleLoad = "runtime",
-  sideEffect = false,
+  moduleLoadReason,
 ) {
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
+  if (referenceKind === "process" || referenceKind === "worker") {
+    // An import.meta.url target names an exact file. TypeScript paths and
+    // extension substitution do not apply. String paths depend on the caller's cwd.
+    if (moduleLoadReason !== "node-entry-url")
+      return { to:null, status:"unresolved", resolutionKind:"internal-unresolved", configContext,
+        reason:"node-entry-path" };
+    const relative = specifier && !/^(?:[a-z][a-z\d+.-]*:|\/)|[\\?#%]/i.test(specifier);
+    const candidate = path.posix.join(path.posix.dirname(fromFile), specifier);
+    if (relative && knownFiles.get(candidate)?.supported && !isSensitivePath(candidate, root))
+      return { to:candidate, status:"resolved", resolutionKind:"node-entry", configContext };
+    return { to:null, status:"unresolved", resolutionKind:"relative-unresolved", configContext,
+      reason:relative && !knownFiles.has(candidate) ? "relative-target-missing" : "node-entry-unavailable" };
+  }
   if (BUILT_INS.has(specifier)) {
     return { to: null, status: "external", resolutionKind: "builtin", externalKind: "runtime-builtin", configContext };
   }
@@ -2558,7 +2600,7 @@ function resolveReference(
         const importer = packageDetailsForFile(fromFile, packageDirectories);
         const next = preferredDependencyDeclaration(importer.details?.dependencyDeclarations.get("next"));
         const association = nextStylesheet({
-          file: fromFile, sourcePath: exactRelativePath, sideEffect,
+          file: fromFile, sourcePath: exactRelativePath, sideEffect:moduleLoadReason === "side-effect-import",
           packagePath: importer.path, manifestPath: importer.details?.manifestPath,
           nextVersion: next?.specifier, configPath: compilerContext.path,
           plugins: compilerContext.config.options.plugins,

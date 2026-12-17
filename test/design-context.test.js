@@ -172,6 +172,49 @@ test('design catalog exposes each binding in a shared import as a selectable ref
     'a legacy whole-statement removal hides every derived binding without duplicate routes');
 });
 
+test('design catalog keeps child process and worker entry points distinct from runtime imports', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-node-entry-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const start = { id: 'file:start.mjs', path: 'start.mjs', hash: 'sha256:start', symbols: [] };
+  const task = { id: 'file:task.mjs', path: 'task.mjs', hash: 'sha256:task', symbols: [] };
+  const edge = kind => ({
+    id: `edge:${kind}`, sourceId: start.id, targetId: task.id, kind,
+    specifier: './task.mjs', line: kind === 'process' ? 3 : 4,
+    moduleLoad: 'runtime', moduleLoadReason: 'node-entry-url', typeOnly: false,
+    resolution: 'internal', bindings: [],
+  });
+  const catalog = await buildDesignCatalog({
+    repositoryId: 'repository:fixture', stateRevision: 'state:one',
+    snapshot: {
+      root, name: 'node-entry', revision: 'sha256:one', coverage: { parsedFiles: 2 },
+      files: [start, task], packages: [], components: [], edges: [edge('process'), edge('worker')],
+    },
+    rules: [], agentAnalysis: { groups: [], roles: [], relationships: [] },
+  });
+
+  assert.deepEqual(catalog.refs.map(ref => [ref.id, ref.type, ref.kind]), [
+    ['edge:process', 'process', 'process'],
+    ['edge:worker', 'worker', 'worker'],
+  ]);
+  const design = captureBaseline(newDesign(catalog, 'Node entry points'), catalog,
+    ['edge:process', 'edge:worker']);
+  assert.deepEqual(Object.values(design.baseline.refs).map(ref => ref.type), ['process', 'worker']);
+
+  const proposed = captureBaseline(newDesign(catalog, 'Entry point conformance'), catalog,
+    [start.id, task.id]);
+  proposed.modules = [];
+  proposed.changes = [{
+    id: 'change:entry', kind: 'add', refIds: [], sourceId: start.id, targetId: task.id,
+    type: 'runtime-import',
+  }];
+  assert.equal(verifyDesign(proposed, catalog).results[0].status, 'outstanding',
+    'an entry point is not proof that a static runtime import exists');
+  proposed.changes[0].type = 'process';
+  assert.equal(verifyDesign(proposed, catalog).results[0].status, 'implemented');
+  proposed.changes[0].type = 'worker';
+  assert.equal(verifyDesign(proposed, catalog).results[0].status, 'implemented');
+});
+
 test('repository catalog omits untrusted git paths and still supplies a location-independent anchor', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cthru-design-no-git-'));
   t.after(() => rm(root, { recursive: true, force: true }));

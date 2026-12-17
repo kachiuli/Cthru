@@ -3,6 +3,7 @@ import {
   dependencyBindingLabel,
   dependencyBindingNames,
   dependencyTypeLabel,
+  isNodeEntry,
   packageSpecifier,
 } from '../dependency-description.js';
 import { communicationTypes } from '../contract.js';
@@ -72,7 +73,7 @@ function reviewReference(record) {
     sourceId: record.sourceId ?? 'file:' + encodeURIComponent(record.from),
     targetId: record.targetId ??
       (record.resolution === 'internal' && record.to ? 'file:' + encodeURIComponent(record.to) : null),
-    type: record.type ?? (record.typeOnly ? 'type-import' : 'runtime-import'),
+    type: record.type ?? (isNodeEntry(record.kind) ? record.kind : record.typeOnly ? 'type-import' : 'runtime-import'),
     kind: record.kind,
     operation: record.operation,
     specifier: record.specifier ?? record.via,
@@ -307,7 +308,8 @@ export function compareReviews(base, current) {
       }
       for (const edge of added) {
         const sourceCoveredBefore = oldFiles.get(edge.from)?.status === 'parsed';
-        change((settingsChanged || baseLimited) && !sourceCoveredBefore ? 'unknown' : 'added', null, edge);
+        const changedScanner = base.scannerVersion !== current.scannerVersion && oldFiles.has(edge.from);
+        change(changedScanner || ((settingsChanged || baseLimited) && !sourceCoveredBefore) ? 'unknown' : 'added', null, edge);
       }
     }
   }

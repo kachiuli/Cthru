@@ -2,6 +2,9 @@
 /** @typedef {import('./dependency.types.js').Binding} Binding */
 const IMPORT_TYPES = new Set(['import', 'runtime-import', 'type-import']);
 
+/** @param {string | undefined} kind */
+export const isNodeEntry = kind => kind === 'process' || kind === 'worker';
+
 /** Name the package shared by its public entry points. Keep URL dependencies distinct.
  * @param {string | undefined} specifier */
 export function packageSpecifier(specifier = '') {
@@ -74,6 +77,8 @@ export function splitDependencyReferenceBindings(reference) {
 /** @param {DependencyReference} reference */
 export function dependencyTypeLabel(reference = {}) {
   const type = reference.type;
+  if (reference.kind === 'process' || type === 'process') return 'Child process entry';
+  if (reference.kind === 'worker' || type === 'worker') return 'Worker entry';
   if (type === 'api') return 'API request';
   if (type === 'call') return 'Function call';
   if (type === 'event') return 'Event';
@@ -92,6 +97,8 @@ export function dependencyTypeLabel(reference = {}) {
 /** @param {DependencyReference} reference */
 export function dependencyVerb(reference = {}) {
   const type = reference.type;
+  if (reference.kind === 'process' || type === 'process') return 'can start a child process at';
+  if (reference.kind === 'worker' || type === 'worker') return 'can start a worker at';
   if (type === 'api') return 'sends a request to';
   if (type === 'call') return 'calls';
   if (type === 'event') return 'sends an event to';
@@ -178,6 +185,8 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
       'Function call': 'function calls',
       Event: 'events',
       'Data access': 'data accesses',
+      'Child process entry': 'child process entries',
+      'Worker entry': 'worker entries',
     })[kinds[0]];
     if (plural) return `${count} ${plural}`;
   }

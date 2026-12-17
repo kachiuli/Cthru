@@ -1,6 +1,7 @@
 import './diagram-editor.css';
 import { badge, button, esc, icon, revision, words } from './items.js';
 import { diagramTypes } from './diagram-model.js';
+import { dependencyTypeLabel, isNodeEntry } from '../dependency-description.js';
 import { createDiagramFiles } from './design-files.js';
 import { diagramFits, newDiagramDesign, structuralPlan } from '../design/diagram-document.js';
 import { diagramChanges, diagramFollowUp, diagramImplementationPrompt, diagramLabels } from '../design/diagram-prompt.js';
@@ -54,6 +55,7 @@ function itemForm(showDialog, doc, edge, item, selectedId, apply) {
   const collection = edge ? edges : nodes;
   const type = edge ? sequence ? 'message' : 'arrow' : 'shape';
   const choices = new Set(kinds[doc.existing.kind][edge ? 1 : 0].split(' '));
+  if (edge && structural) choices.add('process').add('worker');
   if (item) choices.add(item.kind);
   const labels = diagramLabels(nodes);
   const endpoints = id => nodes.map(n => option(n.id, labels.get(n.id), id)).join('');
@@ -61,7 +63,7 @@ function itemForm(showDialog, doc, edge, item, selectedId, apply) {
   const to = item?.target ?? nodes.find(n => n.id !== from)?.id;
   editForm(showDialog, (item ? 'Edit ' : 'Add ') + type, `
     <label class="field">Label<input name="label" value="${esc(item?.label)}" ${edge ? '' : 'required'}></label>
-    <label class="field">Type<select name="kind">${[...choices].map(k => option(k,words(k),item?.kind)).join('')}</select></label>
+    <label class="field">Type<select name="kind">${[...choices].map(k => option(k,edge && isNodeEntry(k) ? dependencyTypeLabel({kind:k}) : words(k),item?.kind)).join('')}</select></label>
     ${edge ? `<div class="dg-endpoints"><label class="field">From<select name="source">${endpoints(from)}</select></label>
       <label class="field">To<select name="target">${endpoints(to)}</select></label></div>` :
       structural ? `<label class="field">Repository path (optional)<input name="path" placeholder="e.g. src/order-service" value="${esc(item?.path)}">
@@ -71,7 +73,7 @@ function itemForm(showDialog, doc, edge, item, selectedId, apply) {
       max="${edges.length + (item ? 0 : 1)}" value="${item ? collection.indexOf(item) + 1 : edges.length + 1}"></label>` : ''}
     <label class="field">Intended ${edge ? 'behavior or contract' : 'responsibility'}<textarea name="detail" rows="4">${esc(item?.detail)}</textarea></label>
     ${original?.referenceCount > 1 ? '<p class="dg-stale">This edit covers all ' + original.referenceCount +
-      ' imports. To redirect only one, start from Live diagrams and choose Plan this import.</p>' : ''}`,
+      ' references. To redirect only one, select its statement in Live diagrams first.</p>' : ''}`,
   data => {
     const next = {id:item?.id ?? crypto.randomUUID(),label:data.label.trim(),kind:data.kind,detail:data.detail};
     if (edge) Object.assign(next, {source:data.source,target:data.target});
@@ -192,8 +194,8 @@ export function diagramEditor(options, render, browse) {
     const original = item.source && files.doc.existing.edges.find(edge => edge.id === item.id);
     return (item.path && item.path !== item.detail ? '<p>' + esc(item.path) + '</p>' : '') +
       (change ? badge(words(change.action),'violet') : '') +
-      (original?.references?.length ? '<p>Saved baseline · ' + original.referenceCount + (original.referenceCount === 1 ? ' import' : ' imports') +
-        '</p>' + original.references.slice(0,3).map(ref => '<p>' + esc(ref.bindings.join(', ') || 'Import') + ' from ' + esc(ref.specifier) + '</p>').join('') +
+      (original?.references?.length ? '<p>Saved baseline · ' + original.referenceCount + (original.referenceCount === 1 ? ' reference' : ' references') +
+        '</p>' + original.references.slice(0,3).map(ref => '<p>' + esc(ref.bindings.join(', ') || dependencyTypeLabel(original)) + ' · ' + esc(ref.specifier) + '</p>').join('') +
         (original.referenceCount > 3 ? '<p>Showing 3 examples.</p>' : '') : '') + (intended()
       ? '<div class="dg-line dg-item-tools">' + control('edit',item.source ? 'Edit arrow' : 'Edit shape','pencil') +
         control('remove','Remove','trash-2') + '</div>' : '');

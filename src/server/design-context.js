@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { verificationRecordValidity } from '../verification-record.js';
 import { governanceRuleFingerprints } from './rule-fingerprint.js';
 import { portableDependencyBindings } from '../design/document.js';
-import { dependencySourceReferenceId, packageSpecifier } from '../dependency-description.js';
+import { dependencySourceReferenceId, isNodeEntry, packageSpecifier } from '../dependency-description.js';
 import { expandCatalogBindings } from '../design/catalog-bindings.js';
 import { SCANNER_VERSION } from '../scanner-version.js';
 import { safeGit } from './poteto-check.js';
@@ -244,6 +244,7 @@ function catalogNodes(snapshot, analysis) {
 }
 
 function dependencyType(edge) {
+  if (isNodeEntry(edge.kind)) return edge.kind;
   if (edge.moduleLoad === 'runtime') return 'runtime-import';
   if (edge.moduleLoad === 'erased' || edge.typeOnly) return 'type-import';
   return 'import';

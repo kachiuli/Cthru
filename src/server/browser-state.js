@@ -211,7 +211,8 @@ export function compactBrowserState(state) {
       })),
       edges: snapshot.edges.map(compactEdge),
       declarationCount,
-      importReferenceCount: snapshot.edges.length,
+      importReferenceCount: snapshot.importReferenceCount ?? snapshot.edges.length,
+      dependencyReferenceCount: snapshot.edges.length,
       detailState: 'summary',
     },
     browser: {
@@ -219,7 +220,8 @@ export function compactBrowserState(state) {
       staged: true,
       details: ['file', 'symbol', 'edge', 'relationship', 'role'],
       declarationCount,
-      importReferenceCount: snapshot.edges.length,
+      importReferenceCount: snapshot.importReferenceCount ?? snapshot.edges.length,
+      dependencyReferenceCount: snapshot.edges.length,
     },
   };
 }
