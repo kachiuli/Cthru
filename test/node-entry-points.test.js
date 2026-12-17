@@ -94,6 +94,32 @@ test('a Node URL constructor can be imported or aliased but cannot be shadowed',
   assert.equal(entries.at(-1).reason,'computed-specifier');
 });
 
+test('fileURLToPath preserves exact process entries and only immutable exact aliases', async t => {
+  const snapshot = await entryFixture(t, [
+    'import { fork } from "node:child_process";',
+    'import { fileURLToPath as fromURL } from "node:url";',
+    'fork(fromURL(new URL("./task.mjs", import.meta.url)));',
+    'const exact = fromURL(new URL("./task.mjs", import.meta.url));',
+    'fork(exact);',
+    'let mutable = fromURL(new URL("./task.mjs", import.meta.url));',
+    'fork(mutable);',
+    'function local(fromURL) { fork(fromURL(new URL("./task.mjs", import.meta.url))); }',
+    'fork(convert(new URL("./task.mjs", import.meta.url)));',
+    'fork(fromURL(new URL(name, import.meta.url)));',
+  ]);
+  const entries = snapshot.edges.filter(edge => edge.kind === 'process').sort((a,b) => a.line - b.line);
+  assert.deepEqual(entries.map(edge => [edge.line,edge.to,edge.specifier,edge.reason,edge.moduleLoadReason]), [
+    [3,'task.mjs','./task.mjs',null,'node-entry-url'],
+    [5,'task.mjs','./task.mjs',null,'node-entry-url'],
+    [7,null,'mutable','computed-specifier','node-entry-path'],
+    [8,null,'<computed entry>','computed-specifier','node-entry-path'],
+    [9,null,'<computed entry>','computed-specifier','node-entry-path'],
+    [10,null,'<computed entry>','computed-specifier','node-entry-url'],
+  ]);
+  const refreshed = await scanRepository(snapshot.root,{previousSnapshot:snapshot});
+  assert.deepEqual(refreshed.edges.filter(edge => edge.kind === 'process').sort((a,b) => a.line - b.line), entries);
+});
+
 test('a process entry and a worker entry stay distinct from imports on the same route', async t => {
   const snapshot = await entryFixture(t, [
     'import { fork } from "node:child_process";',

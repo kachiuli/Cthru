@@ -9,6 +9,9 @@ export const purposeNames = {
 export function sourcePurpose(path = '') {
   if (/(^|\/)verification\/fixtures?\.(?:[cm]?[jt]s|[jt]sx)$/i.test(path)) return 'fixtures';
   if (/(^|\/)(__fixtures__|fixtures?|__mocks__)(\/|$)|\.fixture\.[^/]+$/i.test(path)) return 'fixtures';
+  if (/(^|\/)verification\/(?:browser|checks?|drivers?)(\/|$)/i.test(path) ||
+      /(^|\/)verification\/(?:review|browser|verification)-(?:driver|runner|check)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(path))
+    return 'tests';
   if (/(^|\/)(__tests__|tests?|spec|e2e)(\/|$)|\.(test|spec|e2e)\.[^/]+$/i.test(path)) return 'tests';
   if (/(^|\/)(docs?|documentation)(\/|$)/i.test(path)) return 'docs';
   if (/(^|\/)(generated|\.next)(\/|$)|(^|\/)next-env\.d\.ts$|\.generated\./i.test(path)) return 'generated';

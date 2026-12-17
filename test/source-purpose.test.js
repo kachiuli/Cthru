@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { sourcePurpose } from '../src/source-purpose.js';
+import { queryWorkspace } from '../src/server/query.js';
+import { buildIndex } from '../src/web/items.js';
+import { structuralDiagram } from '../src/web/diagram-model.js';
 
 test('only conventional fixture files in verification directories are support code', () => {
   for (const name of ['verification/fixtures.mjs','checkout/verification/fixture.tsx','app/verification/fixtures.cts'])
@@ -17,4 +20,45 @@ test('classifies colocated end-to-end specs as tests without hiding ordinary sou
   }
   assert.equal(sourcePurpose('features/checkout/e2e-client.ts'), 'application');
   assert.equal(sourcePurpose('features/checkout/cart.ts'), 'application');
+});
+
+test('verification drivers and checks stay out of the application dependency view', () => {
+  const support = [
+    'modules/checkout/verification/review-driver.mjs',
+    'modules/storage/verification/browser/session-runner.ts',
+    'modules/demo/verification/checks/privacy.mjs',
+  ];
+  for (const file of support) assert.equal(sourcePurpose(file), 'tests', file);
+  for (const file of [
+    'src/privacy.mjs',
+    'account/verification/service.ts',
+    'modules/demo/verification/privacy.mjs',
+    'modules/demo/browser/session-runner.ts',
+    'src/review-driver.mjs',
+  ]) assert.equal(sourcePurpose(file), 'application', file);
+
+  const files = ['src/app.mjs','src/storage.mjs',...support].map((path, index) => ({
+    id:'file:' + index, path, supported:true, componentId:'component:' + path.split('/')[1], symbols:[], exports:[],
+  }));
+  const byPath = new Map(files.map(file => [file.path,file]));
+  const edge = (id, from, to) => ({
+    id, sourceId:byPath.get(from).id, targetId:byPath.get(to).id, from, to,
+    kind:'import', moduleLoad:'runtime', resolution:'internal', specifier:'./' + to.split('/').at(-1), line:1,
+  });
+  const snapshot = {name:'verification-fixture',files, packages:[], components:[...new Set(files.map(file => file.componentId))].map(id => ({
+    id, path:id.slice('component:'.length), name:id.slice('component:'.length),
+    fileIds:files.filter(file => file.componentId === id).map(file => file.id),
+  })), edges:[
+    edge('production','src/app.mjs','src/storage.mjs'),
+    edge('support-a',support[0],support[1]),
+    edge('support-b',support[1],support[0]),
+  ]};
+  const state = {snapshot,agentAnalysis:{groups:[],roles:[],relationships:[],assessments:[]},rules:[]};
+  assert.deepEqual(queryWorkspace(state,{collection:'edges',purpose:'application'}).items.map(item => item.id), ['production']);
+  assert.deepEqual(queryWorkspace(state,{collection:'edges',purpose:'tests'}).items.map(item => item.id), ['support-a','support-b']);
+  const diagram = structuralDiagram('component',state,buildIndex(snapshot),null,false);
+  assert.deepEqual(diagram.edges.flatMap(route => route.refs.map(ref => ref.id)), ['production']);
+  const complete = structuralDiagram('component',state,buildIndex(snapshot),null,true);
+  assert.deepEqual(new Set(complete.edges.flatMap(route => route.refs.map(ref => ref.id))),
+    new Set(['production','support-a','support-b']));
 });
