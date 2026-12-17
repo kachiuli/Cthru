@@ -36,7 +36,8 @@ export function selectedFiles(item, idx) {
 export function structuralDiagram(kind, view, idx, scope, includeSupport = false) {
   const {snapshot} = view;
   const nodes = new Map(), routes = new Map(), owners = new Map();
-  const files = snapshot.files.filter(file => file.supported && (includeSupport || sourcePurpose(file.path) === 'application'));
+  const files = snapshot.files.filter(file => (file.supported || file.analysisStatus?.startsWith('css-imports-')) &&
+    (includeSupport || (file.purpose ?? sourcePurpose(file.path)) === 'application'));
   const usePackages = kind === 'system' && snapshot.packages.some(pkg => pkg.path !== '.');
   const components = new Set(files.map(file => file.componentId));
   const drill = scope && new Set(files.filter(file => scope.has(file.id)).map(f => f.componentId)).size <= 1;
@@ -74,7 +75,8 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
     if (!target || source === target) { hidden++; continue; }
     include(source);
     include(target);
-    const type = isNodeEntry(edge.kind) ? edge.kind : edge.typeOnly || edge.moduleLoad === 'erased' ? 'type'
+    const type = edge.moduleLoad === 'asset' ? 'stylesheet'
+      : isNodeEntry(edge.kind) ? edge.kind : edge.typeOnly || edge.moduleLoad === 'erased' ? 'type'
       : edge.moduleLoad === 'uncertain' ? 'uncertain' : edge.kind === 're-export' ? 're-export' : 'import';
     const key = JSON.stringify([source, target, type]);
     if (!routes.has(key)) routes.set(key, {id:'route-' + routes.size, source, target, kind:type, refs:[]});
@@ -84,7 +86,7 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
   const edges = [...routes.values()].map(route => {
     const count = route.refs.length;
     const noun = {type:'type reference', import:'import', uncertain:'uncertain load', 're-export':'re-export',
-      process:'child process', worker:'worker'}[route.kind];
+      process:'child process', worker:'worker', stylesheet:'stylesheet import'}[route.kind];
     const suffix = isNodeEntry(route.kind) ? (count === 1 ? ' entry' : ' entries') : (count === 1 ? '' : 's');
     return {...route, label:count + ' ' + noun + suffix, basis:'extracted'};
   });

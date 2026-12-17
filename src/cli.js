@@ -15,6 +15,8 @@ import { selectionFragment } from './viewer-link.js';
 import { encodeCursor } from './server/source-navigation.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
+const HEALTH_TIMEOUT_MS = 2_000;
+const MAX_CONSECUTIVE_SCAN_TIMEOUTS = 3;
 const usage = {
   status: 'status                        Show the local viewer, active checkout and scan progress',
   stop: 'stop                          Gracefully stop the viewer for this workspace',
@@ -97,15 +99,18 @@ function decodeCursor(token) {
 }
 
 async function health(url, needsDesign = false, managing = false) {
-  let response;
+  const signal = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
+  let info;
   try {
-    response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(2000), redirect: 'error' });
+    const response = await fetch(url + '/api/health', {signal, redirect:'error'});
+    if (response.ok) info = await response.json();
   } catch (error) {
     if (error.cause?.code === 'ECONNREFUSED') return false;
-    throw error;
+    if (signal.aborted)
+      fail(`The Cthru viewer did not respond within ${HEALTH_TIMEOUT_MS / 1_000} seconds.`, 'VIEWER_TIMEOUT');
+    if (!(error instanceof SyntaxError)) throw error;
   }
-  const info = await response.json().catch(() => ({}));
-  if (!response.ok || info.app !== 'Cthru' || info.apiVersion !== 2) {
+  if (info?.app !== 'Cthru' || info.apiVersion !== 2) {
     fail(
       'This port is occupied by a different service or an older Cthru viewer. Stop it or select CTHRU_PORT.',
       'VIEWER_MISMATCH'
@@ -121,7 +126,7 @@ async function health(url, needsDesign = false, managing = false) {
     fail('Restart the local Cthru service to open Architecture design, or choose a separate CTHRU_PORT and CTHRU_WORKSPACE.', 'VIEWER_MISMATCH');
   if (
     process.env.CTHRU_WORKSPACE &&
-    path.relative(path.resolve(process.env.CTHRU_WORKSPACE), info.workspaceBase) !== ''
+    (typeof info.workspaceBase !== 'string' || path.relative(path.resolve(process.env.CTHRU_WORKSPACE), info.workspaceBase) !== '')
   ) {
     fail('The viewer on this port uses a different CTHRU_WORKSPACE.', 'WORKSPACE_MISMATCH');
   }
@@ -130,13 +135,21 @@ async function health(url, needsDesign = false, managing = false) {
 
 async function waitForScan(url, info) {
   let lastNotice = 0;
+  let consecutiveTimeouts = 0;
   while (info.initializing) {
     if (human && Date.now() - lastNotice > 2500) {
       process.stderr.write(`${scanProgressLabel(info.scanProgress)}… ${url}\n`);
       lastNotice = Date.now();
     }
     await delay(500);
-    info = await health(url);
+    try {
+      info = await health(url);
+      consecutiveTimeouts = 0;
+    } catch (error) {
+      if (error.code !== 'VIEWER_TIMEOUT' || ++consecutiveTimeouts > MAX_CONSECUTIVE_SCAN_TIMEOUTS)
+        throw error;
+      continue;
+    }
     if (!info) fail('The viewer stopped during its initial scan.', 'VIEWER_OFFLINE');
   }
 }
@@ -781,7 +794,8 @@ try {
   process.stderr.write(
     (human ? 'Cthru: ' + error.message : JSON.stringify({ ok: false, code: error.code || 'CTHRU_ERROR', error: error.message })) + '\n'
   );
-  const badInput = error.code === 'USAGE' || error.code?.startsWith('ERR_PARSE_ARGS') ||
+  const badInput = error.code === 'USAGE' ||
+    (typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS')) ||
     ['POTETO_ADOPTION_INVALID','POTETO_BASELINE','POTETO_INVALID','POTETO_GIT_BASE'].includes(error.code) ||
     ['PotetoProjectError','RuleValidationError'].includes(error.name);
   process.exitCode = error.exitCode ?? (badInput ? 2 : error.status === 409 ? 3 : 1);

@@ -157,7 +157,7 @@ function dependencySearchText(reference, idx) {
   const cached = entries.get(reference);
   if (cached && cached.state === reference.detailState) return cached.text;
   const text = [reference.id, reference.specifier, reference.kind, reference.type, reference.resolution, reference.resolutionKind, reference.reason,
-    purposeNames[sourcePurpose(idx.files.get(reference.sourceId)?.path)],
+    purposeNames[reference.purpose ?? sourcePurpose(idx.files.get(reference.sourceId)?.path)],
     nodeName(idx, reference.sourceId), nodeName(idx, reference.targetId),
     dependencyOperation(reference), ...dependencyBindingNames(reference)].join(" ").toLowerCase();
   entries.set(reference, {text, state:reference.detailState});
@@ -168,7 +168,7 @@ function dependencyRecord(reference, idx) {
   const source = nodeName(idx, reference.sourceId, reference.sourcePath);
   const target = nodeName(idx, reference.targetId, reference.targetPath || reference.specifier);
   return recordButton(idx.getAny(reference.id), dependencyRoute(reference, { source, target }),
-    [purposeNames[sourcePurpose(source)], dependencyDetail(reference, { includeSpecifier: true }),
+    [purposeNames[reference.purpose ?? sourcePurpose(source)], dependencyDetail(reference, { includeSpecifier: true }),
       reference.reason === "no-importer-config" ? "No project covers this file" : reference.reason && words(reference.reason)].filter(Boolean).join(" · "),
     reference.basis && reference.basis !== "extracted" ? words(reference.basis) : moduleLoadLabel(reference),
     reference.stale);
@@ -188,7 +188,9 @@ function codebaseContent(view, idx, files, target, relevant, options) {
       options, file => options.declarationMatches
         ? [file.id, file.path, options.declarationMatches.has(file.id) ? options.query : ''].join(" ")
         : fileText(file), f => recordButton(idx.getAny(f.id), f.path,
-        f.supported ? `${f.symbolCount ?? f.symbols.length} declarations` : "Inventory only",
+        f.analysisStatus === "css-imports-only" ? "Partial CSS analysis" :
+          f.analysisStatus === "css-imports-limited" ? "CSS scan limited" :
+          f.supported ? `${f.symbolCount ?? f.symbols.length} declarations` : "Inventory only",
         words(f.analysisStatus ?? (f.supported ? "parsed" : "unsupported"))), "No inventoried files in this context.");
 }
 
@@ -257,7 +259,7 @@ function reviewGroups(view, idx, rows, options) {
   const groups = new Map();
   for (const edge of rows) {
     const file = idx.files.get(edge.sourceId);
-    const purpose = sourcePurpose(file?.path);
+    const purpose = file?.purpose ?? sourcePurpose(file?.path);
     const project = edge.importerProject || edge.configContext?.path ||
       idx.getAny(file?.packageId)?.title || 'No compiler project';
     const reason = words(edge.reason || (edge.conditionContext?.selectionCertain === false

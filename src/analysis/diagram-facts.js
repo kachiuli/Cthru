@@ -119,8 +119,8 @@ function classDiagrams(source) {
       nodes.push({
         id,
         label:name,
-        kind:'class',
-        detail:'Referenced here. Its declaration has not been located in this file.',
+        kind:'external-type',
+        detail:'Referenced here. Its declaration kind has not been verified in this file.',
         evidence:[lines(source, evidenceNode)],
       });
     }
@@ -147,6 +147,24 @@ function classDiagrams(source) {
     'Member types do not establish runtime object relationships.',
   ]);
   return result ? [result] : [];
+}
+
+const handlerMethods = new Set([
+  'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'use',
+  'on', 'once', 'subscribe', 'handle', 'addEventListener',
+]);
+
+// The scanner and diagram picker must agree on which callbacks are handlers.
+// Source lines alone cannot distinguish two different arrows on the same line.
+export function handlerName(node) {
+  const call = node.parent;
+  if (!ts.isCallExpression(call) || !call.arguments.includes(node)) return null;
+  const method = ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text :
+    ts.isIdentifier(call.expression) ? call.expression.text : '';
+  if (!handlerMethods.has(method)) return null;
+  const first = call.arguments[0];
+  const operation = ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first) ? first.text : '';
+  return method + (operation ? ' ' + operation : '') + ' handler';
 }
 
 function functionEntries(source) {
@@ -177,6 +195,12 @@ function functionEntries(source) {
         body = value.body;
         name = ts.isExportAssignment(node) ? (node.isExportEquals ? 'export=' : 'default') : safeNodeText(node.name,source.ast);
         kinds = [ts.isArrowFunction(value) ? 'arrow' : 'function'];
+      }
+    } else if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      name = handlerName(node);
+      if (name) {
+        body = node.body;
+        kinds = ['handler'];
       }
     }
     if (body) {
@@ -486,15 +510,9 @@ function importedStateEvidence(declarations, sources) {
   return evidence;
 }
 
-// Only use closed parameter types to rule out inferred transitions.
+// Closed input and output types can rule out a return-shaped transition.
 // Unresolved, recursive or open types leave the existing heuristic in place.
-function stateSwitchDomain(expression, entry, declarations, imported) {
-  const value = ts.skipParentheses(expression);
-  const property = ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
-  const subject = property === undefined ? value : value.expression;
-  if (!ts.isIdentifier(subject)) return null;
-  const owner = entry.body.parent;
-  const parameter = owner.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === subject.text);
+function closedStateDomain(type, field, owner, declarations, imported) {
   const values = new Set();
   const evidence = new Set();
   let visits = 0;
@@ -523,7 +541,16 @@ function stateSwitchDomain(expression, entry, declarations, imported) {
     values.add(key);
     return values.size <= MAX_NODES;
   }
-  return collect(parameter?.type, property) ? {values, evidence:[...evidence]} : null;
+  return collect(type, field) ? {values, evidence:[...evidence]} : null;
+}
+
+function stateSwitchDomain(expression, owner, declarations, imported) {
+  const value = ts.skipParentheses(expression);
+  const property = ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+  const subject = property === undefined ? value : value.expression;
+  if (!ts.isIdentifier(subject)) return null;
+  const parameter = owner.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === subject.text);
+  return closedStateDomain(parameter?.type, property, owner, declarations, imported);
 }
 
 function* stateCaseStatements(statements, depth = 0) {
@@ -551,6 +578,63 @@ function stateSwitchNodes(entry) {
   return switches;
 }
 
+function statePattern(node, owner, typeDeclarations, imported) {
+  const expression = node.expression.getText();
+  const selected = expression.trim().split('.').at(-1) ?? '';
+  // A formatter can switch on event.type or event.kind and return any text.
+  // Only a state-specific name supports a return to a previously unseen state.
+  const stateCue = /^(?:state|status|phase|stage|step|mode|lifecycle)$/i.test(selected) ||
+    /(?:State|Status|Phase|Stage|Step|Mode|Lifecycle)$/.test(selected);
+  const discriminator = /^(?:kind|type|discriminant)$/i.test(selected) ||
+    /(?:Kind|Type|Discriminant)$/.test(selected);
+  const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
+  if (clauses.length > MAX_NODES) return null;
+  const switchDomain = stateSwitchDomain(node.expression, owner, typeDeclarations, imported);
+  const returnDomain = closedStateDomain(owner.type, undefined, owner, typeDeclarations, imported);
+  const returnCompatible = !switchDomain || !returnDomain ||
+    [...returnDomain.values].every(value => switchDomain.values.has(value));
+  const caseLabels = new Set(clauses
+    .map(clause => stateKey(clause.expression))
+    .filter(value => value !== null));
+
+  function* steps(clause) {
+    for (const statement of stateCaseStatements(clause.statements)) {
+      if (ts.isThrowStatement(statement) || ts.isBreakStatement(statement) || ts.isContinueStatement(statement)) return;
+      if (ts.isReturnStatement(statement)) {
+        if (!returnCompatible || !statement.expression) return;
+        const key = stateKey(statement.expression);
+        if (key === null) return;
+        const returnEvidence = caseLabels.has(key) ? 'observed'
+          : stateCue && switchDomain?.values.has(key) ? 'domain'
+          : stateCue && !switchDomain ? 'unknown' : '';
+        if (returnEvidence) yield {statement, value:statement.expression, returnEvidence};
+        return;
+      }
+      if (!ts.isExpressionStatement(statement) || !ts.isBinaryExpression(statement.expression)) continue;
+      const {left, operatorToken, right} = statement.expression;
+      if (operatorToken.kind !== ts.SyntaxKind.EqualsToken || left.getText() !== expression) continue;
+      const key = stateKey(right);
+      if (key === null || !(stateCue || discriminator || caseLabels.has(key))) return;
+      yield {statement, value:right, returnEvidence:''};
+    }
+  }
+  return {clauses, switchDomain, steps};
+}
+
+// Reuse the on-demand transition rules, stopping at the first drawable
+// step. Imported types are checked later, during snapshot-aware source reads.
+export function stateSourceFilter(ast) {
+  let declarations;
+  const imported = new Map();
+  return node => {
+    const owner = ts.findAncestor(node, ts.isFunctionLike);
+    if (!owner || /(?:password|passwd|secret|token|api[_-]?key|authorization)/i.test(node.expression.getText())) return false;
+    declarations ??= stateTypeDeclarations(ast);
+    const pattern = statePattern(node, owner, declarations, imported);
+    return pattern?.clauses.some(clause => stateKey(clause.expression) !== null && !pattern.steps(clause).next().done);
+  };
+}
+
 function stateDiagrams(source, symbolId, typeSources) {
   const diagrams = [];
   let truncated = false;
@@ -575,19 +659,9 @@ function stateDiagrams(source, symbolId, typeSources) {
       const titleQualifier = titleCount > 1 ? ` · switch ${occurrence} of ${titleCount}` : '';
       const diagramIdentity = identityCounts.get(baseIdentity) > 1
         ? `switch:${node.getStart(source.ast)}:${baseIdentity}` : baseIdentity;
-      const selected = expression.trim().split('.').at(-1) ?? '';
-      // A formatter can switch on event.type or event.kind and return any text.
-      // Only a state-specific name supports a return to a previously unseen state.
-      const stateCue = /^(?:state|status|phase|stage|step|mode|lifecycle)$/i.test(selected) ||
-        /(?:State|Status|Phase|Stage|Step|Mode|Lifecycle)$/.test(selected);
-      const discriminator = /^(?:kind|type|discriminant)$/i.test(selected) ||
-        /(?:Kind|Type|Discriminant)$/.test(selected);
-      const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
-      if (clauses.length > MAX_NODES) continue;
-      const switchDomain = stateSwitchDomain(node.expression, entry, typeDeclarations, imported);
-      const caseLabels = new Set(clauses
-        .map(clause => stateKey(clause.expression))
-        .filter(value => value !== null));
+      const pattern = statePattern(node, entry.body.parent, typeDeclarations, imported);
+      if (!pattern) continue;
+      const {clauses, switchDomain, steps} = pattern;
       const states = new Map();
       const stateKeysByLabel = new Map();
       const transitions = [];
@@ -619,60 +693,31 @@ function stateDiagrams(source, symbolId, typeSources) {
         const from = literalValue(clause.expression);
         if (from === null) continue;
         const fromKey = stateKey(clause.expression);
-        const sourceId = getState(fromKey, from, clause.expression);
-        let currentSourceId = sourceId;
-        for (const statement of stateCaseStatements(clause.statements)) {
-          let target = null;
-          let targetKey = null;
-          let basis = 'extracted';
-          let returnEvidence = '';
-          if (ts.isReturnStatement(statement) && statement.expression) {
-            const returned = literalValue(statement.expression);
-            const key = stateKey(statement.expression);
-            if (returned !== null && caseLabels.has(key)) returnEvidence = 'observed';
-            else if (returned !== null && stateCue && switchDomain?.values.has(key)) returnEvidence = 'domain';
-            else if (returned !== null && stateCue && switchDomain === null) returnEvidence = 'unknown';
-            if (returnEvidence) {
-              target = returned;
-              targetKey = key;
-              basis = 'inferred';
-              inferredReturns = true;
-              if (returnEvidence === 'unknown') uncertainReturns = true;
-            }
-          }
-          if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
-              statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-              statement.expression.left.getText(source.ast) === expression) {
-            const assigned = literalValue(statement.expression.right);
-            const key = stateKey(statement.expression.right);
-            if (assigned !== null && (stateCue || discriminator || caseLabels.has(key))) {
-              target = assigned;
-              targetKey = key;
-            } else currentSourceId = null;
-          }
-          if (target !== null && currentSourceId !== null) {
-            const targetId = getState(targetKey, target, statement,
-              returnEvidence === 'unknown'
-                ? 'Possible return projection; switch state domain is unknown'
-                : basis === 'inferred' ? 'Inferred from a return value' : 'Explicit assignment');
-            transitions.push({
-              id:`transition:${transitions.length}`,
-              source:currentSourceId,
-              target:targetId,
-              label:returnEvidence === 'unknown' ? 'may transition to' : 'transitions to',
-              kind:'transition',
-              basis,
-              detail:returnEvidence === 'observed' ? 'Returned value matches an observed switch case'
-                : returnEvidence === 'domain' ? 'Returned value matches the closed switch state domain'
-                  : returnEvidence === 'unknown'
-                    ? 'Return projection is uncertain because the switch state domain is unknown'
-                    : 'Explicit assignment',
-              refId:entry.symbol?.id,
-              evidence:[lines(source, statement), ...(returnEvidence === 'domain' ? switchDomain.evidence : [])],
-            });
-            currentSourceId = targetId;
-          }
-          if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement) || ts.isBreakStatement(statement)) break;
+        let currentSourceId = getState(fromKey, from, clause.expression);
+        for (const {statement, value, returnEvidence} of steps(clause)) {
+          const basis = returnEvidence ? 'inferred' : 'extracted';
+          if (returnEvidence) inferredReturns = true;
+          if (returnEvidence === 'unknown') uncertainReturns = true;
+          const targetId = getState(stateKey(value), literalValue(value), statement,
+            returnEvidence === 'unknown'
+              ? 'Possible return projection; switch state domain is unknown'
+              : basis === 'inferred' ? 'Inferred from a return value' : 'Explicit assignment');
+          transitions.push({
+            id:`transition:${transitions.length}`,
+            source:currentSourceId,
+            target:targetId,
+            label:returnEvidence === 'unknown' ? 'may transition to' : 'transitions to',
+            kind:'transition',
+            basis,
+            detail:returnEvidence === 'observed' ? 'Returned value matches an observed switch case'
+              : returnEvidence === 'domain' ? 'Returned value matches the closed switch state domain'
+                : returnEvidence === 'unknown'
+                  ? 'Return projection is uncertain because the switch state domain is unknown'
+                  : 'Explicit assignment',
+            refId:entry.symbol?.id,
+            evidence:[lines(source, statement), ...(returnEvidence === 'domain' ? switchDomain.evidence : [])],
+          });
+          currentSourceId = targetId;
         }
       }
       if (!transitions.length) continue;
@@ -702,6 +747,31 @@ function stateDiagrams(source, symbolId, typeSources) {
   return diagrams;
 }
 
+// Quoted arguments have already been masked. Consume whole arguments so an
+// incomplete or duplicate key cannot create a false relationship.
+function relationColumns(suffix) {
+  const args = /@relation\s*\(([^)]*)\)/.exec(suffix)?.[1];
+  if (!args) return null;
+  const argument = /\s*(?:""|(\w+)\s*:\s*(""|\w+|\[[^\]]*\]))\s*(?:,|$)/y;
+  const names = new Set();
+  const keys = new Map();
+  while (argument.lastIndex < args.length) {
+    const match = argument.exec(args);
+    if (!match) return null;
+    const [, name, value] = match;
+    if (names.has(name)) return null;
+    names.add(name);
+    if (name !== 'fields' && name !== 'references') continue;
+    if (!value.startsWith('[')) return null;
+    const columns = value.slice(1,-1).split(',').map(item => item.trim());
+    if (columns.length > 32 || columns.some(item => !/^[A-Za-z_]\w*$/.test(item))) return null;
+    keys.set(name, columns);
+  }
+  const fields = keys.get('fields'), references = keys.get('references');
+  if (!fields || fields.length !== references?.length) return null;
+  return fields.join(', ') + ' → ' + references.join(', ');
+}
+
 function prismaDiagrams(source) {
   if (!/\.prisma$/i.test(source.file.path)) return [];
   // Keep line evidence and the presence of a quoted relation name, never its
@@ -725,10 +795,10 @@ function prismaDiagrams(source) {
       if (fields.length < 80)
         fields.push(`${field[1]}: ${field[2]}${/@id\b/.test(suffix) ? ' [PK]' : ''}`);
       else fieldsOmitted++;
-      const relation = /@relation\s*\(\s*(?:"[^"]*"\s*,\s*)?fields\s*:\s*\[([^\]]+)\]\s*,\s*references\s*:\s*\[([^\]]+)\]/.exec(suffix);
-      if (relation) relations.push({
+      const label = relationColumns(suffix);
+      if (label) relations.push({
         target:field[2].replace(/[?\[\]]/g, ''),
-        label:`${relation[1].trim()} → ${relation[2].trim()}`,
+        label,
         line:index + 1,
       });
     }

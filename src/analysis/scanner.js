@@ -9,6 +9,7 @@ import {
   scan,
 } from "../scanner.js";
 import { splitSourceLines } from "../source-lines.js";
+import { sourcePurpose } from "../source-purpose.js";
 
 const COMPONENT_ROOTS = new Set([
   "src",
@@ -141,9 +142,20 @@ export async function scanRepository(repositoryRoot, options = {}) {
     ].join(":");
     return normalizedEdge(edge, id);
   });
+  // A name like verification/privacy.mjs is ambiguous on its own. Extend the
+  // driver hint by one hop only, and withdraw it for any application importer.
+  const helpers = new Set(), shared = new Set();
+  for (const {from,to} of edges) {
+    if (!to || !/(^|\/)verification\/[^/]+$/i.test(to) || sourcePurpose(to) !== "application") continue;
+    const purpose = sourcePurpose(from);
+    if (purpose === "application") shared.add(to);
+    if (purpose === "tests" && from.startsWith(to.slice(0,to.lastIndexOf("/") + 1))) helpers.add(to);
+  }
+  for (const path of shared) helpers.delete(path);
   const edgesByFile = new Map();
   let importReferenceCount = 0;
   for (const edge of edges) {
+    if (helpers.has(edge.from)) edge.purpose = "tests";
     if (!isNodeEntry(edge.kind)) importReferenceCount++;
     const ids = edgesByFile.get(edge.from) ?? [];
     ids.push(edge.id);
@@ -155,6 +167,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
       ...file,
       id: stableId("file", file.path),
       legacyId: file.id,
+      ...(helpers.has(file.path) && {purpose:"tests"}),
       componentId: stableId("component", component),
       packageId: stableId("package", file.package),
       readable: sourceMayBeRead(file, legacySnapshot.root),

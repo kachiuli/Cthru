@@ -275,7 +275,7 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
     caption: 'Dependency plan',
     searchText,
     evidenceHtml: ({ reference }) => '<small class="dependency-purpose">' +
-      esc(purposeNames[sourcePurpose(reference.sourcePath ?? reference.path)]) + ' source</small>' +
+      esc(purposeNames[reference.purpose ?? sourcePurpose(reference.sourcePath ?? reference.path)]) + ' source</small>' +
       evidenceReference(reference, catalog, design, true) + designContractDetails(reference, catalog, false),
     showVerification: Boolean(comparisonReport),
     actionAttributes: row => ({ 'data-plan-id': item.state === 'unchanged'
@@ -301,7 +301,7 @@ export function designReferenceInspector(item, catalog, design, selectedRefIds =
   const selectionSummary = `${selectedCount} selected · ${visibleSelectedCount} visible selected · ` +
     `${hiddenSelectedCount} hidden selected · ${referenceSummary}`;
   const bundleCounts = dependencyBundleCountLabel(refs.map(entry => entry.ref));
-  const purposeFiles = new Map(groups.map(file => [file.key, sourcePurpose(file.sourcePath)]));
+  const purposeFiles = new Map(groups.map(file => [file.key, file.purpose ?? sourcePurpose(file.sourcePath)]));
   const purposeCounts = Object.entries([...purposeFiles.values()].reduce((counts, purpose) => {
     counts[purpose] = (counts[purpose] ?? 0) + 1; return counts;
   }, {})).map(([purpose, count]) => `${count} ${purposeNames[purpose].toLowerCase()} source file${count === 1 ? '' : 's'}`).join(' · ');

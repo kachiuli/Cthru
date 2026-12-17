@@ -16,6 +16,8 @@ import { SCANNER_VERSION } from "./scanner-version.js";
 import { MAX_FILES } from "./scan-options.js";
 import { matchPackageKey } from "./analysis/package-pattern.js";
 import { extensionCandidates, stylesheetAssociation } from "./analysis/resolution-evidence.js";
+import { stylesheetImports } from "./analysis/stylesheet-imports.js";
+import { handlerName, stateSourceFilter } from "./analysis/diagram-facts.js";
 import { needsDependencyReview, unresolvedLiteral } from "./resolution-status.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
@@ -243,6 +245,10 @@ export async function scan(requestedRoot, options = {}) {
   progress?.({ phase: 'resolving', completed: files.length, total: discovered.length });
   const edges = [];
   const edgeOccurrences = new Map();
+  const css = {files:0, bytes:0, imports:0, skipped:0};
+  const cssBudget = Math.min(4 * 1024 * 1024, maxTotalAnalyzedBytes - analyzedBytes);
+  // The map also acts as a work queue. Append each reachable sheet once,
+  // after JS/TS has had first use of the scan budget, even in a CSS cycle.
   for (const [filePath, references] of referencesByFile) {
     const importerConfig = compilerContextForFile(filePath, config);
     for (const reference of references) {
@@ -250,7 +256,7 @@ export async function scan(requestedRoot, options = {}) {
       const resolutionConfig = resolutionFrom === filePath
         ? importerConfig
         : compilerContextForFile(resolutionFrom, config);
-      const resolution = reference.computed
+      let resolution = reference.computed
         ? {
           to: null,
           status: "unresolved",
@@ -279,13 +285,40 @@ export async function scan(requestedRoot, options = {}) {
           reference.moduleLoad,
           reference.moduleLoadReason,
         );
+      if (knownFiles.get(resolution.to)?.language === "stylesheet" &&
+          reference.moduleLoad !== "asset" && reference.moduleLoad !== "erased") {
+        resolution = resolveStylesheet(filePath, reference, resolution, importerConfig, packageDirectories);
+      }
+      if (resolution.resolutionKind === "stylesheet" && !referencesByFile.has(resolution.to)) {
+        const sheet = knownFiles.get(resolution.to);
+        const imports = [];
+        referencesByFile.set(sheet.path, imports);
+        if (inScope(sheet.path) && sheet.size <= maxAnalyzedFileBytes && css.files < 512 &&
+            css.bytes + sheet.size <= cssBudget && css.imports < 4096) {
+          css.files++;
+          css.bytes += sheet.size;
+          const source = await readSource({root, files:[sheet]}, sheet.path).catch(() => null);
+          if (source !== null) {
+            sheet.analysisStatus = "css-imports-only";
+            for (const entry of stylesheetImports(source)) {
+              if (css.imports >= 4096) { sheet.analysisStatus = "css-imports-limited"; break; }
+              imports.push(entry);
+              css.imports++;
+            }
+          }
+        }
+        if (sheet.analysisStatus !== "css-imports-only") {
+          sheet.analysisStatus = "css-imports-limited";
+          css.skipped++;
+        }
+      }
       if (!["dynamic-import-url", "node-entry-url"].includes(reference.moduleLoadReason) &&
           ["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
           !path.posix.extname(reference.specifier)) {
         const base = path.posix.join(path.posix.dirname(resolutionFrom), reference.specifier);
         resolution.association = extensionCandidates(base, knownFiles);
       }
-      if (resolution.reason === "relative-target-missing") {
+      if (resolution.reason === "relative-target-missing" && reference.moduleLoad !== "asset") {
         const expectedBase = path.posix.join(path.posix.dirname(resolutionFrom), reference.specifier);
         const base = expectedBase.toLowerCase();
         const similar = resolveKnownBaseDetails(base, pathsByCaseFold,
@@ -332,7 +365,9 @@ export async function scan(requestedRoot, options = {}) {
           {dependencyDeclarationCandidates: resolution.dependencyDeclarationCandidates}),
         ...(resolution.configurationContextIncomplete ? { configurationContextIncomplete: true } : {}),
         bindings: reference.bindings,
-        moduleLoad: resolution.resolutionKind === "stylesheet" ? "asset" : reference.moduleLoad,
+        moduleLoad: resolution.resolutionKind === "stylesheet" ? "asset"
+          : resolution.reason === "unsupported-asset-reference" && reference.moduleLoadReason === "side-effect-import"
+            ? "uncertain" : reference.moduleLoad,
         moduleLoadReason: reference.moduleLoadReason,
         ...(reference.resolutionFrom ? { resolutionBase: reference.resolutionFrom } : {}),
         ...(reference.resolutionMode ? { resolutionMode: reference.resolutionMode } : {}),
@@ -411,6 +446,9 @@ export async function scan(requestedRoot, options = {}) {
     )).length,
     unsupportedAssetReferences: edges.filter(edge => edge.reason === "unsupported-asset-reference").length,
     stylesheetReferences: edges.filter(edge => edge.resolutionKind === "stylesheet").length,
+    stylesheetImportFiles: countStatus("css-imports-only"),
+    stylesheetImportBytes: css.bytes,
+    skippedStylesheets: css.skipped,
     unresolvedWorkspace: edges.filter(edge => ["workspace-unresolved", "conditional-unresolved"].includes(edge.resolutionKind)).length,
     missingWorkspaceDeclarations: edges.filter(edge => edge.reason === "workspace-declaration-target-missing").length,
     uncertainConditionalReferences: edges.filter(edge => edge.conditionContext?.selectionCertain === false).length,
@@ -437,7 +475,7 @@ export async function scan(requestedRoot, options = {}) {
     }))
     .sort((left, right) => left.path.localeCompare(right.path));
 
-  const analysisComplete = files.every((file) => !file.supported || file.analysisComplete)
+  const analysisComplete = !css.skipped && files.every((file) => !file.supported || file.analysisComplete)
     && !warnings.some((warning) => [
       "analysis-size-limit",
       "binary-source",
@@ -544,7 +582,8 @@ function previousParsedFacts(snapshot) {
       line: edge.line,
       bindings: edge.bindings ?? [],
       // Reapply asset resolution from the original syntax on every refresh.
-      moduleLoad: edge.moduleLoad === "asset" ? "runtime" : edge.moduleLoad,
+      moduleLoad: edge.moduleLoad === "asset" || edge.moduleLoadReason === "side-effect-import"
+        ? "runtime" : edge.moduleLoad,
       moduleLoadReason: edge.moduleLoadReason,
       ...(edge.resolutionBase ? { resolutionFrom: edge.resolutionBase } : {}),
       ...(edge.resolutionMode ? { resolutionMode: edge.resolutionMode } : {}),
@@ -1639,6 +1678,8 @@ function extractDeclarations(sourceFile, filePath) {
   const occurrences = new Map();
   const coalescedOverloads = new Set();
 
+  const stateTransitionCandidate = stateSourceFilter(sourceFile);
+
   function addSymbol(node, name, kind, parentId, inputs = [], output = "", parameterNodes = [], annotation = null) {
     const occurrenceKey = JSON.stringify([parentId, kind, name]);
     const occurrence = (occurrences.get(occurrenceKey) ?? 0) + 1;
@@ -1682,7 +1723,8 @@ function extractDeclarations(sourceFile, filePath) {
   function visit(node, parentId) {
     if (node.parent === sourceFile && (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)))
       diagramKinds.add("class");
-    if (ts.isSwitchStatement(node) && parentId) diagramKinds.add("state");
+    if (ts.isSwitchStatement(node) && parentId && !diagramKinds.has("state") && stateTransitionCandidate(node))
+      diagramKinds.add("state");
     if (ts.isFunctionLike(node) && node.body &&
         (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) ||
          ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent) ||
@@ -1765,24 +1807,8 @@ function extractDeclarations(sourceFile, filePath) {
         );
       }
     } else if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
-      const call = ts.isCallExpression(node.parent) && node.parent.arguments.includes(node)
-        ? node.parent
-        : null;
-      const method = call && ts.isPropertyAccessExpression(call.expression)
-        ? call.expression.name.text
-        : call && ts.isIdentifier(call.expression)
-          ? call.expression.text
-          : "";
-      const handlerMethods = new Set([
-        "get", "post", "put", "patch", "delete", "head", "options", "use",
-        "on", "once", "subscribe", "handle", "addEventListener",
-      ]);
-      if (call && handlerMethods.has(method)) {
-        const first = call.arguments[0];
-        const operation = first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))
-          ? first.text
-          : "";
-        const name = `${method}${operation ? ` ${operation}` : ""} handler`;
+      const name = handlerName(node);
+      if (name) {
         nextParent = addSymbol(
           node,
           name,
@@ -1792,6 +1818,7 @@ function extractDeclarations(sourceFile, filePath) {
           node.type?.getText(sourceFile) ?? "inferred",
           node.parameters,
         );
+        if (node.body) diagramKinds.add("activity");
       }
     }
 
@@ -1920,6 +1947,7 @@ function extractReferences(sourceFile, compilerContext) {
   const {
     entryFactories,
     urlNames,
+    fileURLToPathNames,
     pathToFileURLNames,
     factoryVisible,
     loaderBindingAt,
@@ -2152,10 +2180,18 @@ function extractReferences(sourceFile, compilerContext) {
       const kind = entryFactories.get(node.expression.text);
       if (ts.isNewExpression(node) === (kind === "worker")) {
         const argument = ts.skipParentheses(node.arguments[0]);
-        const relativeUrl = isModuleRelativeUrl(argument, urlNames) && factoryVisible(argument, argument.expression.text);
-        const filename = relativeUrl ? argument.arguments[0] : argument;
-        const literal = literalText(filename);
-        add(node, literal ?? (ts.isIdentifier(filename) ? filename.text : "<computed entry>"), kind, false, [], {
+        const directUrl = moduleRelativeUrlExpression(argument, urlNames, factoryVisible);
+        const convertedUrl = fileURLToPathUrlExpression(
+          argument,
+          fileURLToPathNames,
+          urlNames,
+          factoryVisible,
+        );
+        const binding = ts.isIdentifier(argument) ? loaderBindingAt(argument, argument.text) : null;
+        const savedUrl = binding?.entryUrl && binding.declaredAt <= argument.pos ? binding.entryUrl : null;
+        const relativeUrl = directUrl || convertedUrl || savedUrl;
+        const literal = relativeUrl ? literalText(relativeUrl.arguments[0]) : literalText(argument);
+        add(node, literal ?? (ts.isIdentifier(argument) ? argument.text : "<computed entry>"), kind, false, [], {
           computed: literal === undefined,
           moduleLoadReason: relativeUrl ? "node-entry-url" : "node-entry-path",
         });
@@ -2214,6 +2250,15 @@ function moduleRelativeUrlExpression(node, urlNames, factoryVisible) {
     : null;
 }
 
+function fileURLToPathUrlExpression(node, fileURLToPathNames, urlNames, factoryVisible) {
+  if (!node) return null;
+  const value = ts.skipParentheses(node);
+  if (!ts.isCallExpression(value) || value.questionDotToken || value.arguments.length !== 1 ||
+      !ts.isIdentifier(value.expression) || !fileURLToPathNames.has(value.expression.text) ||
+      !factoryVisible(value, value.expression.text)) return null;
+  return moduleRelativeUrlExpression(value.arguments[0], urlNames, factoryVisible);
+}
+
 function isSafeModuleRelativeSpecifier(specifier) {
   return typeof specifier === "string"
     && (specifier.startsWith("./") || specifier.startsWith("../"))
@@ -2253,6 +2298,7 @@ function collectLoaderBindings(sourceFile) {
   const bindings = new Map();
   const entryFactories = new Map();
   const urlNames = new Set(["URL"]);
+  const fileURLToPathNames = new Set();
   const pathToFileURLNames = new Set();
   const createRequireNames = new Set();
   const moduleNamespaces = new Set();
@@ -2271,6 +2317,7 @@ function collectLoaderBindings(sourceFile) {
         else if (builtin === "child_process" && imported === "fork") entryFactories.set(element.name.text, "process");
         else if (builtin === "worker_threads" && imported === "Worker") entryFactories.set(element.name.text, "worker");
         else if (builtin === "url" && imported === "URL") urlNames.add(element.name.text);
+        else if (builtin === "url" && imported === "fileURLToPath") fileURLToPathNames.add(element.name.text);
         else if (builtin === "url" && imported === "pathToFileURL") pathToFileURLNames.add(element.name.text);
         else continue;
         factoryImportBindings.add(element);
@@ -2299,6 +2346,7 @@ function collectLoaderBindings(sourceFile) {
     ...moduleNamespaces,
     ...entryFactories.keys(),
     ...urlNames,
+    ...fileURLToPathNames,
     ...pathToFileURLNames,
   ]);
   const factoryShadows = new Map();
@@ -2333,7 +2381,9 @@ function collectLoaderBindings(sourceFile) {
     if (ts.isVariableDeclaration(node)) {
       // Index only possible loaders. Check their scope again once all
       // declarations, including later shadows, have been collected.
-      if (ts.isIdentifier(node.name) && createRequireInitializer(node.initializer))
+      if (ts.isIdentifier(node.name) && (createRequireInitializer(node.initializer) ||
+          (entryFactories.size && fileURLToPathNames.size &&
+            fileURLToPathUrlExpression(node.initializer, fileURLToPathNames, urlNames, factoryVisible))))
         loaderNames.add(node.name.text);
       addFactoryShadow(variableScope(node), bindingNames(node.name));
     } else if (ts.isParameter(node)) {
@@ -2386,6 +2436,8 @@ function collectLoaderBindings(sourceFile) {
       const immutable = ts.isVariableDeclarationList(node.parent)
         && Boolean(node.parent.flags & ts.NodeFlags.Const);
       const resolutionFrom = initializer && immutable ? createRequireBase(initializer) : null;
+      const entryUrl = immutable && ts.isIdentifier(node.name) && loaderNames.has(node.name.text)
+        ? fileURLToPathUrlExpression(node.initializer, fileURLToPathNames, urlNames, factoryVisible) : null;
       const loader = !initializer
         ? { kind: "local" }
         : !immutable
@@ -2393,6 +2445,10 @@ function collectLoaderBindings(sourceFile) {
           : resolutionFrom
             ? { kind: "module", source: "create-require", resolutionFrom }
             : { kind: "uncertain-module", source: "create-require", reason: "create-require-base-unavailable" };
+      if (entryUrl && isSafeModuleRelativeSpecifier(literalText(entryUrl.arguments[0]))) {
+        loader.entryUrl = entryUrl;
+        loader.declaredAt = node.end;
+      }
       for (const name of bindingNames(node.name)) add(scope, name, loader);
     } else if (ts.isParameter(node)) {
       for (const name of bindingNames(node.name)) add(node.parent, name, { kind: "local" });
@@ -2431,6 +2487,7 @@ function collectLoaderBindings(sourceFile) {
   return {
     entryFactories,
     urlNames,
+    fileURLToPathNames,
     pathToFileURLNames,
     factoryVisible,
     loaderBindingAt,
@@ -2620,6 +2677,42 @@ function viteAssetQuerySourcePath(specifier, fromFile, root, knownFiles) {
   return raw || !file.supported ? candidate : null;
 }
 
+// A public export can identify a CSS file, but it cannot establish that the
+// importer supports stylesheets. Keep both pieces of evidence on the edge.
+function resolveStylesheet(file, reference, resolution, context, packages) {
+  const {to: sourcePath, resolutionKind, association} = resolution;
+  const options = context.config.options;
+  const workspaceExport = resolutionKind === "workspace-export";
+  const exactExport = workspaceExport && resolution.workspaceDeclaration?.declared &&
+    resolution.conditionContext?.selectionCertain !== false &&
+    path.posix.join(association.packagePath, association.exportTarget) === sourcePath;
+  let loader;
+  if (sourcePath.endsWith(".css") && (resolutionKind === "relative" || exactExport) && context.complete &&
+      moduleResolutionName(options.moduleResolution) === "bundler" &&
+      reference.kind === "import" && !reference.typeOnly && reference.moduleLoad === "runtime") {
+    const importer = packageDetailsForFile(file, packages);
+    const dependencies = importer.details?.dependencyDeclarations;
+    const vite = declarationList(dependencies?.get("vite"));
+    loader = stylesheetAssociation({
+      file, sourcePath, workspaceExport, sideEffect:reference.moduleLoadReason === "side-effect-import",
+      packagePath: importer.path, manifestPath: importer.details?.manifestPath,
+      nextVersion: preferredDependencyDeclaration(dependencies?.get("next"))?.specifier,
+      viteVersion: vite.length === 1 ? vite[0].specifier : undefined,
+      configPath: context.path, types: options.types, plugins: options.plugins,
+    });
+  }
+  const evidence = loader ?? {kind:"unsupported-asset", sourcePath};
+  return {
+    ...resolution,
+    association: association ? {...association, stylesheet:evidence} : evidence,
+    ...(loader ? {resolutionKind:"stylesheet"} : {
+      to:null, status:"unresolved", reason:"unsupported-asset-reference",
+      resolutionKind:workspaceExport ? "workspace-unresolved" :
+        resolutionKind === "relative" ? "relative-unresolved" : "internal-unresolved",
+    }),
+  };
+}
+
 function resolveReference(
   specifier,
   fromFile,
@@ -2636,6 +2729,14 @@ function resolveReference(
   const compilerContext = compilerContextForFile(fromFile, configIndex);
   const configContext = serializableConfigContext(compilerContext);
   const dynamicUrl = moduleLoadReason === "dynamic-import-url";
+  if (moduleLoadReason === "css-import") {
+    const target = path.posix.join(path.posix.dirname(fromFile), specifier);
+    if (knownFiles.has(target) && !isSensitivePath(target, root)) {
+      return {to:target, status:"resolved", resolutionKind:"stylesheet",
+        association:{kind:"css-import", sourcePath:target, transformVerified:false}};
+    }
+    return {to:null, status:"unresolved", resolutionKind:"relative-unresolved", reason:"relative-target-missing"};
+  }
   if (dynamicUrl || referenceKind === "process" || referenceKind === "worker") {
     // An import.meta.url target names an exact file. TypeScript paths and
     // extension substitution do not apply. String paths depend on the caller's cwd.
@@ -2751,23 +2852,8 @@ function resolveReference(
       ? exactRelativePath
       : queryAssetPath;
     if (!outputAssociation && unsupportedAssetPath) {
-      if (!queryAssetPath && useConfiguredResolution && referenceKind === "import" && !typeOnly &&
-          moduleLoad === "runtime" && exactRelativePath.endsWith(".css")) {
-        const importer = packageDetailsForFile(fromFile, packageDirectories);
-        const next = preferredDependencyDeclaration(importer.details?.dependencyDeclarations.get("next"));
-        const vite = declarationList(importer.details?.dependencyDeclarations.get("vite"));
-        const association = stylesheetAssociation({
-          file: fromFile, sourcePath: exactRelativePath, sideEffect:moduleLoadReason === "side-effect-import",
-          packagePath: importer.path, manifestPath: importer.details?.manifestPath,
-          nextVersion: next?.specifier, configPath: compilerContext.path,
-          viteVersion: vite.length === 1 ? vite[0].specifier : undefined,
-          types: compilerContext.config.options.types,
-          plugins: compilerContext.config.options.plugins,
-        });
-        if (association) return {
-          to: exactRelativePath, status: "resolved", resolutionKind: "stylesheet", configContext, association,
-        };
-      }
+      if (!queryAssetPath && exactRelativePath.endsWith(".css") && moduleLoad !== "erased")
+        return {to:exactRelativePath, status:"resolved", resolutionKind:"relative", configContext};
       return {
         to: null,
         status: "unresolved",

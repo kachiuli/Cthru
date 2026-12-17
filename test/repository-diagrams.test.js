@@ -153,6 +153,97 @@ test('an eligible source with no bounded diagram explains the extraction gap', a
   assert.match(result.notice,/source was read/i);
 });
 
+test('state source eligibility excludes dispatch-only switches and keeps assignments', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-state-eligibility-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  await mkdir(project);
+  await writeFile(path.join(project,'render.ts'), `
+    export function render(value: string) {
+      switch (value) {
+        case "A": log(value); break;
+        case "B": log("b"); break;
+      }
+    }`);
+  await writeFile(path.join(project,'transition.ts'), `
+    export function next(state: "open" | "closed") {
+      switch (state) {
+        case "open": state = "closed"; break;
+        case "closed": state = "open"; break;
+      }
+    }`);
+  await writeFile(path.join(project,'theme.ts'), `
+    type State = 'night' | 'day';
+    type Theme = 'night' | 'light';
+    function theme(state: State): Theme {
+      switch (state) {
+        case 'night': return 'night';
+        case 'day': return 'light';
+      }
+    }`);
+  await writeFile(path.join(project,'next.ts'), `
+    function next(state: 'night' | 'day') {
+      switch (state) { case 'night': return 'day'; }
+    }`);
+
+  const {snapshot} = await createWorkspace(path.join(root,'workspace')).scan(project);
+  const render = snapshot.files.find(file => file.path === 'render.ts');
+  const transition = snapshot.files.find(file => file.path === 'transition.ts');
+  assert.equal(diagramSource('state',render), false);
+  assert.deepEqual(snapshot.files.filter(f => diagramSource('state',f)).map(f=>f.path).sort(),
+    ['next.ts','transition.ts']);
+  assert.equal(diagramSource('state',transition), true);
+  assert.equal((await sourceDiagrams(snapshot,{kind:'state',fileId:transition.id})).diagrams.length, 1);
+});
+
+test('a scanned event handler can be selected for its activity diagram', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-handler-diagram-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  await mkdir(project);
+  await writeFile(path.join(project,'attach.ts'), `
+    res.on("aborted", () => {
+      if (ready) finish();
+      else cancel();
+    });`);
+
+  const {snapshot} = await createWorkspace(path.join(root,'workspace')).scan(project);
+  const file = snapshot.files.find(entry => entry.path === 'attach.ts');
+  const handler = file.symbols.find(symbol => symbol.kind === 'handler');
+  assert.ok(handler);
+  assert.equal(diagramSource('activity',file), true);
+  const compact = compactBrowserState({snapshot,agentAnalysis:{},rules:[]});
+  const idx = buildIndex(compact.snapshot);
+  assert.equal(idx.getAny(handler.id),undefined);
+  const [selected] = idx.addSymbols(file.id,[handler]);
+  assert.deepEqual([...selectedFiles(selected,idx)],[file.id],
+    'opening a handler after the overview loads still scopes diagrams to its file');
+  const {diagrams} = await sourceDiagrams(snapshot,{
+    kind:'activity',
+    fileId:file.id,
+    symbolId:handler.id,
+  });
+  assert.equal(diagrams.length, 1);
+  assert.equal(diagrams[0].title, 'Activity · on aborted handler');
+  assert.ok(diagrams[0].nodes.some(node => node.kind === 'decision'));
+});
+
+test('a same-line initializer cannot supply another callback’s activity diagram', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-compact-handlers-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  await mkdir(project);
+  await writeFile(path.join(project,'attach.ts'),
+    'const save = () => wrong(); res.on("done", () => { if (ready) finish(); });');
+  const {snapshot} = await createWorkspace(path.join(root,'workspace')).scan(project);
+  const file = snapshot.files[0];
+  const handler = file.symbols.find(symbol => symbol.kind === 'handler');
+  const query = {kind:'activity',fileId:file.id};
+  const selected = await sourceDiagrams(snapshot,{...query,symbolId:handler.id});
+  assert.ok(selected.diagrams[0].nodes.some(node => node.kind === 'decision'));
+  assert.equal((await sourceDiagrams(snapshot,query)).diagrams.length,2);
+});
+
 test('data returns reverse the data arrow only and a sequence follows a saved order', () => {
   const idx = {getAny:id => ({title:id, record:{}})};
   const step = {id:'save',type:'call',basis:'inferred',operation:'Save',sourceId:'shop',targetId:'service',

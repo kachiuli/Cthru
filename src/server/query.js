@@ -190,7 +190,7 @@ function edgeItem(edge) {
     sourceId: edge.sourceId,
     targetId: edge.targetId,
     sourcePath: edge.from ?? null,
-    sourcePurpose: sourcePurpose(edge.from),
+    sourcePurpose: edge.purpose ?? sourcePurpose(edge.from),
     targetPath: edge.to ?? null,
     description: clipped(dependencySentence({ ...edge, bindings: preview.bindings }, {
       source: edge.from, target: edge.to ?? edge.specifier,
@@ -641,7 +641,7 @@ function recordsFor(state, request, scope) {
     return snapshot.edges
       .filter((edge) => !fileIds || fileIds.has(edge.sourceId) || fileIds.has(edge.targetId))
       .filter(edge => matchesResolution(edge, request.resolution) &&
-        (!request.purpose || sourcePurpose(edge.from) === request.purpose))
+        (!request.purpose || (edge.purpose ?? sourcePurpose(edge.from)) === request.purpose))
       .map(edgeItem);
   if (
     ['analysis', 'groups', 'roles', 'relationships', 'assessments', 'evidence-links', 'diagrams'].includes(

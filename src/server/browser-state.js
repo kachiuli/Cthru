@@ -38,6 +38,7 @@ function compactFile(file, retainedSymbolIds = new Set()) {
     size: file.size,
     language: file.language,
     analysisStatus: file.analysisStatus,
+    ...(file.purpose && {purpose:file.purpose}),
     diagramKinds: file.diagramKinds,
     analysisComplete: file.analysisComplete,
     dependenciesConfigComplete: file.dependenciesConfigComplete,
@@ -64,6 +65,7 @@ function compactEdge(edge) {
     ...(edge.externalKind ? {externalKind:edge.externalKind} : {}),
     typeOnly: edge.typeOnly,
     moduleLoad: edge.moduleLoad,
+    ...(edge.purpose && {purpose:edge.purpose}),
     specifier: edge.specifier,
     // A multi-name statement needs stable per-name identities before the user
     // opens the source. Keep aliases and type markers, omit redundant defaults.

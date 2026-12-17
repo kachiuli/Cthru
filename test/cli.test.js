@@ -103,6 +103,89 @@ test('invalid inventory limits stop before the CLI opens a viewer', async () => 
   }
 });
 
+test('a slow viewer returns one stable timeout diagnostic', async (t) => {
+  const server = createServer((_req, res) => {
+    setTimeout(() => res.end('{}'), 2_200);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = {...process.env, CTHRU_PORT:String(server.address().port)};
+
+  await assert.rejects(exec(process.execPath,[cli,'status','--json'],{env}),error => {
+    assert.equal(error.code,1);
+    const lines = error.stderr.trim().split('\n');
+    assert.equal(lines.length,1);
+    assert.deepEqual(JSON.parse(lines[0]),{
+      ok:false,
+      code:'VIEWER_TIMEOUT',
+      error:'The Cthru viewer did not respond within 2 seconds.',
+    });
+    return true;
+  });
+});
+
+test('an identified viewer can finish scanning after one transient health timeout', async (t) => {
+  let healthRequests = 0;
+  const root = process.cwd();
+  const server = createServer((req,res) => {
+    res.setHeader('Content-Type','application/json');
+    if (req.url === '/api/health') {
+      healthRequests += 1;
+      if (healthRequests === 2) {
+        // Health can stall while waiting for the body, even after HTTP 200.
+        res.flushHeaders();
+        setTimeout(() => res.end('{}'),2_200);
+        return;
+      }
+      res.end(JSON.stringify({
+        app:'Cthru',apiVersion:2,scannerVersion:SCANNER_VERSION,
+        initializing:healthRequests === 1,
+        scanProgress:healthRequests === 1 ? {phase:'parse'} : null,
+      }));
+      return;
+    }
+    if (req.url === '/api/meta') {
+      res.end(JSON.stringify({
+        root,repositoryId:'repository:scan',repositoryName:'scan',
+        snapshotRevision:'snapshot:scan',stateRevision:'state:scan',
+      }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = {...process.env,CTHRU_PORT:String(server.address().port)};
+
+  const output = JSON.parse((await exec(process.execPath,[cli,'viewer','--json'],{env})).stdout);
+  assert.equal(output.root,root);
+  assert.equal(output.snapshotRevision,'snapshot:scan');
+  assert.equal(healthRequests,3);
+});
+
+test('a viewer mismatch during an initial scan is not retried', async (t) => {
+  let healthRequests = 0;
+  const server = createServer((_req,res) => {
+    healthRequests += 1;
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({
+      app:'Cthru',apiVersion:2,
+      scannerVersion:healthRequests === 1 ? SCANNER_VERSION : 'workspace-scan-obsolete',
+      initializing:true,
+    }));
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = {...process.env,CTHRU_PORT:String(server.address().port)};
+
+  await assert.rejects(exec(process.execPath,[cli,'viewer','--json'],{env}),error => {
+    assert.equal(JSON.parse(error.stderr).code,'VIEWER_MISMATCH');
+    return true;
+  });
+  assert.equal(healthRequests,2);
+});
+
 test('the CLI rejects a running viewer with missing or obsolete scanner semantics', async (t) => {
   let version;
   const server = createServer((_req, res) => {

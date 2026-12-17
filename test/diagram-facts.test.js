@@ -27,6 +27,19 @@ test('class diagrams preserve explicit members and heritage with source evidence
   assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
 });
 
+test('class diagrams leave external parent declaration kinds unproven', () => {
+  const [diagram] = extractDiagramFacts({
+    kind:'class',
+    file:file('src/child.ts'),
+    text:'import type { Parent } from "./parent.js"; export interface Child extends Parent { value: number }',
+  });
+
+  const parent = diagram.nodes.find(node => node.label === 'Parent');
+  assert.equal(parent.kind, 'external-type');
+  assert.match(parent.detail, /kind has not been verified/i);
+  assert.deepEqual(diagram.edges.map(edge => [edge.label, edge.target]), [['extends', parent.id]]);
+});
+
 test('UML distinguishes optional members from optional parameters', () => {
   const [diagram] = extractDiagramFacts({kind:'class', file:file('options.ts'), text:`
     interface Options {
@@ -106,6 +119,36 @@ test('activity diagrams expose branches and returns without inventing called beh
   assert.ok(diagram.edges.some(edge => edge.label === 'No'));
   assert.match(diagram.nodes.find(node => node.label.startsWith('Return submit')).label, /submit\(order\)/);
   assert.match(diagram.notes.join(' '), /without assuming/);
+});
+
+test('a selected event handler receives its own activity diagram', () => {
+  const text = [
+    'export function attach(res) {',
+    "  res.on('aborted', () => {",
+    '    if (ready) finish();',
+    '    else cancel();',
+    '  });',
+    '}',
+  ].join('\n');
+  const subject = file('src/attach.ts', [{
+    id:'symbol:handler',
+    name:'on aborted handler',
+    kind:'handler',
+    startLine:2,
+    endLine:5,
+  }]);
+
+  const [flow] = extractDiagramFacts({
+    kind:'activity',
+    file:subject,
+    text,
+    symbolId:'symbol:handler',
+  });
+
+  assert.equal(flow.title, 'Activity · on aborted handler');
+  assert.equal(flow.nodes.find(node => node.kind === 'decision').label, 'ready');
+  assert.ok(flow.nodes.every(node => node.refId === 'symbol:handler'));
+  assert.deepEqual(new Set(flow.edges.map(edge => edge.label).filter(Boolean)), new Set(['Yes','No']));
 });
 
 test('state diagrams require explicit literal case transitions', () => {

@@ -27,7 +27,7 @@ export function openingRoutes(snapshot, analysis = {}) {
     const target = owner.get(edge.targetId);
     // Missing ownership requires the full projection.
     if (!source || (edge.targetId && !target)) return snapshot;
-    const purpose = sourcePurpose(index.files.get(edge.sourceId)?.path);
+    const purpose = edge.purpose ?? sourcePurpose(index.files.get(edge.sourceId)?.path);
     const {kind, moduleLoad, resolution, typeOnly} = edge;
     // Two missing imports cannot be assumed to have a common target.
     const unknown = resolution === 'unresolved'

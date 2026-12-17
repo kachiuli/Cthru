@@ -1118,7 +1118,7 @@ function locate(item, drill, remember = page === mapPage) {
   if (!item) return;
   if (cats.includes(page)) beginMapHistoryNavigation();
   const path = item.file?.path ?? item.record?.path;
-  if (path && sourceFilter !== 'all' && sourcePurpose(path) !== sourceFilter)
+  if (path && sourceFilter !== 'all' && (item.file?.purpose ?? sourcePurpose(path)) !== sourceFilter)
     sourceFilter = 'all';
   pendingMapFragment = '';
   brokenLink = null;
