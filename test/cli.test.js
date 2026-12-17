@@ -132,6 +132,8 @@ test('an identified viewer can finish scanning after one transient health timeou
     if (req.url === '/api/health') {
       healthRequests += 1;
       if (healthRequests === 2) {
+        // Health can stall while waiting for the body, even after HTTP 200.
+        res.flushHeaders();
         setTimeout(() => res.end('{}'),2_200);
         return;
       }

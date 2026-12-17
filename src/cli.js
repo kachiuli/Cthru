@@ -99,17 +99,18 @@ function decodeCursor(token) {
 }
 
 async function health(url, needsDesign = false, managing = false) {
-  let response;
+  const signal = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
+  let info;
   try {
-    response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS), redirect: 'error' });
+    const response = await fetch(url + '/api/health', {signal, redirect:'error'});
+    if (response.ok) info = await response.json();
   } catch (error) {
     if (error.cause?.code === 'ECONNREFUSED') return false;
-    if (error.name === 'TimeoutError')
+    if (signal.aborted)
       fail(`The Cthru viewer did not respond within ${HEALTH_TIMEOUT_MS / 1_000} seconds.`, 'VIEWER_TIMEOUT');
-    throw error;
+    if (!(error instanceof SyntaxError)) throw error;
   }
-  const info = await response.json().catch(() => ({}));
-  if (!response.ok || info.app !== 'Cthru' || info.apiVersion !== 2) {
+  if (info?.app !== 'Cthru' || info.apiVersion !== 2) {
     fail(
       'This port is occupied by a different service or an older Cthru viewer. Stop it or select CTHRU_PORT.',
       'VIEWER_MISMATCH'
@@ -125,7 +126,7 @@ async function health(url, needsDesign = false, managing = false) {
     fail('Restart the local Cthru service to open Architecture design, or choose a separate CTHRU_PORT and CTHRU_WORKSPACE.', 'VIEWER_MISMATCH');
   if (
     process.env.CTHRU_WORKSPACE &&
-    path.relative(path.resolve(process.env.CTHRU_WORKSPACE), info.workspaceBase) !== ''
+    (typeof info.workspaceBase !== 'string' || path.relative(path.resolve(process.env.CTHRU_WORKSPACE), info.workspaceBase) !== '')
   ) {
     fail('The viewer on this port uses a different CTHRU_WORKSPACE.', 'WORKSPACE_MISMATCH');
   }
