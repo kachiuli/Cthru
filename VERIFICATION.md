@@ -1,5 +1,14 @@
 # Cthru verification
 
+## Diagram evidence and Vite raw imports
+
+Tested `249d51415f6c0a186e0472dd311f5b633dd3069a` on Windows with Node 24.18.1, starting from `35314f5`. Used the synthetic examples from [#4](https://github.com/kachiuli/Cthru/issues/4), [#5](https://github.com/kachiuli/Cthru/issues/5), [#6](https://github.com/kachiuli/Cthru/issues/6) and [#7](https://github.com/kachiuli/Cthru/issues/7).
+
+- In Chrome, the deployment diagram showed only `web → db`. Both citations opened the expected lines, the dependency on line 3 and the YAML merge on line 9. The worker's explicit empty override produced no edge. The message formatter had no state diagram. A separate switch showed both `idle → active` and `active → idle`.
+- Through the CLI, citing an unreadable Caddyfile returned `EVIDENCE_SOURCE_UNAVAILABLE`. Editing a readable source after scanning returned `WORKTREE_STALE`. Neither failure saved the proposal. A fresh submission with readable Compose evidence succeeded and could be queried and retracted.
+- The CLI associated `./module.ts?raw`, `./logo.svg?foo&raw` and `./logo.svg?raw` with their base files. All three retained `unsupported-asset-reference` and a null dependency target. No bundler, container or subject application ran.
+- `node --test test/compose-diagram.test.js test/diagram-facts.test.js test/agent-analysis.test.js test/scanner-resolution-validity.test.js` passed 43 tests. `npm run check` passed the configured TypeScript checks, production build, 724 Node tests and both Chrome workflows. Windows skipped the symlink test for lack of permission. Literal filenames containing `?` are tested on non-Windows platforms.
+
 ## Relative asset queries and inventory limits
 
 Tested the changes to `552465f728981754a204f2548d043e46d9c69fc5` on Windows with Node 24.18.1. Both reproductions used temporary repositories.

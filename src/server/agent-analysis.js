@@ -240,6 +240,12 @@ function validateEvidence(value, snapshot, field, required = true) {
     const fileId = requiredString(reference.fileId, `${field}[${index}].fileId`, 1_000);
     const file = files.get(fileId);
     if (!file) throw new AgentAnalysisError(`${field}[${index}] names an unknown file ID.`);
+    if (file.readable === false) {
+      throw new AgentAnalysisError(
+        `${field}[${index}] must cite a readable source. Use "cthru query files" to find a supporting file with readable:true or omit the unsupported claim.`,
+        'EVIDENCE_SOURCE_UNAVAILABLE'
+      );
+    }
     const startLine = Number(reference.startLine);
     const endLine = Number(reference.endLine);
     if (!Number.isInteger(startLine) || startLine < 1 || !Number.isInteger(endLine) || endLine < startLine) {

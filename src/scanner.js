@@ -2421,12 +2421,20 @@ function moduleLoadNodeKey(node) {
   return `${node.pos}:${node.end}`;
 }
 
-function viteAssetQuerySourcePath(specifier, fromFile, knownFiles) {
-  const match = specifier.match(/^(.+)\?(?:raw|url)$/);
-  if (!match) return null;
-  const candidate = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), match[1]));
+function viteAssetQuerySourcePath(specifier, fromFile, root, knownFiles) {
+  const queryIndex = specifier.indexOf("?");
+  if (queryIndex <= 0) return null;
+  const query = specifier.slice(queryIndex + 1);
+  // Raw is a complete, valueless query parameter; values and lookalike names
+  // must keep their existing unresolved classification.
+  const raw = /(?:^|&)raw(?:&|$)/.test(query);
+  if (!raw && query !== "url") return null;
+  const candidate = path.posix.normalize(path.posix.join(
+    path.posix.dirname(fromFile), specifier.slice(0, queryIndex),
+  ));
   const file = knownFiles.get(candidate);
-  return file && !file.supported ? candidate : null;
+  if (!file || isSensitivePath(candidate, root)) return null;
+  return raw || !file.supported ? candidate : null;
 }
 
 function resolveReference(
@@ -2540,7 +2548,7 @@ function resolveReference(
     const exactUnsupportedAsset = knownFiles.get(exactRelativePath);
     const queryAssetPath = exactUnsupportedAsset
       ? null
-      : viteAssetQuerySourcePath(specifier, fromFile, knownFiles);
+      : viteAssetQuerySourcePath(specifier, fromFile, root, knownFiles);
     const unsupportedAssetPath = exactUnsupportedAsset && !exactUnsupportedAsset.supported
       ? exactRelativePath
       : queryAssetPath;

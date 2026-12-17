@@ -1111,11 +1111,10 @@ export function createWorkspace(
           checkState();
           try {
             return await readSource(startingState.snapshot, fileId, start, end);
-          } catch (error) {
+          } catch {
             throw new AgentAnalysisError(
               'Repository source changed while evidence was being checked. Refresh Cthru and request new context.',
-              'WORKTREE_STALE',
-              [error.message]
+              'WORKTREE_STALE'
             );
           }
         },
