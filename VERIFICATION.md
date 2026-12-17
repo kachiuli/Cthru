@@ -1,5 +1,16 @@
 # Cthru verification
 
+## Diagram accuracy and Node entry points
+
+Tested `730180270def4ff01ed0f08cdb5b415ac461260b` on Windows with Node 24.18.1, starting from `8b0c99c`. The remaining working-tree edits were documentation. The examples below used temporary synthetic repositories.
+
+- [#9](https://github.com/kachiuli/Cthru/issues/9) Chrome displayed `for (const tag of xs)`, `for await (const event of stream)` and `for (const key in xs)`. The regression checks the loop branches and source lines.
+- [#10](https://github.com/kachiuli/Cthru/issues/10) The phase-to-view formatter produced no state arrows in Chrome. The tests retain matching and terminal states and explicit assignments.
+- [#11](https://github.com/kachiuli/Cthru/issues/11) CLI review of the target and the component diagram both showed a child process entry on line 3 and a worker entry on line 4. **Inspect entry** opened the worker in the map with the correct file and line. The regression suite also covers aliases, shadowing, unresolved targets, import rules and design verification.
+- [#12](https://github.com/kachiuli/Cthru/issues/12) In Chrome the colocated `cart.e2e.ts` dependency appeared only after enabling **Include tests and tools**. The scan and rule test checks that filtering leaves scope intact.
+
+`npm run check` passed the configured TypeScript checks (36 of 108 production modules), production build, 746 Node tests and both Chrome workflows. One symlink test skipped on Windows. These checks verify source relationships and display, without executing a subject application's launch sites.
+
 ## Diagram evidence and Vite raw imports
 
 Tested `249d51415f6c0a186e0472dd311f5b633dd3069a` on Windows with Node 24.18.1, starting from `35314f5`. Used the synthetic examples from [#4](https://github.com/kachiuli/Cthru/issues/4), [#5](https://github.com/kachiuli/Cthru/issues/5), [#6](https://github.com/kachiuli/Cthru/issues/6) and [#7](https://github.com/kachiuli/Cthru/issues/7).

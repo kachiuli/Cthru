@@ -100,7 +100,7 @@ After implementation, choose **Verify against code**. Follow a result to its sou
 
 ## Explore the map
 
-The opening map shows the main applications and modules. **Show all areas** restores supporting areas. **Imports from** filters the arrows by the importing file’s purpose. Choose **All files** to include tests, fixtures, tooling and documentation. These path-based labels help you read the map. Rule scopes still use every inventoried file.
+The opening map shows the main applications and modules. **Show all areas** restores supporting areas. **Dependencies from** filters arrows by the source file’s purpose. For example, `cart.e2e.ts` appears under **Tests**. A Node child process or worker started with a source-relative URL has its own arrow. Select it to see the launch site. Choose **All files** to include tests, fixtures, tooling and documentation. These path-based labels help you read the map. Rule scopes still use every inventoried file.
 
 On larger projects, the opening map starts with route counts. Select an area or arrow for the underlying statements. Choose **Fit** for the overview and **Focus** to read the selected route.
 
