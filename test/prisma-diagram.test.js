@@ -58,3 +58,41 @@ test('Prisma entity diagrams retain unnamed explicit relations', () => {
     ['entity:Entry', 'entity:User', 'userId → id'],
   ]);
 });
+
+test('Prisma entity diagrams read named relation arguments independently of order', () => {
+  for (const [args,label] of [
+    ['fields: [parentId], references: [id], onDelete: Cascade', 'parentId → id'],
+    ['onDelete: Cascade, fields: [parentId], references: [id]', 'parentId → id'],
+    ['references: [tenantId, id], fields: [tenantId, parentId]', 'tenantId, parentId → tenantId, id'],
+  ]) {
+    const text = [
+      'model Parent {',
+      '  tenantId Int',
+      '  id Int',
+      '  children Child[]',
+      '}',
+      'model Child {',
+      '  tenantId Int',
+      '  parentId Int',
+      `  parent Parent @relation("Family", ${args})`,
+      '}',
+    ].join('\n');
+
+    const [diagram] = extractDiagramFacts({kind:'entity', file, text});
+    assert.deepEqual(diagram.edges.map(edge => edge.label), [label], args);
+  }
+});
+
+test('Prisma entity diagrams ignore malformed relation column arguments', () => {
+  const [diagram] = extractDiagramFacts({kind:'entity', file, text:`
+    model Parent {
+      id Int @id
+      children Child[]
+    }
+    model Child {
+      parentId Int
+      parent Parent @relation(fields: parentId, references: [id])
+    }
+  `});
+  assert.deepEqual(diagram.edges, []);
+});

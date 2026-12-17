@@ -119,8 +119,8 @@ function classDiagrams(source) {
       nodes.push({
         id,
         label:name,
-        kind:'class',
-        detail:'Referenced here. Its declaration has not been located in this file.',
+        kind:'external-type',
+        detail:'Referenced here. Its declaration kind has not been verified in this file.',
         evidence:[lines(source, evidenceNode)],
       });
     }
@@ -177,6 +177,17 @@ function functionEntries(source) {
         body = value.body;
         name = ts.isExportAssignment(node) ? (node.isExportEquals ? 'export=' : 'default') : safeNodeText(node.name,source.ast);
         kinds = [ts.isArrowFunction(value) ? 'arrow' : 'function'];
+      }
+    } else if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      const location = lines(source,node);
+      const handler = (source.symbolsByLine.get(location.startLine) ?? []).find(symbol =>
+        !source.claimedSymbols.has(symbol.id) && symbol.kind === 'handler' &&
+        symbol.endLine === location.endLine
+      );
+      if (handler) {
+        body = node.body;
+        name = handler.name;
+        kinds = ['handler'];
       }
     }
     if (body) {
@@ -486,15 +497,9 @@ function importedStateEvidence(declarations, sources) {
   return evidence;
 }
 
-// Only use closed parameter types to rule out inferred transitions.
+// Closed input and output types can rule out a return-shaped transition.
 // Unresolved, recursive or open types leave the existing heuristic in place.
-function stateSwitchDomain(expression, entry, declarations, imported) {
-  const value = ts.skipParentheses(expression);
-  const property = ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
-  const subject = property === undefined ? value : value.expression;
-  if (!ts.isIdentifier(subject)) return null;
-  const owner = entry.body.parent;
-  const parameter = owner.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === subject.text);
+function closedStateDomain(type, field, owner, declarations, imported) {
   const values = new Set();
   const evidence = new Set();
   let visits = 0;
@@ -523,7 +528,17 @@ function stateSwitchDomain(expression, entry, declarations, imported) {
     values.add(key);
     return values.size <= MAX_NODES;
   }
-  return collect(parameter?.type, property) ? {values, evidence:[...evidence]} : null;
+  return collect(type, field) ? {values, evidence:[...evidence]} : null;
+}
+
+function stateSwitchDomain(expression, entry, declarations, imported) {
+  const value = ts.skipParentheses(expression);
+  const property = ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+  const subject = property === undefined ? value : value.expression;
+  if (!ts.isIdentifier(subject)) return null;
+  const owner = entry.body.parent;
+  const parameter = owner.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === subject.text);
+  return closedStateDomain(parameter?.type, property, owner, declarations, imported);
 }
 
 function* stateCaseStatements(statements, depth = 0) {
@@ -585,6 +600,10 @@ function stateDiagrams(source, symbolId, typeSources) {
       const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
       if (clauses.length > MAX_NODES) continue;
       const switchDomain = stateSwitchDomain(node.expression, entry, typeDeclarations, imported);
+      const owner = entry.body.parent;
+      const returnDomain = closedStateDomain(owner.type, undefined, owner, typeDeclarations, imported);
+      const returnCompatible = !switchDomain || !returnDomain ||
+        [...returnDomain.values].every(value => switchDomain.values.has(value));
       const caseLabels = new Set(clauses
         .map(clause => stateKey(clause.expression))
         .filter(value => value !== null));
@@ -629,9 +648,11 @@ function stateDiagrams(source, symbolId, typeSources) {
           if (ts.isReturnStatement(statement) && statement.expression) {
             const returned = literalValue(statement.expression);
             const key = stateKey(statement.expression);
-            if (returned !== null && caseLabels.has(key)) returnEvidence = 'observed';
-            else if (returned !== null && stateCue && switchDomain?.values.has(key)) returnEvidence = 'domain';
-            else if (returned !== null && stateCue && switchDomain === null) returnEvidence = 'unknown';
+            if (returned !== null && returnCompatible && caseLabels.has(key)) returnEvidence = 'observed';
+            else if (returned !== null && returnCompatible && stateCue && switchDomain?.values.has(key))
+              returnEvidence = 'domain';
+            else if (returned !== null && returnCompatible && stateCue && switchDomain === null)
+              returnEvidence = 'unknown';
             if (returnEvidence) {
               target = returned;
               targetKey = key;
@@ -725,10 +746,17 @@ function prismaDiagrams(source) {
       if (fields.length < 80)
         fields.push(`${field[1]}: ${field[2]}${/@id\b/.test(suffix) ? ' [PK]' : ''}`);
       else fieldsOmitted++;
-      const relation = /@relation\s*\(\s*(?:"[^"]*"\s*,\s*)?fields\s*:\s*\[([^\]]+)\]\s*,\s*references\s*:\s*\[([^\]]+)\]/.exec(suffix);
-      if (relation) relations.push({
+      const relation = /@relation\s*\(([^)]*)\)/.exec(suffix);
+      const fieldList = relation && /\bfields\s*:\s*\[([^\]]+)\]/.exec(relation[1]);
+      const referenceList = relation && /\breferences\s*:\s*\[([^\]]+)\]/.exec(relation[1]);
+      const columns = value => value?.split(',').map(item => item.trim()).filter(Boolean);
+      const relationFields = columns(fieldList?.[1]);
+      const references = columns(referenceList?.[1]);
+      const validColumns = values => values?.length && values.length <= 32 &&
+        values.every(value => /^[A-Za-z_][\w]*$/.test(value));
+      if (validColumns(relationFields) && validColumns(references)) relations.push({
         target:field[2].replace(/[?\[\]]/g, ''),
-        label:`${relation[1].trim()} → ${relation[2].trim()}`,
+        label:`${relationFields.join(', ')} → ${references.join(', ')}`,
         line:index + 1,
       });
     }

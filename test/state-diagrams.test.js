@@ -168,6 +168,33 @@ test('returns in a closed local domain remain inferred transitions, including te
   ]);
 });
 
+test('an incompatible declared return union does not masquerade as a state transition', () => {
+  const diagrams = extractDiagramFacts({kind:'state', file:file('src/theme.ts'), text:`
+    type State = "night" | "day";
+    type Theme = "night" | "light";
+    function theme(state: State): Theme {
+      switch (state) {
+        case "night": return "night";
+        case "day": return "light";
+      }
+    }
+    function reset(state: State): "night" {
+      switch (state) { case "day": return "night"; }
+    }
+    function mutate(state: State): Theme {
+      switch (state) { case "day": state = "night"; return "light"; }
+    }
+  `});
+
+  assert.deepEqual(diagrams.map(diagram => diagram.title), [
+    'State machine · reset · state',
+    'State machine · mutate · state',
+  ]);
+  assert.deepEqual(transitions(diagrams[0]), [['day','night']]);
+  assert.deepEqual(transitions(diagrams[1]), [['day','night']]);
+  assert.equal(diagrams[1].edges[0].basis, 'extracted');
+});
+
 test('state extraction applies one 40-diagram budget and reports omitted switches', () => {
   const sw = 'switch(phase){case "a":phase="b";break;case "b":phase="a";break;}';
   const manyText = 'function go(phase: string){\n' + Array(45).fill(sw).join('\n') + '\n}';
