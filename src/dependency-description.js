@@ -77,6 +77,7 @@ export function splitDependencyReferenceBindings(reference) {
 /** @param {DependencyReference} reference */
 export function dependencyTypeLabel(reference = {}) {
   const type = reference.type;
+  if (reference.moduleLoad === 'asset' || type === 'stylesheet') return 'Stylesheet import';
   if (reference.kind === 'process' || type === 'process') return 'Child process entry';
   if (reference.kind === 'worker' || type === 'worker') return 'Worker entry';
   if (type === 'api') return 'API request';
@@ -97,6 +98,7 @@ export function dependencyTypeLabel(reference = {}) {
 /** @param {DependencyReference} reference */
 export function dependencyVerb(reference = {}) {
   const type = reference.type;
+  if (reference.moduleLoad === 'asset' || type === 'stylesheet') return 'references the stylesheet';
   if (reference.kind === 'process' || type === 'process') return 'can start a child process at';
   if (reference.kind === 'worker' || type === 'worker') return 'can start a worker at';
   if (type === 'api') return 'sends a request to';
@@ -187,6 +189,7 @@ export function dependencyBundleLabel(references = [], fallback = {}) {
       'Data access': 'data accesses',
       'Child process entry': 'child process entries',
       'Worker entry': 'worker entries',
+      'Stylesheet import': 'stylesheet imports',
     })[kinds[0]];
     if (plural) return `${count} ${plural}`;
   }

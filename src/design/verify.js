@@ -324,9 +324,9 @@ function designWarnings(design, catalog) {
   );
   const bound = id => design.bindings?.[id] ?? id;
   const routes = (catalog.refs ?? [])
-    .filter(ref => ref.targetId && !changedRefIds.has(ref.id) && ref.type !== 'type-import')
+    .filter(ref => ref.targetId && !changedRefIds.has(ref.id) && !['type-import','stylesheet'].includes(ref.type))
     .map(ref => [ref.sourceId, ref.targetId]);
-  const intended = proposedRoutes.filter(change => change.type !== 'type-import').map(change => ({
+  const intended = proposedRoutes.filter(change => !['type-import','stylesheet'].includes(change.type)).map(change => ({
     id: change.id, source: bound(change.sourceId), target: bound(change.targetId),
   }));
   routes.push(...intended.map(route => [route.source, route.target]));

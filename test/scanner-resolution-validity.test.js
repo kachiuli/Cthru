@@ -6,6 +6,11 @@ import test from "node:test";
 import ts from "typescript";
 import { scanRepository } from "../src/analysis/scanner.js";
 import { resolutionSummary } from "../src/resolution-status.js";
+import { evaluateRule, parseRule } from "../src/server/rules.js";
+import { buildDesignCatalog } from "../src/server/design-context.js";
+import { buildIndex } from "../src/web/items.js";
+import { inspector } from "../src/web/inspector.js";
+import { dependencyTypeLabel } from "../src/dependency-description.js";
 
 async function write(root, relative, contents) {
   const filename = path.join(root, ...relative.split("/"));
@@ -273,6 +278,72 @@ test("an explicit Next app maps existing CSS resources without certifying ordina
     assert.equal(fallback.edges.find(e => e.specifier === specifier).reason,"unsupported-asset-reference",specifier);
   assert.equal(fallback.edges.find(e => e.specifier === "./globals.css").targetId,null,
     "an exact stylesheet filename alone cannot prove the configured loader supports it");
+});
+
+test("Vite client CSS is a verified asset path, without a JavaScript load or a verified build", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cthru-vite-css-"));
+  t.after(() => rm(root, { recursive:true, force:true }));
+  const manifest = JSON.stringify({type:"module",devDependencies:{vite:"^8.3.6"}});
+  const config = {module:"esnext",moduleResolution:"bundler",types:["vite/client"]};
+  await write(root,"package.json",manifest);
+  await write(root,"tsconfig.json",JSON.stringify({compilerOptions:config}));
+  await write(root,"app.ts",'import "./screen.css";');
+  await write(root,"screen.css","body { margin: 0 }");
+  const snapshot = await scanRepository(root);
+  const [edge] = snapshot.edges;
+  assert.equal(edge.to,"screen.css");
+  const refreshed = await scanRepository(root,{previousSnapshot:snapshot});
+  assert.deepEqual(refreshed.edges,snapshot.edges);
+  await write(root,"package.json","{}");
+  const changed = await scanRepository(root,{previousSnapshot:refreshed});
+  assert.equal(changed.edges[0].reason,"unsupported-asset-reference");
+  await write(root,"package.json",manifest);
+  assert.equal(edge.resolutionKind,"stylesheet");
+  assert.equal(edge.moduleLoad,"asset");
+  assert.deepEqual(edge.association,{
+    kind:"vite-css",sourcePath:"screen.css",manifestPath:"package.json",
+    configPath:"tsconfig.json",viteVersion:"^8.3.6",transformVerified:false,
+  });
+  assert.equal(snapshot.coverage.stylesheetReferences,1);
+  assert.equal(snapshot.coverage.unresolvedLiterals,0);
+  assert.equal(snapshot.coverage.reviewReferences,0);
+  assert.match(resolutionSummary(snapshot), /stylesheet.*transformation/i);
+  const view = {snapshot,repositoryId:"repository:vite",stateRevision:"state:one",
+    rules:[],agentAnalysis:{groups:[],roles:[],relationships:[],assessments:[]}};
+  const idx = buildIndex(snapshot,view.agentAnalysis);
+  const html = inspector(view,idx.getAny(edge.id),idx);
+  assert.match(html,/Vite declaration/);
+  assert.doesNotMatch(html,/Next\.js|Runtime import/);
+  const [style] = (await buildDesignCatalog(view)).refs;
+  assert.equal(style.type,"stylesheet");
+  assert.equal(dependencyTypeLabel(style),"Stylesheet import");
+  const rule = parseRule(`id: no-runtime
+title: Limit JavaScript imports
+requirement: Only consume assets.
+categories: [Codebase]
+scope: {include: [app.ts]}
+rationale: Keep the entry point isolated.
+check: {kind: forbid-import, targets: [screen.css]}`);
+  assert.deepEqual(evaluateRule(snapshot,rule).findings,[]);
+
+  await write(root,"app.ts",[
+    'import "./missing.css";', 'import "./screen.css?raw";',
+    'import styles from "./screen.css";', 'export { styles };',
+  ].join("\n"));
+  await write(root,"other/package.json","{}");
+  await write(root,"other/start.ts",'import "./screen.css";');
+  await write(root,"other/screen.css","");
+  const unknown = await scanRepository(root);
+  assert.equal(unknown.coverage.stylesheetReferences,0);
+  assert.equal(unknown.coverage.unresolvedLiterals,4);
+
+  await write(root,"app.ts",'import "./screen.css";');
+  for (const options of [{types:[]},{moduleResolution:"Node10"},{plugins:[{name:"custom-loader"}]}]) {
+    await write(root,"tsconfig.json",JSON.stringify({compilerOptions:{...config,...options}}));
+    assert.equal((await scanRepository(root)).coverage.stylesheetReferences,0);
+  }
+  await write(root,"tsconfig.json",JSON.stringify({extends:"./absent.json",compilerOptions:config}));
+  assert.equal((await scanRepository(root)).coverage.stylesheetReferences,0);
 });
 
 test("Vite raw and URL queries associate existing relative assets without certifying a loader", async t => {

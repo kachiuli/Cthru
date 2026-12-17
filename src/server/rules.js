@@ -987,7 +987,7 @@ function executableImportState(edge) {
   const hasValue = edge.bindings?.some((binding) => binding.typeOnly !== true) ?? false;
   const isMixed = hasType && hasValue;
   if (edge.moduleLoad === 'runtime') return { hasExecutable: true, isMixed, uncertain: false };
-  if (edge.moduleLoad === 'erased') return { hasExecutable: false, isMixed, uncertain: false };
+  if (edge.moduleLoad === 'erased' || edge.moduleLoad === 'asset') return { hasExecutable: false, isMixed, uncertain: false };
   if (edge.moduleLoad === 'uncertain') return { hasExecutable: false, isMixed, uncertain: true };
   if (edge.typeOnly === true) return { hasExecutable: false, isMixed: false };
   if (!Array.isArray(edge.bindings) || edge.bindings.length === 0) {

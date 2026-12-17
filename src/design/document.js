@@ -17,7 +17,7 @@ const CHANGE_KINDS = new Set([
   'add', 'remove', 'redirect', 'responsibility', 'preserve', 'retire-module', 'combine-modules',
 ]);
 const REFERENCE_TYPES = new Set([
-  'runtime-import', 'type-import', 'import', 'process', 'worker',
+  'runtime-import', 'type-import', 'import', 'process', 'worker', 'stylesheet',
   'call', 'api', 'event', 'data-access', 'unknown',
 ]);
 const RESULT_STATUSES = new Set([

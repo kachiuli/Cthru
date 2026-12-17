@@ -1,17 +1,23 @@
 // A CSS file may be present even when the importing environment has no
-// stylesheet loader. Only associate the forms supported by the Next app
-// router when the owning package and compiler project agree.
+// stylesheet loader. Require the owning package and compiler project to
+// agree. The caller has already checked Bundler mode and exact file identity.
 /** @param {{
  *   file: string, sourcePath: string, packagePath: string, manifestPath?: string,
  *   configPath?: string, plugins?: {name?: string}[], nextVersion?: string,
- *   sideEffect: boolean
+ *   sideEffect: boolean, viteVersion?: string, types?: string[]
  * }} context */
-export function nextStylesheet(context) {
-  const {file, sourcePath, packagePath, manifestPath, configPath, plugins, nextVersion, sideEffect} = context;
+export function stylesheetAssociation(context) {
+  const {file, sourcePath, packagePath, manifestPath, configPath, plugins, nextVersion, viteVersion, types, sideEffect} = context;
   const prefix = packagePath === '.' ? '' : packagePath + '/';
-  if (!manifestPath || !configPath || !nextVersion || /^(workspace|link|file|portal|npm):/.test(nextVersion) ||
+  if (!manifestPath || !configPath || !file.startsWith(prefix)) return null;
+  if (sideEffect && !nextVersion && viteVersion && /^[~^<>=\s]*v?\d/.test(viteVersion) &&
+      types?.includes('vite/client') && !plugins?.length && sourcePath.startsWith(prefix) &&
+      !/[?!#]/.test(sourcePath)) {
+    return {kind:'vite-css', configPath, manifestPath, sourcePath, viteVersion, transformVerified:false};
+  }
+  if (!nextVersion || /^(workspace|link|file|portal|npm):/.test(nextVersion) ||
       !Array.isArray(plugins) || !plugins.some(plugin => plugin?.name === 'next') ||
-      !file.startsWith(prefix) || !/^(src\/)?app\//.test(file.slice(prefix.length)) ||
+      !/^(src\/)?app\//.test(file.slice(prefix.length)) ||
       !sourcePath.endsWith(sideEffect ? '.css' : '.module.css')) return null;
   return {kind:'next-css', configPath, manifestPath, sourcePath, nextVersion};
 }

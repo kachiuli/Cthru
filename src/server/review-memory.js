@@ -73,7 +73,8 @@ function reviewReference(record) {
     sourceId: record.sourceId ?? 'file:' + encodeURIComponent(record.from),
     targetId: record.targetId ??
       (record.resolution === 'internal' && record.to ? 'file:' + encodeURIComponent(record.to) : null),
-    type: record.type ?? (isNodeEntry(record.kind) ? record.kind : record.typeOnly ? 'type-import' : 'runtime-import'),
+    type: record.type ?? (record.moduleLoad === 'asset' ? 'stylesheet' :
+      isNodeEntry(record.kind) ? record.kind : record.typeOnly ? 'type-import' : 'runtime-import'),
     kind: record.kind,
     operation: record.operation,
     specifier: record.specifier ?? record.via,

@@ -244,6 +244,7 @@ function catalogNodes(snapshot, analysis) {
 }
 
 function dependencyType(edge) {
+  if (edge.moduleLoad === 'asset') return 'stylesheet';
   if (isNodeEntry(edge.kind)) return edge.kind;
   if (edge.moduleLoad === 'runtime') return 'runtime-import';
   if (edge.moduleLoad === 'erased' || edge.typeOnly) return 'type-import';

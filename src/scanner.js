@@ -15,7 +15,7 @@ import YAML from "yaml";
 import { SCANNER_VERSION } from "./scanner-version.js";
 import { MAX_FILES } from "./scan-options.js";
 import { matchPackageKey } from "./analysis/package-pattern.js";
-import { extensionCandidates, nextStylesheet } from "./analysis/resolution-evidence.js";
+import { extensionCandidates, stylesheetAssociation } from "./analysis/resolution-evidence.js";
 import { needsDependencyReview, unresolvedLiteral } from "./resolution-status.js";
 
 export const MAX_ANALYZED_FILE_BYTES = 2 * 1024 * 1024;
@@ -319,7 +319,7 @@ export async function scan(requestedRoot, options = {}) {
           {dependencyDeclarationCandidates: resolution.dependencyDeclarationCandidates}),
         ...(resolution.configurationContextIncomplete ? { configurationContextIncomplete: true } : {}),
         bindings: reference.bindings,
-        moduleLoad: reference.moduleLoad,
+        moduleLoad: resolution.resolutionKind === "stylesheet" ? "asset" : reference.moduleLoad,
         moduleLoadReason: reference.moduleLoadReason,
         ...(reference.synthetic ? { synthetic: true } : {}),
       });
@@ -525,7 +525,8 @@ function previousParsedFacts(snapshot) {
       computed: Boolean(edge.computed),
       line: edge.line,
       bindings: edge.bindings ?? [],
-      moduleLoad: edge.moduleLoad,
+      // Reapply asset resolution from the original syntax on every refresh.
+      moduleLoad: edge.moduleLoad === "asset" ? "runtime" : edge.moduleLoad,
       moduleLoadReason: edge.moduleLoadReason,
       ...(edge.synthetic ? { synthetic: true } : {}),
     });
@@ -2599,10 +2600,13 @@ function resolveReference(
           moduleLoad === "runtime" && exactRelativePath.endsWith(".css")) {
         const importer = packageDetailsForFile(fromFile, packageDirectories);
         const next = preferredDependencyDeclaration(importer.details?.dependencyDeclarations.get("next"));
-        const association = nextStylesheet({
+        const vite = declarationList(importer.details?.dependencyDeclarations.get("vite"));
+        const association = stylesheetAssociation({
           file: fromFile, sourcePath: exactRelativePath, sideEffect:moduleLoadReason === "side-effect-import",
           packagePath: importer.path, manifestPath: importer.details?.manifestPath,
           nextVersion: next?.specifier, configPath: compilerContext.path,
+          viteVersion: vite.length === 1 ? vite[0].specifier : undefined,
+          types: compilerContext.config.options.types,
           plugins: compilerContext.config.options.plugins,
         });
         if (association) return {

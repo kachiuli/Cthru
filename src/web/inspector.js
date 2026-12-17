@@ -741,7 +741,7 @@ function structuralFacts(item, idx, view, subjects) {
       : record.kind === "worker"
         ? "This file can launch the target module in a worker at runtime."
         : record.resolutionKind === "stylesheet"
-      ? "The file imports a stylesheet supported by the configured Next.js app. This maps the asset path only. CSS classes and build output have not been checked."
+      ? "The configured project points to this stylesheet. Only the asset path was checked. CSS transformations, classes and build output remain unverified."
       : record.moduleLoad === "runtime"
       ? `This file can load the target module at runtime.`
       : record.moduleLoad === "erased"
@@ -778,6 +778,10 @@ function structuralFacts(item, idx, view, subjects) {
         `<p>From ${itemLink(idx.get("file", record.sourceId), file?.path)}</p><p>To ${target ? itemLink(target, target.file.path) : esc(record.specifier)}</p>`,
     );
     const association = record.association;
+    if (association?.kind === "vite-css") {
+      html += section("Stylesheet evidence", row("Vite declaration", association.manifestPath + " · " + association.viteVersion) +
+        row("vite/client and Bundler resolution", association.configPath));
+    }
     if (association?.kind === "next-css") {
       html += section("Stylesheet evidence", row("Next.js declaration", association.manifestPath + " · " + association.nextVersion) +
         row("Next plugin and Bundler resolution", association.configPath));

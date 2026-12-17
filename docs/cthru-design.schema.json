@@ -85,7 +85,7 @@
       "type": "object", "additionalProperties": false, "required": ["id", "sourceId", "targetId", "type"],
       "properties": {
         "id": { "$ref": "#/$defs/id" }, "sourceId": { "$ref": "#/$defs/id" }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
-        "type": { "enum": ["runtime-import", "type-import", "import", "process", "worker", "call", "api", "event", "data-access", "unknown"] },
+        "type": { "enum": ["runtime-import", "type-import", "import", "process", "worker", "stylesheet", "call", "api", "event", "data-access", "unknown"] },
         "kind": { "type": "string", "maxLength": 4000 }, "operation": { "type": "string", "maxLength": 4000 }, "mechanism": { "type": "string", "maxLength": 4000 }, "specifier": { "type": "string", "maxLength": 4000 },
         "line": { "type": "integer", "minimum": 1 }, "bindings": { "$ref": "#/$defs/dependencyBindings" }, "basis": { "type": "string", "maxLength": 4000 },
         "stale": { "type": "boolean" }, "sourcePath": { "$ref": "#/$defs/path" }, "targetPath": { "$ref": "#/$defs/path" },
@@ -118,7 +118,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" }, "kind": { "enum": ["add", "remove", "redirect", "responsibility", "preserve", "retire-module", "combine-modules"] },
         "sourceId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] }, "targetId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
-        "refIds": { "$ref": "#/$defs/stringList" }, "type": { "enum": ["runtime-import", "type-import", "import", "process", "worker", "call", "api", "event", "data-access", "unknown"] },
+        "refIds": { "$ref": "#/$defs/stringList" }, "type": { "enum": ["runtime-import", "type-import", "import", "process", "worker", "stylesheet", "call", "api", "event", "data-access", "unknown"] },
         "operation": { "$ref": "#/$defs/optionalText" }, "description": { "$ref": "#/$defs/optionalText" }, "inputs": { "$ref": "#/$defs/optionalText" }, "outputs": { "$ref": "#/$defs/optionalText" },
         "effects": { "$ref": "#/$defs/optionalText" }, "errors": { "$ref": "#/$defs/optionalText" }, "constraints": { "$ref": "#/$defs/optionalText" }, "preserve": { "$ref": "#/$defs/optionalText" },
         "nodeId": { "$ref": "#/$defs/id" }, "responsibility": { "$ref": "#/$defs/optionalText" },
