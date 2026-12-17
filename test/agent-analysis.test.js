@@ -46,6 +46,84 @@ function guarded(state, value = {}) {
   };
 }
 
+function diagramUpdate(state, id, fileId) {
+  return {
+    schemaVersion: 1,
+    repositoryId: state.repositoryId,
+    snapshotRevision: state.snapshot.revision,
+    stateRevision: state.stateRevision,
+    diagrams: [{
+      id,
+      title: 'Local deployment',
+      kind: 'deployment',
+      basis: 'documented',
+      evidence: [{ fileId, startLine: 1, endLine: 1 }],
+      nodes: [{ id: 'web', kind: 'service', label: 'Web', evidenceIndex: 0 }],
+      edges: [],
+    }],
+  };
+}
+
+test('analysis submission distinguishes unreadable evidence from changed source without replacing valid analysis', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cthru-unreadable-evidence-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const repository = path.join(temporary, 'subject');
+  await mkdir(repository);
+  const documentationPath = path.join(repository, 'README.md');
+  await writeFile(documentationPath, '# Deployment\n');
+  await writeFile(path.join(repository, 'Caddyfile'), 'reverse_proxy localhost:3000\n');
+
+  const workspaceBase = path.join(temporary, 'workspace');
+  let workspace = createWorkspace(workspaceBase);
+  let state = await workspace.scan(repository);
+  const documentation = state.snapshot.files.find((file) => file.path === 'README.md');
+  const restricted = state.snapshot.files.find((file) => file.path === 'Caddyfile');
+  assert.equal(restricted.readable, false);
+
+  state = await workspace.submitAnalysis(diagramUpdate(state, 'diagram:valid', documentation.id));
+  const lastValidAnalysis = structuredClone(state.agentAnalysis);
+
+  await assert.rejects(
+    workspace.submitAnalysis(diagramUpdate(state, 'diagram:restricted', restricted.id)),
+    (error) => {
+      assert.equal(error.code, 'EVIDENCE_SOURCE_UNAVAILABLE');
+      assert.equal(error.status, 422);
+      assert.match(error.message, /diagrams\[0\]\.evidence\[0\].*readable source/i);
+      assert.doesNotMatch(error.message, /Caddyfile|reverse_proxy|subject/i);
+      assert.deepEqual(error.details, []);
+      return true;
+    }
+  );
+  assert.deepEqual(workspace.state().agentAnalysis, lastValidAnalysis);
+  assert.equal(workspace.state().validationErrors.at(-1).code, 'EVIDENCE_SOURCE_UNAVAILABLE');
+  assert.doesNotMatch(
+    JSON.stringify(workspace.state().validationErrors.at(-1)),
+    /Caddyfile|reverse_proxy|subject/i
+  );
+
+  workspace = createWorkspace(workspaceBase);
+  await workspace.initialize(repository);
+  assert.deepEqual(workspace.state().agentAnalysis, lastValidAnalysis);
+  state = workspace.state();
+  await rm(documentationPath);
+
+  await assert.rejects(
+    workspace.submitAnalysis(diagramUpdate(state, 'diagram:changed', documentation.id)),
+    (error) => {
+      assert.equal(error.code, 'WORKTREE_STALE');
+      assert.equal(error.status, 409);
+      assert.deepEqual(error.details, []);
+      assert.doesNotMatch(
+        JSON.stringify({ message: error.message, details: error.details }),
+        /README|cthru-unreadable-evidence|subject/i
+      );
+      return true;
+    }
+  );
+  assert.deepEqual(workspace.state().agentAnalysis, lastValidAnalysis);
+  assert.equal(workspace.state().validationErrors.at(-1).code, 'WORKTREE_STALE');
+});
+
 test('host agent context and analysis share state with the browser and reject stale work', async (t) => {
   // Arrange one tiny repository, publish it through the same workspace used by the browser,
   // and confirm a no-op refresh does not create a new state revision.

@@ -20,6 +20,8 @@ A map update is complete when the submitted records can be queried from the shar
 
 ## Add a repository diagram
 
+Check `readable` in `cthru query files` before citing a file. For `EVIDENCE_SOURCE_UNAVAILABLE`, choose an accessible source that supports the claim or leave the claim out. Refreshing cannot make a restricted format readable. For `WORKTREE_STALE`, refresh the checkout, read the changed source and get a new template.
+
 Use `cthru query diagrams` to find previous agent work. Follow the [Checkout example](docs/diagrams.md) to add a diagram to a current `cthru template`. Use the same checkout and workspace as the viewer. Keep update files outside the subject. Inspect both sides of each claimed interaction and link individual elements to the relevant citation using `evidenceIndex`.
 
 For reusable contracts, submit relationships with inputs and outputs. A saved workflow supplies message order. Only submit a sequence when the cited source establishes the order or the diagram clearly identifies an inference. Leave unsupported steps open. Use `cthru query diagrams --stale` after a rescan and recheck citations before replacing a record.
