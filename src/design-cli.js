@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { cliScanSettings, scanFlags, scanOptionsHelp } from './scan-options.js';
 import { basename } from 'node:path';
 import { open, writeFile } from 'node:fs/promises';
 import { designFileText, MAX_DESIGN_BYTES, validateDesign } from './design/document.js';
@@ -42,12 +43,12 @@ async function saveCopy(file, doc) {
 export async function runDesignCli(argv) {
   const [command, ...args] = argv;
   if (!command || ['help','--help'].includes(command) || args.includes('--help'))
-    return { commands, scanOptions: ['--budget-mib 1..512','--scope GLOB (repeatable)'],
+    return { commands, scanOptions: scanOptionsHelp,
       diagrams:'.diagram.cthru.json supports show, validate, diff, verify and prompt (implementation or follow-up). Checks are read-only.' };
   if (!Object.hasOwn(commands,command)) throw bad('Unknown design command. Use design help.');
   const { values, positionals } = parseArgs({ args, allowPositionals:true, options:{
     repo:{type:'string'}, purpose:{type:'string'}, text:{type:'boolean'}, record:{type:'string'},
-    out:{type:'string'}, 'budget-mib':{type:'string'}, scope:{type:'string',multiple:true},
+    out:{type:'string'}, ...scanFlags,
     'confirm-repository':{type:'boolean'}, replace:{type:'boolean'},
   }});
   if (positionals.length !== (['compare','attach','remove-result'].includes(command) ? 2 : 1)) throw bad(commands[command]);
@@ -68,9 +69,7 @@ export async function runDesignCli(argv) {
     await saveCopy(values.out, doc);
     return { saved:values.out, designId:doc.id, removedResultId:positionals[1] };
   }
-  const context = await preparePotetoContext('design', values.repo || '.', {
-    ...(values['budget-mib'] && {budgetMiB:Number(values['budget-mib'])}), ...(values.scope && {scope:values.scope}),
-  });
+  const context = await preparePotetoContext('design', values.repo || '.', cliScanSettings(values));
   if (diagram) {
     const {verifyDiagram} = await import('./server/diagram-review.js');
     const report = await verifyDiagram(doc,context,{confirmRepository:values['confirm-repository']});

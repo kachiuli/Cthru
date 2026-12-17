@@ -61,8 +61,8 @@ export interface PotetoMaintenanceResult {
   };
   stateRevision: string;
   snapshotRevision: string;
-  scanSettings?: { budgetMiB: number; scope: string[] };
-  scanSettingsSource?: { budgetMiB?: string; scope?: string };
+  scanSettings?: { budgetMiB: number; maxFiles?: number; scope: string[] };
+  scanSettingsSource?: { budgetMiB?: string; maxFiles?: string; scope?: string };
   rollout?: {
     stage: "candidate" | "advisory" | "new" | "all";
     promotionReady: boolean;

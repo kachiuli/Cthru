@@ -50,7 +50,7 @@ cthru design verify order-service.cthru.json --repo ./checkout --record first-ch
 cthru design prompt first-check.cthru.json --purpose follow-up --repo ./checkout --text
 ```
 
-`show`, `validate` and `compare` read only the design files. `diff`, `prompt`, `attach` and `verify` scan the specified checkout. Set `CTHRU_WORKSPACE` to the viewer's workspace when its locally saved interpretations or rules are relevant. Use `--budget-mib 96` or repeated `--scope` options for a large repository. The CLI returns JSON by default. A successful comparison may still contain outstanding requirements. Inspect `summary` and `results` for conformance.
+`show`, `validate` and `compare` read only the design files. `diff`, `prompt`, `attach` and `verify` scan the specified checkout. Set `CTHRU_WORKSPACE` to the viewer's workspace when its locally saved interpretations or rules are relevant. Match the design's scan settings with `--max-files 12000` for inventory, `--budget-mib 96` for parsing and repeated `--scope` options for source selection. The CLI returns JSON by default. A successful comparison may still contain outstanding requirements. Inspect `summary` and `results` for conformance.
 
 For a local Shello checkout on Windows, run the following in Cthru and open the second command’s `viewerUrl`. The budget covers the complete source inventory at the tested revision.
 

@@ -275,6 +275,65 @@ test("an explicit Next app maps existing CSS resources without certifying ordina
     "an exact stylesheet filename alone cannot prove the configured loader supports it");
 });
 
+test("Vite raw and URL queries associate existing relative assets without certifying a loader", async t => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "cthru-vite-asset-query-"));
+  t.after(() => rm(parent, { recursive:true, force:true }));
+  const root = path.join(parent,"repository");
+  await mkdir(root);
+  const outside = path.join(parent,"outside.svg");
+  await writeFile(outside, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const outsideSpecifier = "../outside.svg?raw";
+  await write(root, "package.json", JSON.stringify({
+    name:"vite-assets", private:true, type:"module", devDependencies:{vite:"8.3.6"},
+  }));
+  await write(root, "tsconfig.json", JSON.stringify({
+    compilerOptions:{module:"ESNext",moduleResolution:"Bundler"},
+    include:["*.ts"],
+  }));
+  await write(root, "tile.svg", '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  await write(root, "module.ts", "export const value = true;\n");
+  const imports = [
+    "import './tile.svg';",
+    "import source from './tile.svg?raw';",
+    "import link from './tile.svg?url';",
+    "import unknown from './tile.svg?other';",
+    "import missing from './absent.svg?raw';",
+    "import sourceText from './module.ts?raw';",
+    "import packageText from 'some-package?raw';",
+    `import outside from '${outsideSpecifier}';`,
+  ];
+  if (process.platform !== "win32") {
+    await write(root,"literal.svg",'<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    await write(root,"literal.svg?raw",'<svg xmlns="http://www.w3.org/2000/svg"><title>Exact</title></svg>');
+    imports.push("import exact from './literal.svg?raw';");
+  }
+  imports.push("export {source,link,unknown,missing,sourceText,packageText,outside};");
+  await write(root, "main.ts", imports.join("\n"));
+
+  const snapshot = await scanRepository(root);
+  const edge = specifier => snapshot.edges.find(candidate => candidate.specifier === specifier);
+  assert.equal(edge("./tile.svg").reason,"unsupported-asset-reference");
+  for (const specifier of ["./tile.svg?raw","./tile.svg?url"]) {
+    assert.equal(edge(specifier).reason,"unsupported-asset-reference",specifier);
+    assert.equal(edge(specifier).to,null,specifier);
+    assert.equal(edge(specifier).line,specifier.endsWith("?raw") ? 2 : 3,specifier);
+    assert.deepEqual(edge(specifier).association,{
+      kind:"unsupported-asset",sourcePath:"tile.svg",
+    },specifier);
+  }
+  for (const specifier of ["./tile.svg?other","./absent.svg?raw","./module.ts?raw",outsideSpecifier]) {
+    assert.equal(edge(specifier).reason,"relative-target-missing",specifier);
+    assert.equal(edge(specifier).association,null,specifier);
+  }
+  assert.equal(edge("some-package?raw").resolution,"external");
+  assert.equal(edge("some-package?raw").association,null);
+  if (process.platform !== "win32")
+    assert.equal(edge("./literal.svg?raw").association.sourcePath,"literal.svg?raw",
+      "an exact filename wins before the query base fallback");
+  assert.equal(snapshot.coverage.unsupportedAssetReferences,process.platform === "win32" ? 3 : 4);
+  assert.equal(snapshot.literalResolutionComplete,false);
+});
+
 test("baseUrl resolution precedes workspace package resolution and still falls through", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cthru-base-url-order-"));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -128,7 +128,7 @@ command: npm test
 test('project scan settings validate partial overrides and retain the team scope', () => {
   const base = 'schemaVersion: 1\nprojectId: team\n';
   assert.deepEqual(parsePotetoProfile(base + 'scan: { scope: ["src/**"] }').scan, {scope:['src/**']});
-  for (const value of ['{budgetMiB: 513}', '{scope: ["../outside"]}', '[]', '{}', '{unknown: true}', '{scope: null}']) {
+  for (const value of ['{budgetMiB: 513}', '{maxFiles: 100001}', '{scope: ["../outside"]}', '[]', '{}', '{unknown: true}', '{scope: null}']) {
     assert.throws(() => parsePotetoProfile(base + 'scan: ' + value), PotetoProjectError);
   }
 });

@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { scanSettings, scannerOptions } from './scan-settings.js';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -375,12 +376,8 @@ async function compareBaseSnapshot(context, since, changes, configurationChanges
     } catch (error) {
       baselineChanges = unavailableBaselineComparison(error.message);
     }
-    const settings = context.snapshot.scanSettings ?? {};
-    const scanOptions = {
-      ...(Number.isSafeInteger(settings.budgetMiB) && { maxTotalAnalyzedBytes: settings.budgetMiB * 1048576 }),
-      ...(Array.isArray(settings.scope) && { scope: settings.scope }),
-    };
-    const baseSnapshot = await scanRepository(extracted.root, scanOptions);
+    const settings = scanSettings(context.snapshot.scanSettings);
+    const baseSnapshot = await scanRepository(extracted.root, scannerOptions(settings));
     baseSnapshot.scanSettings = settings;
     let baseRules;
     let historicalRulesLoaded = false;

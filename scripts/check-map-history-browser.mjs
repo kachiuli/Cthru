@@ -374,9 +374,27 @@ try {
 
   await evaluate(`document.querySelector('.workspace-menu summary').click(); document.querySelector('[data-action=scan-settings]').click()`);
   assert.equal(await evaluate(`!!document.querySelector('#scan-settings-form [name=scope]')`), true);
-  await evaluate(`(() => {const f=document.querySelector("#scan-settings-form");f.elements.scope.value="{src,other}/**";f.requestSubmit()})()`);
+  assert.equal(await evaluate(`document.querySelector('#scan-settings-form [name=maxFiles]').value`), '10000');
+  assert.equal(await evaluate(`document.querySelector('#scan-settings-form [name=maxFiles]').max`), '100000');
+  await waitFor(() => evaluate(`document.querySelector('#scan-settings-form [role=status]').textContent
+    .includes('Inventory limit ' + (10000).toLocaleString() + ' files')`),
+    'independent inventory-limit preview');
+  const knownCandidates = workspace.state().snapshot.coverage.inventoryCandidates;
+  assert.match(await evaluate(`document.querySelector('#scan-settings-form [role=status]').textContent`),
+    new RegExp(`${knownCandidates.toLocaleString()} of ${knownCandidates.toLocaleString()} known candidates retained`));
+  await evaluate(`(() => {const input=document.querySelector('#scan-settings-form [name=maxFiles]');
+    input.value='1';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await waitFor(() => evaluate(`/inventory limit 1 file[.]/i.test(document.querySelector('#scan-settings-form [role=status]').textContent)`),
+    'lower inventory-limit preview');
+  const preview = await evaluate(`document.querySelector('#scan-settings-form [role=status]').textContent`);
+  assert.match(preview, /Parsing budget 30 MiB/);
+  assert.match(preview, new RegExp(`1 of ${knownCandidates.toLocaleString()} known candidates retained`));
+  assert.match(preview, new RegExp(`${(knownCandidates - 1).toLocaleString()} omitted by the file limit`));
+  await evaluate(`(() => {const f=document.querySelector("#scan-settings-form");
+    f.elements.maxFiles.value="12000";f.elements.scope.value="{src,other}/**";f.requestSubmit()})()`);
   await waitFor(() => evaluate('!document.querySelector("dialog[open]")'), 'scope update');
   assert.deepEqual(workspace.state().snapshot.scanSettings.scope,['{src,other}/**']);
+  assert.equal(workspace.state().snapshot.scanSettings.maxFiles,12000);
   assert.equal(workspace.state().snapshot.coverage.parsedFiles,2);
 
   await writeFile(path.join(sourceRoot,'later.js'), 'export const later = true;');
@@ -428,13 +446,15 @@ try {
 
   await evaluate('document.querySelector("[data-action=open]").click()');
   await waitFor(() => evaluate('!!document.querySelector("#open-form")'), 'open repository form');
+  assert.equal(await evaluate(`document.querySelector('#open-form [name=maxFiles]').value`), '10000');
+  assert.equal(await evaluate(`document.querySelector('#open-form [name=maxFiles]').max`), '100000');
   await evaluate(`(() => { const form=document.querySelector('#open-form');
     form.elements.path.value=${JSON.stringify(emptyRoot)}; form.requestSubmit(); })()`);
   await waitFor(
     () => evaluate(`!!document.querySelector('.start-here.empty-project [data-action="start-design"]')`),
     'empty repository start actions',
   );
-  assert.deepEqual(workspace.state().snapshot.scanSettings,{budgetMiB:85,scope:['checkout/**']});
+  assert.deepEqual(workspace.state().snapshot.scanSettings,{budgetMiB:85,maxFiles:10000,scope:['checkout/**']});
   await evaluate(`document.querySelector('.start-here [data-action="start-design"]').click()`);
   await waitFor(
     () => evaluate(`!!document.querySelector('form[data-design-form="new-module"]')`),

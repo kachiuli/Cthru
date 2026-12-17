@@ -326,7 +326,9 @@ export function createWorkspace(
         { code: 'POTETO_PROFILE_INVALID', details: header.errors }
       );
     }
-    const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings);
+    const sameProjectSettings = JSON.stringify(previous?.potetoProject?.profile?.scan) === JSON.stringify(header.profile?.scan);
+    const { settings, sources } = effectiveScanSettings(requestedSettings, header, previous?.snapshot?.scanSettings,
+      sameProjectSettings ? previous?.snapshot?.scanSettingsSource : undefined);
     const startedAt = performance.now();
     // Keep the last matched inventory and policy together. readActiveRules
     // retains the authoritative project definitions and explicitly marks them stale.
@@ -574,6 +576,7 @@ export function createWorkspace(
         saved.agentAnalysis ??= emptyAgentAnalysis();
         saved.validationErrors ??= [];
         saved.verificationRuns ??= [];
+        saved.snapshot.scanSettings = scanSettings(saved.snapshot.scanSettings);
         current = withCacheState(
           { ...saved, rules: materializeRules(saved.rules, saved.snapshot) },
           saved.snapshot

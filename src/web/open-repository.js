@@ -1,4 +1,5 @@
 import { repositoryCompatibility } from '../design/document.js';
+import { MAX_FILES, MAX_FILE_LIMIT } from '../scan-options.js';
 import { button, esc, icon, revision } from './items.js';
 import { pendingDrafts, readDesignFile } from './design-files.js';
 import { permitCheckoutChange } from './design-host.js';
@@ -31,10 +32,10 @@ async function checkedOpen(request, body, reuse) {
 }
 
 export function openRepository({ withDesign, task, view, showDialog, request, allowWorkspaceChange, opened }) {
-  const settings = { budgetMiB: 30, scope: ['**'] };
+  const settings = { budgetMiB: 30, maxFiles: MAX_FILES, scope: ['**'] };
   showDialog(
     withDesign ? 'Open design' : 'Open repository',
-    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p>${withDesign ? '<label class="field">Design file<input type="file" name="design" required accept=".cthru.json,.json"></label><p data-design-summary></p><p>Choose the checkout this design belongs to. You’ll edit a copy and keep the original file.</p>' : button('Try Checkout · Sample', 'open-sample', 'route', 'subtle-button', task)}<label class="field">Local repository path<input name="path" required autofocus value="${esc(view?.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}${withDesign ? 'Open design' : 'Open repository'}</button></div></form>`
+    `<form id="open-form" class="dialog-pad"><p>Enter a directory on the machine running Cthru. The scanner reads its files without running the application.</p>${withDesign ? '<label class="field">Design file<input type="file" name="design" required accept=".cthru.json,.json"></label><p data-design-summary></p><p>Choose the checkout this design belongs to. You’ll edit a copy and keep the original file.</p>' : button('Try Checkout · Sample', 'open-sample', 'route', 'subtle-button', task)}<label class="field">Local repository path<input name="path" required autofocus value="${esc(view?.snapshot?.root ?? '')}" placeholder="C:\\dev\\my-project"></label><details class="scan-settings"><summary>Scan settings · use this repository’s defaults</summary><label><input type="checkbox" name="override"> Override saved or project settings for this scan</label><fieldset disabled><p>Scope controls which JavaScript and TypeScript files are parsed. Other files remain in the inventory.</p><label class="field">Parsing budget (MiB)<input name="budget" type="number" min="1" max="512" value="${Number(settings.budgetMiB) || 30}"></label><label class="field">Inventory file limit<input name="maxFiles" type="number" min="1" max="${MAX_FILE_LIMIT}" value="${Number(settings.maxFiles) || MAX_FILES}"><small>Caps all inventoried files independently of the parsing budget.</small></label><label class="field">Source scopes · one repository-relative glob per line<textarea name="scope" rows="4">${esc((settings.scope ?? ['**']).join('\n'))}</textarea></label></fieldset></details><div class="form-error" role="alert"></div><div class="dialog-actions">${button('Cancel', 'close', null)}<button type="submit" class="button primary">${icon('folder-open')}${withDesign ? 'Open design' : 'Open repository'}</button></div></form>`
   );
   const form = document.querySelector('#open-form');
   const recovery = document.createElement('details');
@@ -89,7 +90,8 @@ export function openRepository({ withDesign, task, view, showDialog, request, al
       const result = await checkedOpen(request, {
         reviewBudget:true,
         path, design, stateRevision: view.stateRevision,
-        ...(override && { scanSettings: { budgetMiB: Number(form.elements.budget.value), scope } }),
+        ...(override && { scanSettings: { budgetMiB: Number(form.elements.budget.value),
+          maxFiles: Number(form.elements.maxFiles.value), scope } }),
       }, file && !override && path === view.snapshot?.root);
       if (!result) return;
       form.closest('dialog')?.close();

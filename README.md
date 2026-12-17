@@ -200,10 +200,11 @@ Repeat `--path` for up to 32 paths, including files that do not exist yet. Add s
 ```yaml
 scan:
   budgetMiB: 96
+  maxFiles: 12000
   scope: ["apps/**", "packages/**"]
 ```
 
-Command options override project settings for that run. Otherwise an adopted project uses its declared values and scanner defaults of 30 MiB and `**`. Responses report where each effective setting came from.
+Poteto and design command options override project settings for that run. The viewer remembers local scan overrides across refreshes and restarts until the project's scan settings change. A project `scan` block defaults to 30 MiB, 10,000 files and `**` for omitted settings. Responses report where each effective setting came from.
 
 The rule page presents rollout as **candidate → team advisory → new findings gate → full gate**. These stages compose the existing local-rule and `ci` settings; promotion remains a deliberate team decision. Cthru reports whether contradictory rules or incomplete evaluation should be addressed first. The `ci` policy supports `advisory`, `all`, and `new`. Capture an approved debt baseline with `cthru poteto baseline --repo . --format raw`, review it, and save it as `.poteto/baseline.json`. With `ci: new`, a confirmed finding outside that baseline fails the gate. Baseline acceptance is tied to the deterministic rule definition; changing its scope or check requires the current finding to be reviewed again. Files skipped outside every governed scope remain visible in coverage but do not block a fully evaluated rule. Exit 4 means a confirmed gate failure. Exit 2 means invalid input, contradictory enforced policy, or an incomplete required check.
 
@@ -254,14 +255,21 @@ When opening a different repository, Cthru uses that checkout’s settings unles
 
 The scanner analyzes JS, JSX, TS, TSX, and modern module extensions. It inventories other files and reports excluded, unsupported, skipped, external, and unresolved references separately. Missing edges never establish independence.
 
+For relative asset imports such as `./tile.svg?raw` and `./tile.svg?url`, Cthru keeps the original import and links the inventoried asset for review. An exact filename takes precedence. The bundler's runtime behavior remains unverified.
+
 For [Next.js App Router styles](https://nextjs.org/docs/app/getting-started/css), Cthru can link an exact relative CSS side-effect import or CSS Module under `app/` or `src/app/` when the owning package declares Next.js and its complete Bundler project uses the Next.js plugin. The stylesheet stays inventory-only. Cthru does not run a loader or verify class names. Nearby files suggested for extensionless Node ESM imports remain candidates.
 
 Design keeps individual results from a limited scan. A truncated inventory, partially parsed source or skipped file prevents an overall verified verdict. Deliberately excluded files are listed separately.
 
-For a larger repository, raise the parsing budget and optionally narrow the parsed source. The full file inventory remains available to rules and the Poteto lenses.
+For a large repository, check which limit you reached in **Scan settings**.
+
+- **Inventory file limit** controls how many files Cthru keeps for the map, rules and Poteto lenses. Use `--max-files` to change it from 10,000 to any whole number from 1 to 100,000.
+- **Parsing budget** controls how much JavaScript and TypeScript Cthru analyzes. Adjust `--budget-mib` or narrow parsing with `--scope`. Other files still count toward the inventory limit.
+
+The preview estimates retained and omitted files from the last scan. Scope matches and size estimates only cover files already in the inventory. Rescan to include newly admitted files.
 
 ```powershell
-node ./src/cli.js scan "C:\code\subject" --budget-mib 96 --scope "apps/**" --scope "packages/**"
+node ./src/cli.js scan "C:\code\subject" --max-files 12000 --budget-mib 96 --scope "apps/**" --scope "packages/**"
 ```
 
 <details>

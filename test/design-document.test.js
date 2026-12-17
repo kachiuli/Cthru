@@ -190,7 +190,7 @@ test('large semantic membership uses a membership-only fingerprint', () => {
 
 test('designs preserve reproducible context, acceptance checks and alternative lineage', () => {
   const design = newDesign({ ...catalog, reproducibility: {
-    scannerVersion: 'workspace-scan-v14', scanSettings: { budgetMiB: 96, scope: ['src/**'] },
+    scannerVersion: 'workspace-scan-v14', scanSettings: { budgetMiB: 96, maxFiles: 12000, scope: ['src/**'] },
     sourceCommit: 'abcdef', dirty: true, ruleFingerprints: { layers: 'sha256:rule' },
   } }, 'Reviewed change');
   design.acceptanceChecks.push({
@@ -201,6 +201,7 @@ test('designs preserve reproducible context, acceptance checks and alternative l
   design.lineage = { parentDesignId: 'design:earlier', parentRevision: 4, rationale: 'Try a service boundary.' };
   const reopened = validateDesign(design);
   assert.equal(reopened.baseline.reproducibility.scanSettings.budgetMiB, 96);
+  assert.equal(reopened.baseline.reproducibility.scanSettings.maxFiles, 12000);
   assert.equal(reopened.acceptanceChecks[0].testCaseId, 'case:receipt');
   assert.equal(reopened.lineage.rationale, 'Try a service boundary.');
 

@@ -5,6 +5,7 @@ import {
   referenceIdentityStatus,
   indexReferenceIdentities,
 } from './reference-identity.js';
+import { MAX_FILE_LIMIT } from '../scan-options.js';
 
 export const MAX_DESIGN_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
@@ -289,7 +290,9 @@ function reproducibilityRecord(value, path) {
   if (value.dirty !== undefined && typeof value.dirty !== 'boolean')
     fail(`${path}.dirty must be a boolean.`);
   if (value.scanSettings !== undefined) {
-    exactObject(value.scanSettings, `${path}.scanSettings`, ['budgetMiB', 'scope']);
+    exactObject(value.scanSettings, `${path}.scanSettings`, ['budgetMiB', 'maxFiles', 'scope']);
+    if (value.scanSettings.maxFiles !== undefined)
+      integer(value.scanSettings.maxFiles, `${path}.scanSettings.maxFiles`, { minimum: 1, maximum: MAX_FILE_LIMIT });
     if (value.scanSettings.budgetMiB !== undefined)
       integer(value.scanSettings.budgetMiB, `${path}.scanSettings.budgetMiB`, { minimum: 1, maximum: 512 });
     if (value.scanSettings.scope !== undefined) strings(value.scanSettings.scope, `${path}.scanSettings.scope`, 32);
