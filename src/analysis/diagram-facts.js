@@ -294,11 +294,12 @@ function activityDiagram(source, entry) {
       if ((ts.isWhileStatement(statement) || (ts.isForStatement(statement) && statement.condition) ||
           ts.isForOfStatement(statement) || ts.isForInStatement(statement)) &&
           !/\b(?:break|continue)\b/.test(statement.statement.getText(source.ast))) {
-        const expression = ts.isForStatement(statement)
-          ? safeNodeText(statement.condition,source.ast)
-          : ts.isForOfStatement(statement) || ts.isForInStatement(statement)
-            ? safeNodeText(statement.initializer,source.ast) + ' in ' + safeNodeText(statement.expression,source.ast)
-            : safeNodeText(statement.expression,source.ast);
+        let expression = safeNodeText(ts.isForStatement(statement) ? statement.condition : statement.expression, source.ast);
+        if (ts.isForOfStatement(statement) || ts.isForInStatement(statement)) {
+          const mode = statement.awaitModifier ? 'for await' : 'for';
+          const operator = ts.isForOfStatement(statement) ? 'of' : 'in';
+          expression = `${mode} (${safeNodeText(statement.initializer, source.ast)} ${operator} ${expression})`;
+        }
         const id = nextId('decision');
         nodes.push({id,label:expression,kind:'decision',refId:entry.symbol?.id,evidence:[lines(source, statement)]});
         for (const item of current) connect([item.id], id, item.label);

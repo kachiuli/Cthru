@@ -168,6 +168,28 @@ test('same-line duplicate names retain distinct symbol identities', () => {
   assert.equal(new Set(diagrams.map(diagram => diagram.id)).size, 2);
 });
 
+test('activity diagrams distinguish values, async values and property names at their source lines', () => {
+  const text = [
+    'async function load(xs, stream) {',
+    '  for (const tag of xs) keep(tag);',
+    '  for await (const event of stream) accept(event);',
+    '  for (const key in xs) log(key);',
+    '}',
+  ].join('\n');
+  const subject = file('load.js');
+  const [flow] = extractDiagramFacts({kind:'activity', file:subject, text});
+  const loops = flow.nodes.filter(node => node.kind === 'decision');
+  assert.deepEqual(loops.map(node => node.label), [
+    'for (const tag of xs)', 'for await (const event of stream)', 'for (const key in xs)',
+  ]);
+  for (const [index, loop] of loops.entries()) {
+    assert.deepEqual(loop.evidence, [{fileId:subject.id, startLine:index + 2, endLine:index + 2}]);
+    const body = flow.edges.find(edge => edge.source === loop.id && edge.label === 'Repeat').target;
+    assert.ok(flow.edges.some(edge => edge.source === body && edge.target === loop.id && edge.label === 'Next iteration'));
+    assert.ok(flow.edges.some(edge => edge.source === loop.id && edge.label === 'Done'));
+  }
+});
+
 test('loops with early exits or a trailing test stay intact instead of showing an incorrect back edge', () => {
   const text = [
     'function processQueue() {',
