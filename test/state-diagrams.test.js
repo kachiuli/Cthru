@@ -218,6 +218,21 @@ test('same-line switches have stable distinct identities, qualified titles and s
   assert.deepEqual(repeated.map(diagram => diagram.id), first.map(diagram => diagram.id));
 });
 
+test('functions sharing a long repository path keep distinct activity and state choices', () => {
+  const prefix = 'symbol:' + 'directory%2F'.repeat(18);
+  const names = ['first','second'];
+  const text = names.map(name => `function ${name}(phase) { switch(phase) { case "a": return "b"; } }`).join('\n');
+  const subject = file('directory/'.repeat(18) + 'index.ts', names.map((name, i) => ({
+    id:prefix + name, name, kind:'function', startLine:i+1, endLine:i+1,
+  })));
+  for (const kind of ['activity','state']) {
+    const diagrams = extractDiagramFacts({kind, file:subject, text});
+    assert.equal(new Set(diagrams.map(item => item.id)).size, 2, kind);
+    const [selected] = extractDiagramFacts({kind, file:subject, text, symbolId:prefix + 'second'});
+    assert.equal(selected.id,diagrams[1].id);
+  }
+});
+
 test('multiline switches retain distinct evidence and receive readable title qualifiers', () => {
   const text = [
     'function go(phase: string) {',

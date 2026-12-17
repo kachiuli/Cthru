@@ -395,11 +395,12 @@ test('a guaranteed exit inside one compact activity step cannot lead to the next
   const diagrams = extractDiagramFacts({kind:'activity', file:file('exits.ts'), text:`
     function read(ready: boolean) { switch (ready) { case true: return 1; default: return 2; } failed(); }
     function save() { try { return 1; } finally { flush(); } failed(); }
+    function override() { try { return 1; } finally { if (cancel) return 2; } failed(); }
     function cancel() { try { flush(); } finally { throw error; } failed(); }
     function block() { { return 1; } failed(); }
     function once() { do { return 1; } while (true); failed(); }
   `});
-  assert.equal(diagrams.length, 5);
+  assert.equal(diagrams.length, 6);
   for (const diagram of diagrams) {
     assert.ok(!diagram.nodes.some(n => n.label === 'failed()'), diagram.title);
     const step = diagram.nodes.find(n => n.kind === 'activity');

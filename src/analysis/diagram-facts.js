@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import ts from 'typescript';
 import YAML from 'yaml';
@@ -30,7 +31,10 @@ function lines(source, node) {
 }
 
 function stablePart(value) {
-  return encodeURIComponent(String(value).replace(/\s+/g, ' ').trim()).slice(0, 180);
+  const text = String(value);
+  const encoded = encodeURIComponent(text);
+  // A long common path can consume the entire prefix before the function name.
+  return encoded.length <= 180 ? encoded : 'sha256-' + createHash('sha256').update(text).digest('hex');
 }
 
 function symbolFor(source, node, name, kinds = []) {
@@ -262,18 +266,22 @@ function compactCompletion(statement, depth = 0) {
   if (depth > MAX_ACTIVITY_DEPTH) return 'uncertain';
   const child = node => compactCompletion(node, depth + 1);
   function sequence(statements) {
+    let fallthrough = 'next';
     for (const item of statements) {
       const outcome = child(item);
-      if (outcome !== 'next') return outcome;
+      if (outcome === 'exit' || outcome === 'uncertain') return outcome;
+      if (outcome === 'conditional') fallthrough = 'conditional';
     }
-    return 'next';
+    return fallthrough;
   }
   if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return 'exit';
   if (ts.isBlock(statement)) return sequence(statement.statements);
   if (ts.isIfStatement(statement)) {
     const yes = child(statement.thenStatement);
     const no = statement.elseStatement ? child(statement.elseStatement) : 'next';
-    return yes === no ? yes : 'uncertain';
+    if (yes === no) return yes;
+    // A conditional return or throw cannot cancel a pending exit in finally.
+    return yes === 'uncertain' || no === 'uncertain' ? 'uncertain' : 'conditional';
   }
   if (ts.isSwitchStatement(statement)) {
     const clauses = statement.caseBlock.clauses;
@@ -281,15 +289,16 @@ function compactCompletion(statement, depth = 0) {
     // A case can also reach a later case's guaranteed exit by falling through.
     for (let i = clauses.length - 1; i >= 0; i--) {
       const outcome = sequence(clauses[i].statements);
-      if (outcome === 'uncertain' || (i === clauses.length - 1 && outcome === 'next')) return 'uncertain';
+      if (outcome === 'uncertain' || (i === clauses.length - 1 && outcome !== 'exit')) return 'uncertain';
     }
     return 'exit';
   }
   if (ts.isTryStatement(statement)) {
     const cleanup = statement.finallyBlock ? child(statement.finallyBlock) : 'next';
-    if (cleanup !== 'next') return cleanup;
+    if (cleanup === 'exit' || cleanup === 'uncertain') return cleanup;
     const body = child(statement.tryBlock);
-    return statement.catchClause && child(statement.catchClause.block) !== body ? 'uncertain' : body;
+    if (statement.catchClause && child(statement.catchClause.block) !== body) return 'uncertain';
+    return body === 'next' ? cleanup : body;
   }
   if (ts.isDoStatement(statement) && child(statement.statement) === 'exit') return 'exit';
   if (ts.isIterationStatement(statement, false) || ts.isBreakStatement(statement) ||
@@ -391,7 +400,7 @@ function activityDiagram(source, entry) {
         connect([id], end, label);
         current = [];
       } else {
-        current = [{id,label:completion === 'uncertain' ? 'May continue' : ''}];
+        current = [{id,label:completion === 'next' ? '' : 'May continue'}];
       }
     }
     return current;
@@ -552,20 +561,19 @@ function stateDiagrams(source, symbolId, typeSources) {
     const switches = stateSwitchNodes(entry).map(node => {
       const expression = node.expression.getText(source.ast);
       const startLine = lines(source, node).startLine;
-      return {node, expression, startLine, baseIdentity:`${identity}:${expression}:${startLine}`};
+      return {node, expression, baseIdentity:`${identity}:${expression}:${startLine}`};
     }).filter(item => !/(?:password|passwd|secret|token|api[_-]?key|authorization)/i.test(item.expression));
     const titleCounts = new Map(), identityCounts = new Map(), titleOccurrences = new Map();
     for (const item of switches) {
       titleCounts.set(item.expression, (titleCounts.get(item.expression) ?? 0) + 1);
-      const stableIdentity = stablePart(item.baseIdentity);
-      identityCounts.set(stableIdentity, (identityCounts.get(stableIdentity) ?? 0) + 1);
+      identityCounts.set(item.baseIdentity, (identityCounts.get(item.baseIdentity) ?? 0) + 1);
     }
-    for (const {node, expression, startLine, baseIdentity} of switches) {
+    for (const {node, expression, baseIdentity} of switches) {
       const occurrence = (titleOccurrences.get(expression) ?? 0) + 1;
       titleOccurrences.set(expression, occurrence);
       const titleCount = titleCounts.get(expression);
       const titleQualifier = titleCount > 1 ? ` · switch ${occurrence} of ${titleCount}` : '';
-      const diagramIdentity = identityCounts.get(stablePart(baseIdentity)) > 1
+      const diagramIdentity = identityCounts.get(baseIdentity) > 1
         ? `switch:${node.getStart(source.ast)}:${baseIdentity}` : baseIdentity;
       const selected = expression.trim().split('.').at(-1) ?? '';
       // A formatter can switch on event.type or event.kind and return any text.
