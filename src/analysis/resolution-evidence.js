@@ -4,18 +4,18 @@
 /** @param {{
  *   file: string, sourcePath: string, packagePath: string, manifestPath?: string,
  *   configPath?: string, plugins?: {name?: string}[], nextVersion?: string,
- *   sideEffect: boolean, viteVersion?: string, types?: string[]
+ *   sideEffect: boolean, viteVersion?: string, types?: string[], workspaceExport?: boolean
  * }} context */
 export function stylesheetAssociation(context) {
   const {file, sourcePath, packagePath, manifestPath, configPath, plugins, nextVersion, viteVersion, types, sideEffect} = context;
   const prefix = packagePath === '.' ? '' : packagePath + '/';
   if (!manifestPath || !configPath || !file.startsWith(prefix)) return null;
   if (sideEffect && !nextVersion && viteVersion && /^[~^<>=\s]*v?\d/.test(viteVersion) &&
-      types?.includes('vite/client') && !plugins?.length && sourcePath.startsWith(prefix) &&
+      types?.includes('vite/client') && !plugins?.length && (context.workspaceExport || sourcePath.startsWith(prefix)) &&
       !/[?!#]/.test(sourcePath)) {
     return {kind:'vite-css', configPath, manifestPath, sourcePath, viteVersion, transformVerified:false};
   }
-  if (!nextVersion || /^(workspace|link|file|portal|npm):/.test(nextVersion) ||
+  if (context.workspaceExport || !nextVersion || /^(workspace|link|file|portal|npm):/.test(nextVersion) ||
       !Array.isArray(plugins) || !plugins.some(plugin => plugin?.name === 'next') ||
       !/^(src\/)?app\//.test(file.slice(prefix.length)) ||
       !sourcePath.endsWith(sideEffect ? '.css' : '.module.css')) return null;

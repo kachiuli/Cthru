@@ -37,6 +37,7 @@ export function matchesResolution(edge, filter = 'all') {
  *   unresolvedInternal?:number, unresolvedConfig?:number, unresolvedWorkspace?:number, uncertainConditionalReferences?:number,
  *   incompleteConfigReferences?:number, lockedAncestorPackageReferences?:number, unsupportedAssetReferences?:number,
  *   unresolvedLiterals?:number, reviewReferences?:number, stylesheetReferences?:number,
+ *   stylesheetImportFiles?:number, skippedStylesheets?:number,
  *   uncertainModuleLoads?:number, computedReferences?:number, inventoryTruncated?:boolean,
  *   partialParsedFiles?:number, skippedByLimit?:number, skippedByError?:number, excludedFiles?:number
  * }}} snapshot
@@ -61,6 +62,14 @@ export function resolutionSummary(snapshot) {
   if (coverage.stylesheetReferences) {
     const count = coverage.stylesheetReferences;
     summary.push(`${count} stylesheet ${count === 1 ? 'path' : 'paths'} located, transformations unverified`);
+  }
+  if (coverage.stylesheetImportFiles) {
+    const count = coverage.stylesheetImportFiles;
+    summary.push(`partial CSS analysis of ${count} ${count === 1 ? 'file' : 'files'} (quoted relative @import paths only)`);
+  }
+  if (coverage.skippedStylesheets) {
+    const count = coverage.skippedStylesheets;
+    summary.push(`${count} stylesheet ${count === 1 ? 'scan' : 'scans'} limited by scope, budget or source access`);
   }
   if (coverage.unsupportedAssetReferences) {
     const count = coverage.unsupportedAssetReferences;

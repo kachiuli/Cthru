@@ -84,15 +84,23 @@ test('Prisma entity diagrams read named relation arguments independently of orde
 });
 
 test('Prisma entity diagrams ignore malformed relation column arguments', () => {
-  const [diagram] = extractDiagramFacts({kind:'entity', file, text:`
+  for (const args of [
+    'fields: parentId, references: [id]',
+    'fields: [parentId, other], references: [id]',
+    'fields: [parentId], fields: [other], references: [id]',
+    'fields: [parentId] references: [id]',
+    'fields: [,parentId], references: [id]',
+  ]) {
+    const [diagram] = extractDiagramFacts({kind:'entity', file, text:`
     model Parent {
       id Int @id
       children Child[]
     }
     model Child {
       parentId Int
-      parent Parent @relation(fields: parentId, references: [id])
+      parent Parent @relation(${args})
     }
   `});
-  assert.deepEqual(diagram.edges, []);
+    assert.deepEqual(diagram.edges, [], args);
+  }
 });

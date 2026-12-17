@@ -106,6 +106,9 @@ test('fileURLToPath preserves exact process entries and only immutable exact ali
     'function local(fromURL) { fork(fromURL(new URL("./task.mjs", import.meta.url))); }',
     'fork(convert(new URL("./task.mjs", import.meta.url)));',
     'fork(fromURL(new URL(name, import.meta.url)));',
+    'fork(later); const later = fromURL(new URL("./task.mjs", import.meta.url));',
+    'function shadow({exact}) { fork(exact); }',
+    '{ const {exact} = someObject; fork(exact); }',
   ]);
   const entries = snapshot.edges.filter(edge => edge.kind === 'process').sort((a,b) => a.line - b.line);
   assert.deepEqual(entries.map(edge => [edge.line,edge.to,edge.specifier,edge.reason,edge.moduleLoadReason]), [
@@ -115,6 +118,9 @@ test('fileURLToPath preserves exact process entries and only immutable exact ali
     [8,null,'<computed entry>','computed-specifier','node-entry-path'],
     [9,null,'<computed entry>','computed-specifier','node-entry-path'],
     [10,null,'<computed entry>','computed-specifier','node-entry-url'],
+    [11,null,'later','computed-specifier','node-entry-path'],
+    [12,null,'exact','computed-specifier','node-entry-path'],
+    [13,null,'exact','computed-specifier','node-entry-path'],
   ]);
   const refreshed = await scanRepository(snapshot.root,{previousSnapshot:snapshot});
   assert.deepEqual(refreshed.edges.filter(edge => edge.kind === 'process').sort((a,b) => a.line - b.line), entries);
