@@ -15,6 +15,8 @@ import { selectionFragment } from './viewer-link.js';
 import { encodeCursor } from './server/source-navigation.js';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
+const HEALTH_TIMEOUT_MS = 2_000;
+const MAX_CONSECUTIVE_SCAN_TIMEOUTS = 3;
 const usage = {
   status: 'status                        Show the local viewer, active checkout and scan progress',
   stop: 'stop                          Gracefully stop the viewer for this workspace',
@@ -99,9 +101,11 @@ function decodeCursor(token) {
 async function health(url, needsDesign = false, managing = false) {
   let response;
   try {
-    response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(2000), redirect: 'error' });
+    response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS), redirect: 'error' });
   } catch (error) {
     if (error.cause?.code === 'ECONNREFUSED') return false;
+    if (error.name === 'TimeoutError')
+      fail(`The Cthru viewer did not respond within ${HEALTH_TIMEOUT_MS / 1_000} seconds.`, 'VIEWER_TIMEOUT');
     throw error;
   }
   const info = await response.json().catch(() => ({}));
@@ -130,13 +134,21 @@ async function health(url, needsDesign = false, managing = false) {
 
 async function waitForScan(url, info) {
   let lastNotice = 0;
+  let consecutiveTimeouts = 0;
   while (info.initializing) {
     if (human && Date.now() - lastNotice > 2500) {
       process.stderr.write(`${scanProgressLabel(info.scanProgress)}… ${url}\n`);
       lastNotice = Date.now();
     }
     await delay(500);
-    info = await health(url);
+    try {
+      info = await health(url);
+      consecutiveTimeouts = 0;
+    } catch (error) {
+      if (error.code !== 'VIEWER_TIMEOUT' || ++consecutiveTimeouts > MAX_CONSECUTIVE_SCAN_TIMEOUTS)
+        throw error;
+      continue;
+    }
     if (!info) fail('The viewer stopped during its initial scan.', 'VIEWER_OFFLINE');
   }
 }
@@ -781,7 +793,8 @@ try {
   process.stderr.write(
     (human ? 'Cthru: ' + error.message : JSON.stringify({ ok: false, code: error.code || 'CTHRU_ERROR', error: error.message })) + '\n'
   );
-  const badInput = error.code === 'USAGE' || error.code?.startsWith('ERR_PARSE_ARGS') ||
+  const badInput = error.code === 'USAGE' ||
+    (typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS')) ||
     ['POTETO_ADOPTION_INVALID','POTETO_BASELINE','POTETO_INVALID','POTETO_GIT_BASE'].includes(error.code) ||
     ['PotetoProjectError','RuleValidationError'].includes(error.name);
   process.exitCode = error.exitCode ?? (badInput ? 2 : error.status === 409 ? 3 : 1);
