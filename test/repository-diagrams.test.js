@@ -64,8 +64,8 @@ test('a direct type-only import rules out projections while its literal union is
   const types = path.join(project,'states.ts');
   await writeFile(types,'export type Mode = "a" | "b" | "done";');
   await writeFile(path.join(project,'demo.ts'), `
-    import type {Mode as Phase} from "./states.ts";
-    function view(phase: Phase) {switch (phase) {case "a": return "list"; case "b": return "card";}}
+    import type {Mode, Mode as Phase} from "./states.ts";
+    function view(phase: Mode) {switch (phase) {case "a": return "list"; case "b": return "card";}}
     function next(phase: Phase) {switch (phase) {case "b": return "done";}}
   `);
   const {snapshot} = await createWorkspace(path.join(root,'analysis')).scan(project);

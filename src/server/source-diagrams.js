@@ -20,7 +20,8 @@ async function stateTypeSources(snapshot, fileId) {
   for (const edge of snapshot.edges ?? []) {
     if (edge.sourceId !== fileId || edge.kind !== 'import') continue;
     for (const binding of edge.bindings ?? []) {
-      const {local, imported} = binding;
+      // The scanner stores only name when the local and imported names match.
+      const {local = binding.name, imported = binding.name} = binding;
       if (!local || !imported) continue;
       if (names.has(local)) duplicates.add(local);
       names.add(local);
