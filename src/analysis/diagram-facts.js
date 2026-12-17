@@ -67,7 +67,8 @@ function memberLabel(member, sourceFile) {
   const visibility = member.modifiers?.find(modifier =>
     [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.PrivateKeyword].includes(modifier.kind)
   )?.getText(sourceFile);
-  const prefix = visibility === 'private' ? '-' : visibility === 'protected' ? '#' : '+';
+  const isPrivate = visibility === 'private' || (member.name && ts.isPrivateIdentifier(member.name));
+  const prefix = isPrivate ? '-' : visibility === 'protected' ? '#' : '+';
   const name = declaredName(member, sourceFile);
   if (!name) return '';
   if (ts.isMethodDeclaration(member) || ts.isMethodSignature(member) || ts.isConstructorDeclaration(member)) {

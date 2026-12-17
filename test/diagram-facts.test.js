@@ -27,6 +27,24 @@ test('class diagrams preserve explicit members and heritage with source evidence
   assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
 });
 
+test('class diagrams distinguish native private members from public and protected members', () => {
+  const [js] = extractDiagramFacts({kind:'class', file:file('vault.mjs'), text:`
+    export class Vault {
+      #secret = 1;
+      #read() { return this.#secret; }
+      reveal() { return this.#read(); }
+    }`});
+  assert.deepEqual(js.nodes[0].members, ['- #secret', '- #read()', '+ reveal()']);
+
+  const [ts] = extractDiagramFacts({kind:'class', file:file('vault.ts'), text:`
+    class Vault {
+      private value: number;
+      protected read() { return this.value; }
+      public reveal() { return this.read(); }
+    }`});
+  assert.deepEqual(ts.nodes[0].members, ['- value: number', '# read()', '+ reveal()']);
+});
+
 test('an expression-bodied method shows its implicit return without copying a literal', () => {
   const [flow] = extractDiagramFacts({kind:'activity', file:file('src/math.ts'),
     text:'const math = { twice: x => 2 * x };'});
