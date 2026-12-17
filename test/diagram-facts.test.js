@@ -310,6 +310,23 @@ test('activity diagrams distinguish values, async values and property names at t
   }
 });
 
+test('an omitted for condition repeats until an explicit exit', () => {
+  const [pump, poll, stop, drain] = extractDiagramFacts({kind:'activity', file:file('pump.js'), text:`
+    function pump() { for (;;) { tick(); } finished(); }
+    function poll() { for (;;) { if (bad) throw error; if (ready) return value; continue; } }
+    function stop() { for (;;) { if (done) break; tick(); } finished(); }
+    function drain() { for (; more;) tick(); finished(); }
+  `});
+  assert.deepEqual(pump.nodes.map(n => n.label), ['Start', 'for (;;)', 'tick()']);
+  assert.deepEqual(pump.edges.map(e => e.label), ['', 'Repeat', 'Next iteration']);
+  assert.ok(!poll.edges.some(e => e.label === 'Done'));
+  assert.ok(poll.edges.some(e => e.label === 'No' && e.target === poll.nodes.find(n => n.kind === 'decision').id));
+  assert.equal(poll.edges.filter(e => e.target === poll.nodes.find(n => n.kind === 'end').id).length, 2);
+  assert.match(stop.notes.join(' '), /single steps/);
+  assert.ok(stop.nodes.some(n => n.label === 'finished()'));
+  assert.ok(drain.edges.some(e => e.label === 'Done' && e.target === drain.nodes.find(n => n.label === 'finished()').id));
+});
+
 test('a literal true polling loop has a back edge and no normal exit', () => {
   const [flow] = extractDiagramFacts({kind:'activity', file:file('poll.mjs'), text:`
     export function poll() {

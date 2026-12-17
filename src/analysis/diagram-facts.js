@@ -313,12 +313,13 @@ function activityDiagram(source, entry) {
         current = [...thenEnds, ...elseEnds];
         continue;
       }
-      const test = ts.isForStatement(statement) ? statement.condition
-        : ts.isWhileStatement(statement) ? statement.expression : null;
-      const loop = Boolean(test) || ts.isForOfStatement(statement) || ts.isForInStatement(statement);
+      const loop = ts.isIterationStatement(statement, false) && !ts.isDoStatement(statement);
       if (loop && canExpandLoop(statement.statement)) {
-        let expression = safeNodeText(test ?? statement.expression, source.ast);
-        if (ts.isForOfStatement(statement) || ts.isForInStatement(statement)) {
+        const iterable = ts.isForOfStatement(statement) || ts.isForInStatement(statement);
+        const test = ts.isForStatement(statement) ? statement.condition : statement.expression;
+        const unconditional = !iterable && (!test || ts.skipParentheses(test).kind === ts.SyntaxKind.TrueKeyword);
+        let expression = test ? safeNodeText(test, source.ast) : 'for (;;)';
+        if (iterable) {
           const mode = statement.awaitModifier ? 'for await' : 'for';
           const operator = ts.isForOfStatement(statement) ? 'of' : 'in';
           expression = `${mode} (${safeNodeText(statement.initializer, source.ast)} ${operator} ${expression})`;
@@ -329,7 +330,7 @@ function activityDiagram(source, entry) {
         const body = ts.isBlock(statement.statement) ? [...statement.statement.statements] : [statement.statement];
         const bodyEnds = walk(body, [id], 'Repeat', depth + 1, id);
         for (const item of bodyEnds) connect([item.id], id, item.label || 'Next iteration');
-        current = test && ts.skipParentheses(test).kind === ts.SyntaxKind.TrueKeyword ? [] : [{id,label:'Done'}];
+        current = unconditional ? [] : [{id,label:'Done'}];
         continue;
       }
       if (loop) collapsedLoop = true;
