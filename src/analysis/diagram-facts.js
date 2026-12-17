@@ -517,27 +517,83 @@ function composeDiagrams(source) {
   if (document.errors.length || !YAML.isMap(document.contents)) return [];
   const services = document.get('services', true);
   if (!YAML.isMap(services)) return [];
-  // Inspect only these keys. Never resolve aliases, interpolate environment variables,
-  // or serialize container settings. Cite the exact dependency even in flow syntax.
+  // Inspect only these keys. Never interpolate environment variables or serialize
+  // container settings. Local merge aliases are followed with a strict work limit.
+  const MAX_COMPOSE_MERGE_DEPTH = 16;
+  const MAX_COMPOSE_MERGE_VISITS = 1000;
+  const MAX_COMPOSE_YAML_VISITS = 20_000;
+  const aliasTargets = new WeakMap(), anchors = new Map();
+  let yamlVisits = 0;
+  YAML.visit(document, (_key, node) => {
+    if (++yamlVisits > MAX_COMPOSE_YAML_VISITS) return YAML.visit.BREAK;
+    if (node?.anchor) anchors.set(node.anchor, node);
+    if (YAML.isAlias(node)) aliasTargets.set(node, anchors.get(node.source) ?? null);
+  });
+  let mergeVisits = 0;
   function nameOf(node) {
     return YAML.isScalar(node) && typeof node.value === 'string' &&
       /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(node.value) ? node.value : '';
+  }
+  function isMergePair(pair) {
+    return YAML.isScalar(pair.key) && pair.key.value === '<<' &&
+      (pair.key.tag === 'tag:yaml.org,2002:merge' || (!pair.key.tag && pair.key.type === 'PLAIN'));
   }
   function evidence(node) {
     const line = lineCounter.linePos(node.range[0]).line;
     return [{fileId:source.file.id,startLine:line,endLine:line}];
   }
+  function evidenceFor(nodes) {
+    const seen = new Set();
+    return nodes.flatMap(evidence).filter(item => {
+      const key = `${item.startLine}:${item.endLine}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  function effectiveDepends(map, ancestors = []) {
+    // Even an empty local mapping overrides the inherited dependency list.
+    const direct = map.get('depends_on', true);
+    if (direct !== undefined) {
+      if (!YAML.isAlias(direct)) return {status:'found', node:direct, uses:[]};
+      const node = aliasTargets.get(direct);
+      return YAML.isMap(node) || YAML.isSeq(node)
+        ? {status:'found', node, uses:[direct]} : {status:'uncertain'};
+    }
+    const merges = map.items.filter(isMergePair);
+    if (!merges.length) return {status:'absent'};
+    if (ancestors.length >= MAX_COMPOSE_MERGE_DEPTH || ancestors.includes(map))
+      return {status:'uncertain'};
+    // Earlier maps in a merge sequence win. An unknown earlier map could
+    // override a later declaration, so stop there and flag this service.
+    const chain = [...ancestors, map];
+    for (const merge of merges) {
+      const candidates = YAML.isSeq(merge.value) ? merge.value.items : [merge.value];
+      for (const candidate of candidates) {
+        if (++mergeVisits > MAX_COMPOSE_MERGE_VISITS) return {status:'uncertain'};
+        const inherited = YAML.isAlias(candidate) ? aliasTargets.get(candidate) : candidate;
+        if (!YAML.isMap(inherited)) return {status:'uncertain'};
+        const result = effectiveDepends(inherited, chain);
+        if (result.status === 'uncertain') return result;
+        if (result.status === 'found') return {...result, uses:[...result.uses, candidate]};
+      }
+    }
+    return {status:'absent'};
+  }
   const declared = services.items.filter(pair => nameOf(pair.key));
   const entries = declared.slice(0,100);
   const known = new Set(declared.map(pair => nameOf(pair.key)));
-  const nodes = new Map(), edges = [];
+  const nodes = new Map(), edges = [], uncertainServices = [];
   for (const {key} of entries) {
     const name = nameOf(key);
     nodes.set(name,{id:'service:' + name, label:name, kind:'service', refId:source.file.id, evidence:evidence(key)});
   }
   for (const {key,value} of entries) {
     if (!YAML.isMap(value)) continue;
-    const depends = value.get('depends_on',true);
+    const resolved = effectiveDepends(value);
+    if (resolved.status === 'uncertain') uncertainServices.push(nameOf(key));
+    if (resolved.status !== 'found') continue;
+    const depends = resolved.node;
     const targets = YAML.isSeq(depends) ? depends.items : YAML.isMap(depends) ? depends.items.map(pair => pair.key) : [];
     for (const target of targets) {
       const name = nameOf(target);
@@ -548,14 +604,19 @@ function composeDiagrams(source) {
       });
       edges.push({
         id:'depends:' + edges.length, source:'service:' + nameOf(key), target:'service:' + name,
-        label:'depends on', kind:'depends-on', refId:source.file.id, evidence:evidence(target),
+        label:'depends on', kind:'depends-on', refId:source.file.id,
+        evidence:evidenceFor([target, ...resolved.uses]),
       });
       if (edges.length > MAX_EDGES || nodes.size > MAX_NODES) return [];
     }
   }
   const result = diagram(source, 'deployment', 'compose', `Services in ${source.file.path}`, [...nodes.values()], edges, [
-    'Shows Compose services and explicit depends_on declarations.',
+    'Shows Compose services and effective depends_on declarations, following bounded local YAML merges.',
     'depends_on does not prove network traffic, health or deployment order beyond the Compose declaration.',
+    ...(uncertainServices.length ? [
+      `Inherited depends_on could not be resolved safely for services: ${uncertainServices.join(', ')}. ` +
+        'Cyclic, invalid or excessive local YAML merges may be involved.',
+    ] : []),
     ...(declared.length > entries.length ? [`${declared.length - entries.length} services exceed the display limit.`] : []),
   ]);
   return result ? [result] : [];
