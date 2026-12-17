@@ -279,7 +279,8 @@ export async function scan(requestedRoot, options = {}) {
           reference.moduleLoad,
           reference.moduleLoadReason,
         );
-      if (["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
+      if (!["dynamic-import-url", "node-entry-url"].includes(reference.moduleLoadReason) &&
+          ["node-esm-extension-required", "relative-target-missing"].includes(resolution.reason) &&
           !path.posix.extname(reference.specifier)) {
         const base = path.posix.join(path.posix.dirname(resolutionFrom), reference.specifier);
         resolution.association = extensionCandidates(base, knownFiles);
@@ -2150,7 +2151,7 @@ function extractReferences(sourceFile, compilerContext) {
       factoryVisible(node, node.expression.text)) {
       const kind = entryFactories.get(node.expression.text);
       if (ts.isNewExpression(node) === (kind === "worker")) {
-        const argument = node.arguments[0];
+        const argument = ts.skipParentheses(node.arguments[0]);
         const relativeUrl = isModuleRelativeUrl(argument, urlNames) && factoryVisible(argument, argument.expression.text);
         const filename = relativeUrl ? argument.arguments[0] : argument;
         const literal = literalText(filename);
@@ -2191,19 +2192,22 @@ function extractReferences(sourceFile, compilerContext) {
   return references;
 }
 
-function isModuleRelativeUrl(node, urlNames) {
-  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || !urlNames.has(node.expression.text) ||
-      node.arguments?.length !== 2) return false;
-  const base = node.arguments[1];
+function isImportMetaUrl(base) {
   return ts.isPropertyAccessExpression(base) && base.name.text === "url" &&
     ts.isMetaProperty(base.expression) && base.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
     base.expression.name.text === "meta";
 }
 
+function isModuleRelativeUrl(node, urlNames) {
+  return ts.isNewExpression(node) && ts.isIdentifier(node.expression) && urlNames.has(node.expression.text) &&
+    node.arguments?.length === 2 && isImportMetaUrl(ts.skipParentheses(node.arguments[1]));
+}
+
 function moduleRelativeUrlExpression(node, urlNames, factoryVisible) {
-  const candidate = ts.isPropertyAccessExpression(node) && node.name.text === "href"
-    ? node.expression
-    : node;
+  const value = ts.skipParentheses(node);
+  const candidate = ts.isPropertyAccessExpression(value) && value.name.text === "href"
+    ? ts.skipParentheses(value.expression)
+    : value;
   return isModuleRelativeUrl(candidate, urlNames)
     && factoryVisible(candidate, candidate.expression.text)
     ? candidate
@@ -2217,21 +2221,19 @@ function isSafeModuleRelativeSpecifier(specifier) {
 }
 
 function createRequireResolveExpression(node, pathToFileURLNames, factoryVisible, loaderBindingAt) {
-  let candidate = node;
+  let candidate = ts.skipParentheses(node);
   let readsHref = false;
   if (ts.isPropertyAccessExpression(candidate) && candidate.name.text === "href") {
     readsHref = true;
-    candidate = candidate.expression;
+    candidate = ts.skipParentheses(candidate.expression);
   }
-  if (ts.isCallExpression(candidate) && ts.isIdentifier(candidate.expression)
+  const wrapped = ts.isCallExpression(candidate) && ts.isIdentifier(candidate.expression)
     && pathToFileURLNames.has(candidate.expression.text)
     && factoryVisible(candidate, candidate.expression.text)
     && candidate.arguments.length === 1
-    && !candidate.questionDotToken) {
-    candidate = candidate.arguments[0];
-  } else if (readsHref) {
-    return null;
-  }
+    && !candidate.questionDotToken;
+  if (wrapped) candidate = ts.skipParentheses(candidate.arguments[0]);
+  else if (readsHref) return null;
   if (!ts.isCallExpression(candidate) || candidate.arguments.length !== 1
     || candidate.questionDotToken
     || !ts.isPropertyAccessExpression(candidate.expression)
@@ -2239,8 +2241,12 @@ function createRequireResolveExpression(node, pathToFileURLNames, factoryVisible
     || candidate.expression.questionDotToken
     || !ts.isIdentifier(candidate.expression.expression)) return null;
   const loader = loaderBindingAt(candidate, candidate.expression.expression.text);
-  if (!loader || !["module", "uncertain-module"].includes(loader.kind)) return null;
-  return { loader, literal: literalText(candidate.arguments[0]) };
+  if (loader?.source !== "create-require") return null;
+  const literal = literalText(ts.skipParentheses(candidate.arguments[0]));
+  // A builtin resolves to its name, not a filename. Wrapping it creates a
+  // working-directory-dependent URL and cannot prove a builtin dependency.
+  if (wrapped && BUILT_INS.has(literal)) return null;
+  return { loader, literal };
 }
 
 function collectLoaderBindings(sourceFile) {
@@ -2360,11 +2366,8 @@ function collectLoaderBindings(sourceFile) {
   const sourcePath = path.posix.normalize(sourceFile.fileName.replaceAll("\\", "/"));
   const createRequireBase = (initializer) => {
     if (initializer.arguments.length !== 1) return null;
-    const argument = initializer.arguments[0];
-    if (ts.isPropertyAccessExpression(argument) && argument.name.text === "url"
-      && ts.isMetaProperty(argument.expression)
-      && argument.expression.keywordToken === ts.SyntaxKind.ImportKeyword
-      && argument.expression.name.text === "meta") return sourcePath;
+    const argument = ts.skipParentheses(initializer.arguments[0]);
+    if (isImportMetaUrl(argument)) return sourcePath;
     const relativeUrl = moduleRelativeUrlExpression(argument, urlNames, factoryVisible);
     const literal = relativeUrl ? literalText(relativeUrl.arguments[0]) : undefined;
     if (!isSafeModuleRelativeSpecifier(literal) || /\/(?:\.{1,2})?$/.test(literal)) return null;

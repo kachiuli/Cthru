@@ -63,8 +63,27 @@ test("URL imports and loader bases never substitute a nearby module for a litera
   for (const edge of snapshot.edges.filter(e => e.line > 1)) {
     assert.equal(edge.to,null,edge.specifier);
     assert.equal(edge.resolution,"unresolved");
+    assert.equal(edge.association,null);
   }
   assert.equal(snapshot.coverage.unresolvedLiterals,3);
+});
+
+test("parentheses preserve URL provenance and converting a builtin name to a file URL needs review", async t => {
+  const snapshot = await fixture(t, {
+    "main.mjs": [
+      "import { createRequire } from 'node:module';",
+      "import { pathToFileURL } from 'node:url';",
+      "const req = createRequire((import.meta.url));",
+      "await import((new URL('./jobs.mjs', import.meta.url)));",
+      "await import(pathToFileURL((req.resolve('./jobs.mjs'))).href);",
+      "await import(pathToFileURL(req.resolve('node:fs')).href);",
+    ].join("\n"),
+    "jobs.mjs": "",
+  });
+  const imports = snapshot.edges.filter(e => e.kind === "dynamic-import").sort((a,b) => a.line-b.line);
+  assert.deepEqual(imports.map(e => [e.to,e.resolution]), [
+    ["jobs.mjs","internal"], ["jobs.mjs","internal"], [null,"unresolved"],
+  ]);
 });
 
 test("immutable createRequire aliases resolve from their declared base", async (t) => {
