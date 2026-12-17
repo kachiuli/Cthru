@@ -1,5 +1,16 @@
 # Cthru verification
 
+## Scan recovery, source diagrams and asset dependencies
+
+Reproduced #35–44 from `18a6811`. Tested `a4a3106a26ba304a35eac79613733a63886bcb54` on Windows with Node 24.18.1. Only documentation changed while the final checks ran. The examples used temporary synthetic repositories and local HTTP endpoints.
+
+- CLI tests delayed a health response before and after its headers. A standalone timeout produced one `VIEWER_TIMEOUT` JSON error and exit code 1. An identified viewer completed after a stalled poll. An incompatible viewer stopped immediately.
+- A review driver and its helper stayed out of the application query. Adding a production import brought the helper back on refresh. Chrome showed both supporting arrows with **Include tests and tools**.
+- Chrome opened the selected `on aborted handler` directly and showed both branches and the decision at line 3. The state picker offered the assignment example and omitted a dispatch-only switch and a theme projection. An external UML parent retained its inheritance citation. A named Prisma relation with reordered arguments showed `parentId → id` at line 8.
+- The scanner traced a Node child entry through `fileURLToPath` and kept shadowed or mutable paths unconfirmed. Chrome showed both the public package export and Vite evidence for a stylesheet, then the quoted relative CSS import on line 2. Tests covered missing targets, cycles, removing Vite, and source and budget limits. No loader ran.
+
+`npm run check` passed the configured typecheck (36 of 109 production modules), build, 796 Node tests, Chrome navigation and Chrome Checkout. One Windows symlink test skipped. Checkout preserved direct receipt retrieval and put a failed receipt assertion in the follow-up prompt. These checks validate bounded source analysis and the viewer. They do not reproduce the original large repository's scan time.
+
 ## Repository diagrams, Node loaders and stylesheet paths
 
 Reproduced the reports in #17–33 starting from `93c17b0`. Tested clean commit `68e478a997da952a3336521fe8fbba7694fdaf6a` on Windows with Node 24.18.1 before updating these guides. The walkthrough used a temporary synthetic repository and a local Chrome browser. Cthru scanned the example files without executing them.

@@ -100,7 +100,9 @@ After implementation, choose **Verify against code**. Follow a result to its sou
 
 ## Explore the map
 
-The opening map shows the main applications and modules. **Show all areas** restores supporting areas. **Dependencies from** filters arrows by the source file’s purpose. For example, `cart.e2e.ts` appears under **Tests** and `verification/fixtures.mjs` under **Fixtures**. A Node child process or worker started with a source-relative URL has its own arrow. Select it to see the launch site. Choose **All files** to include tests, fixtures, tooling and documentation. These path-based labels help you read the map. Rule scopes still use every inventoried file.
+The opening map shows the main applications and modules. **Show all areas** restores supporting areas. **Dependencies from** filters arrows by the source file’s purpose. For example, `cart.e2e.ts` appears under **Tests** and `verification/fixtures.mjs` under **Fixtures**. A Node child process or worker started with a source-relative URL has its own arrow. Select it to see the launch site. Choose **All files** to include tests, fixtures, tooling and documentation. Rule scopes still use every inventoried file.
+
+**Tests** also includes `verification/review-driver.mjs` and conventional browser runners, drivers and checks in verification folders. A helper directly inside that folder follows its driver into **Tests** when only support code imports it. If an application imports the helper, it stays in **Application**. The path hint alone never makes an entire `verification` directory test code.
 
 On larger projects, the opening map starts with route counts. Select an area or arrow for the underlying statements. Choose **Fit** for the overview and **Focus** to read the selected route.
 
@@ -257,7 +259,9 @@ The scanner analyzes JS, JSX, TS, TSX, and modern module extensions. It inventor
 
 For relative imports such as `./module.ts?raw`, `./tile.svg?foo&raw` and `./tile.svg?url`, Cthru keeps the original import and links the inventoried file for review. An exact filename takes precedence. Raw text imports create no executable link to the source module. The bundler's runtime behavior remains unverified.
 
-For [Next.js App Router styles](https://nextjs.org/docs/app/getting-started/css), Cthru can link an exact relative CSS side-effect import or CSS Module under `app/` or `src/app/` when the owning package declares Next.js and its complete Bundler project uses the Next.js plugin. A Vite project can also link an exact local side-effect import such as `import "./screen.css"` when the package declares Vite and its Bundler configuration includes `vite/client` without conflicting framework or plugin settings. These links show where the asset lives. Cthru does not run loaders, verify class names or count stylesheet links as executable imports. Nearby files suggested for extensionless Node ESM imports remain candidates.
+For [Next.js App Router styles](https://nextjs.org/docs/app/getting-started/css), Cthru can link an exact relative CSS side-effect import or CSS Module under `app/` or `src/app/` when the owning package declares Next.js and its complete Bundler project uses the Next.js plugin. A Vite project can also link an exact local side-effect import such as `import "./screen.css"` or a declared workspace CSS export when the package declares Vite and its Bundler configuration includes `vite/client` without conflicting framework or plugin settings. These links show where the asset lives. Cthru does not run loaders, verify class names or count stylesheet links as executable imports. Nearby files suggested for extensionless Node ESM imports remain candidates.
+
+From those entry points, Cthru follows quoted relative CSS imports such as `@import "./tokens.css";`. Select a stylesheet arrow to see the source line. This is partial coverage. It skips `url()`, package names and remote URLs. Traversal respects the selected scope and remaining scan budget, up to 512 stylesheets, 4 MiB and 4,096 references per scan. The coverage summary reports skipped or limited stylesheets.
 
 Design keeps individual results from a limited scan. A truncated inventory, partially parsed source or skipped file prevents an overall verified verdict. Deliberately excluded files are listed separately.
 
