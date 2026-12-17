@@ -457,9 +457,29 @@ function stateKey(node) {
   return 'boolean:' + value;
 }
 
-// Only use closed, local parameter types to rule out inferred transitions.
+// Only expose directly exported literal unions. A reference to another
+// name in the imported module must never bind to a type in the caller.
+function importedStateEvidence(declarations, sources) {
+  const evidence = new Map();
+  for (const {file, text, bindings} of sources) {
+    const ast = parsedSource(file, text);
+    if (ast.parseDiagnostics.length) continue;
+    const types = stateTypeDeclarations(ast);
+    for (const {local, imported} of bindings) {
+      const alias = types.get(imported);
+      if (!alias || declarations.has(local) || !ts.isTypeAliasDeclaration(alias) ||
+          !alias.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) ||
+          !ts.isUnionTypeNode(alias.type) || !alias.type.types.every(ts.isLiteralTypeNode)) continue;
+      declarations.set(local,alias);
+      evidence.set(alias,lines({file,ast},alias));
+    }
+  }
+  return evidence;
+}
+
+// Only use closed parameter types to rule out inferred transitions.
 // Unresolved, recursive or open types leave the existing heuristic in place.
-function stateSwitchDomain(expression, entry, declarations) {
+function stateSwitchDomain(expression, entry, declarations, imported) {
   const value = ts.skipParentheses(expression);
   const property = ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
   const subject = property === undefined ? value : value.expression;
@@ -467,6 +487,7 @@ function stateSwitchDomain(expression, entry, declarations) {
   const owner = entry.body.parent;
   const parameter = owner.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === subject.text);
   const values = new Set();
+  const evidence = new Set();
   let visits = 0;
   function collect(type, field, depth = 0) {
     if (!type || depth > 12 || ++visits > MAX_NODES * 4) return false;
@@ -476,6 +497,7 @@ function stateSwitchDomain(expression, entry, declarations) {
       const declaration = declarations.get(name);
       if (!declaration || declaration.typeParameters || type.typeArguments ||
           owner.typeParameters?.some(p => p.name.text === name)) return false;
+      if (imported.has(declaration)) evidence.add(imported.get(declaration));
       const target = ts.isTypeAliasDeclaration(declaration) ? declaration.type : declaration;
       return collect(target, field, depth + 1);
     }
@@ -492,7 +514,7 @@ function stateSwitchDomain(expression, entry, declarations) {
     values.add(key);
     return values.size <= MAX_NODES;
   }
-  return collect(parameter?.type, property) ? values : null;
+  return collect(parameter?.type, property) ? {values, evidence:[...evidence]} : null;
 }
 
 function* stateCaseStatements(statements, depth = 0) {
@@ -520,10 +542,11 @@ function stateSwitchNodes(entry) {
   return switches;
 }
 
-function stateDiagrams(source, symbolId) {
+function stateDiagrams(source, symbolId, typeSources) {
   const diagrams = [];
   let truncated = false;
   const typeDeclarations = stateTypeDeclarations(source.ast);
+  const imported = importedStateEvidence(typeDeclarations, typeSources);
   entryLoop: for (const entry of functionEntries(source).filter(item => !symbolId || item.symbol?.id === symbolId)) {
     const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
     const switches = stateSwitchNodes(entry).map(node => {
@@ -553,7 +576,7 @@ function stateDiagrams(source, symbolId) {
         /(?:Kind|Type|Discriminant)$/.test(selected);
       const clauses = node.caseBlock.clauses.filter(ts.isCaseClause);
       if (clauses.length > MAX_NODES) continue;
-      const switchDomain = stateSwitchDomain(node.expression, entry, typeDeclarations);
+      const switchDomain = stateSwitchDomain(node.expression, entry, typeDeclarations, imported);
       const caseLabels = new Set(clauses
         .map(clause => stateKey(clause.expression))
         .filter(value => value !== null));
@@ -599,7 +622,7 @@ function stateDiagrams(source, symbolId) {
             const returned = literalValue(statement.expression);
             const key = stateKey(statement.expression);
             if (returned !== null && caseLabels.has(key)) returnEvidence = 'observed';
-            else if (returned !== null && stateCue && switchDomain?.has(key)) returnEvidence = 'domain';
+            else if (returned !== null && stateCue && switchDomain?.values.has(key)) returnEvidence = 'domain';
             else if (returned !== null && stateCue && switchDomain === null) returnEvidence = 'unknown';
             if (returnEvidence) {
               target = returned;
@@ -637,7 +660,7 @@ function stateDiagrams(source, symbolId) {
                     ? 'Return projection is uncertain because the switch state domain is unknown'
                     : 'Explicit assignment',
               refId:entry.symbol?.id,
-              evidence:[lines(source, statement)],
+              evidence:[lines(source, statement), ...(returnEvidence === 'domain' ? switchDomain.evidence : [])],
             });
             currentSourceId = targetId;
           }
@@ -649,7 +672,7 @@ function stateDiagrams(source, symbolId) {
         `State machine · ${entry.name} · ${expression}${titleQualifier}`,
         [...states.values()].map(({rawLabel, ...state}) => state), transitions, [
           'Assignments to the value being switched on are shown as explicit transitions.',
-          ...(inferredReturns ? ['Returns matching observed cases or a closed local state domain are shown as inferred transitions.'] : []),
+          ...(inferredReturns ? ['Returns matching observed cases or a closed state domain are shown as inferred transitions.'] : []),
           ...(uncertainReturns ? [
             'Returns outside observed cases are possible projections when the switch state domain cannot be verified in this file.',
           ] : []),
@@ -855,7 +878,7 @@ function composeDiagrams(source) {
  * the represented concept is absent from the repository.
  * @param {{kind:string,file:{id:string,path:string,symbols?:object[]},text:string,symbolId?:string}} input
  */
-export function extractDiagramFacts({kind, file, text, symbolId = ''}) {
+export function extractDiagramFacts({kind, file, text, symbolId = '', typeSources = []}) {
   if (!file?.id || !file?.path || typeof text !== 'string' || text.length > MAX_SOURCE_LENGTH) return [];
   const source = {file, text, ast:null, claimedSymbols:new Set(), symbolsByLine:new Map()};
   if (kind === 'entity') return prismaDiagrams(source);
@@ -873,5 +896,5 @@ export function extractDiagramFacts({kind, file, text, symbolId = ''}) {
   }
   if (kind === 'class') return classDiagrams(source);
   if (kind === 'activity') return activityDiagrams(source, symbolId);
-  return stateDiagrams(source, symbolId);
+  return stateDiagrams(source, symbolId, typeSources);
 }

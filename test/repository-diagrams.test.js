@@ -56,6 +56,31 @@ test('a scanned project keeps diagram candidates across restart and refuses to d
   await assert.rejects(sourceDiagrams(snapshot,{kind:'class',fileId:file.id}),/changed/);
 });
 
+test('a direct type-only import rules out projections while its literal union is current', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'cthru-state-import-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  await mkdir(project);
+  const types = path.join(project,'states.ts');
+  await writeFile(types,'export type Mode = "a" | "b" | "done";');
+  await writeFile(path.join(project,'demo.ts'), `
+    import type {Mode as Phase} from "./states.ts";
+    function view(phase: Phase) {switch (phase) {case "a": return "list"; case "b": return "card";}}
+    function next(phase: Phase) {switch (phase) {case "b": return "done";}}
+  `);
+  const {snapshot} = await createWorkspace(path.join(root,'analysis')).scan(project);
+  const read = () => sourceDiagrams(snapshot,{kind:'state',fileId:'file:demo.ts'});
+  const {diagrams} = await read();
+  assert.equal(diagrams.length,1);
+  assert.match(diagrams[0].title,/next/);
+  assert.equal(diagrams[0].edges[0].label,'transitions to');
+  assert.deepEqual(diagrams[0].edges[0].evidence.map(e => e.fileId), ['file:demo.ts','file:states.ts']);
+  await writeFile(types,'export type Mode = string;');
+  const stale = await read();
+  assert.equal(stale.diagrams.length,2);
+  assert.ok(stale.diagrams.every(d => d.edges.every(e => e.label === 'may transition to')));
+});
+
 test('application diagrams omit colocated e2e and fixture imports without changing scan or rule scope', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(),'cthru-diagram-e2e-'));
   t.after(() => rm(root,{recursive:true,force:true}));
