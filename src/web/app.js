@@ -2326,15 +2326,15 @@ function coverageNotice(c) {
   if (!skipped && !c.partialParsedFiles && !c.inventoryTruncated && !c.excludedFiles) return '';
   const canExpand = !c.inventoryTruncated && c.additionalBudgetBytes > 0 && c.recommendedBudgetMiB <= 512;
   return `<div class="alert" role="status"><strong>Limited scan</strong> · ${c.parsedFiles} parsed · ${skipped} skipped · ${c.partialParsedFiles || 0} partial · ${c.excludedFiles || 0} outside scope${c.inventoryTruncated ? ` · ${Number(c.omittedByInventoryLimit || 0).toLocaleString()} omitted by the inventory limit` : ''}.
-    Missing imports may be outside coverage.
+    Missing dependencies may be outside coverage.
     ${canExpand ? button('Rescan with ' + c.recommendedBudgetMiB + ' MiB', 'scan-full', 'scan-line') : button('Review scan settings','scan-settings','settings-2')}</div>`;
 }
 
 function purposePicker(graph, scope) {
   const counts = graph.purposeCounts;
   if (!counts?.all || (counts.all === counts.application && sourceFilter === 'application')) return '';
-  if (scope) return '<span class="quiet">Rule overlay includes all import sources.</span>';
-  return `<label class="purpose-picker" title="Inferred from importing paths. Counts include internal and hidden references. Agent relationships stay separate.">Imports from
+  if (scope) return '<span class="quiet">Rule overlay includes all source files.</span>';
+  return `<label class="purpose-picker" title="Inferred from source paths. Counts include internal and hidden references. Agent relationships stay separate.">Dependencies from
     <select id="source-purpose">${Object.entries({...purposeNames, all:'All files'}).map(([key,name]) =>
       `<option value="${key}" ${key === sourceFilter ? 'selected' : ''}>${name} · ${counts[key] ?? 0}</option>`).join('')}</select>
     <small>${counts.all - (counts[sourceFilter] || 0)} filtered by path</small></label>`;
@@ -2402,7 +2402,7 @@ function mapContent(s) {
           ${sampleRoute ? button('Show the two imports', 'select-graph', 'route', 'button primary', sampleRoute.id, 'connection')
             : !hasSemantic ? button('Ask agent to explain this map', 'agent-request', 'bot', 'button primary', 'repository','repository')
               : view.hasReviewBaseline ? '' : button('Review dependency gaps', 'resolution-filter', 'list', 'subtle-button','gaps')}
-          ${!hasSemantic && !sampleRoute ? '<small>Imports are scanned. Features and API flows still need investigation.</small>' : ''}
+          ${!hasSemantic && !sampleRoute ? '<small>Dependencies are scanned. Features and API flows still need investigation.</small>' : ''}
           ${button('Overview', 'start-understand', 'boxes', 'subtle-button')}
           ${button('Trace a function', 'start-trace', 'route', 'subtle-button')}
           ${button(view.hasReviewBaseline ? 'Review my changes' : 'Set a baseline', 'review-change', 'list-checks', 'subtle-button')}
@@ -2411,7 +2411,7 @@ function mapContent(s) {
           <div>${button('Design the first boundary', 'start-design', 'pencil-ruler', 'button primary')}${button('Draft a local rule', 'new-rule', 'notebook-tabs')}${button('Preview Poteto setup', 'poteto-adoption-preview', 'package-plus')}${button('Open design', 'open-design', 'folder-open')}</div></section>`
     : '';
   return `${startHere}<button type="button" class="metrics-toggle" aria-controls="repo-totals" aria-expanded="${totalsExpanded}" ${action('toggle-totals')}>${icon('chart-no-axes-column', 16)}<strong>Repository totals</strong><span>${s.coverage?.parsedFiles ?? 0} parsed · ${s.files.length.toLocaleString()} inventoried</span>${icon('chevron-down', 14)}</button>
-    <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Imports & re-exports, including external', s.importReferenceCount ?? s.edges.length, 'git-pull-request', 'amber')}<small class="metric-detail">${s.coverage?.unsupportedFiles ?? 0} inventory only (manifests, docs and other formats) · ${s.coverage?.excludedFiles ?? 0} outside scope · ${(s.coverage?.skippedByLimit ?? 0) + (s.coverage?.skippedByError ?? 0)} skipped · ${s.coverage?.partialParsedFiles ?? 0} partial. Totals include off-screen files and references. Agent relationships are counted separately (${view.agentAnalysis?.relationships?.length ?? 0}).</small></div>
+    <div class="metrics" id="repo-totals">${metric('Components', s.components.length, 'boxes', 'violet')}${metric('Files', s.files.length, 'files', 'blue')}${metric('Declarations', s.declarationCount ?? s.files.reduce((sum, file) => sum + (file.symbolCount ?? file.symbols.length), 0), 'braces', 'teal')}${metric('Dependencies, including external', s.dependencyReferenceCount ?? s.edges.length, 'git-pull-request', 'amber')}<small class="metric-detail">${s.coverage?.unsupportedFiles ?? 0} inventory only (manifests, docs and other formats) · ${s.coverage?.excludedFiles ?? 0} outside scope · ${(s.coverage?.skippedByLimit ?? 0) + (s.coverage?.skippedByError ?? 0)} skipped · ${s.coverage?.partialParsedFiles ?? 0} partial. Totals include off-screen files and references. Agent relationships are counted separately (${view.agentAnalysis?.relationships?.length ?? 0}).</small></div>
     ${scope ? `<div class="scope-strip">${icon('focus', 16)} Rule scope · ${esc(scope.rule.title)} ${button('Clear', 'clear-scope', 'x', 'subtle-button')}</div>` : ''}
     <div class="workbench" data-pane="${workbenchPane}"><div class="workbench-views" role="group" aria-label="Explorer panels">${[['map','Map','workflow'],['details','Details','panel-right'],['connections','Connections','git-pull-request']].map(([id, label, glyph]) => `<button type="button" aria-pressed="${id === workbenchPane}" ${action('workbench-pane', id)}>${icon(glyph, 15)}${label}</button>`).join('')}</div>
     <div class="map-column"><div class="map-work"><section class="panel map-panel"><header class="panel-head"><div class="map-location">${canGoBack ? `<button type="button" class="map-back" aria-label="Back to previous map view" title="Back to previous map view" ${action('map-back')}>${icon('arrow-left', 15)}<span>Back</span></button>` : ''}<nav class="crumbs" aria-label="Map location">${icon('layers', 16)}${crumbs}</nav></div><div class="switcher" role="group" aria-label="Map view"><button title="Browse directories and packages" aria-pressed="${graphMode === 'structural'}" ${action('graph-mode', 'structural')} class="${graphMode === 'structural' ? 'chosen' : ''}">Structure</button><button title="Browse agent-defined features and their connections" aria-pressed="${graphMode === 'semantic'}" ${action('graph-mode', 'semantic')} class="${graphMode === 'semantic' ? 'chosen' : ''}" ${hasSemantic ? '' : 'disabled'}>Features</button></div></header>

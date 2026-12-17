@@ -1035,6 +1035,29 @@ test('Poteto boundary assessments expose potential, current and exception states
     'a binding-level reference still links to the deterministic finding for its source statement');
 });
 
+test('forbid-import governance does not treat node entry points as direct imports', () => {
+  const value = design();
+  value.modules = [];
+  const processEntry = {
+    id: 'edge:process', sourceId: checkout.id, targetId: storage.id,
+    type: 'process', kind: 'process', specifier: '../storage/worker.mjs',
+    basis: 'extracted', resolution: 'internal', bindings: [],
+  };
+  value.baseline.refs = { [processEntry.id]: processEntry };
+  value.changes = [{
+    id: 'change:move-process', kind: 'redirect', refIds: [processEntry.id], targetId: storage.id,
+  }];
+  const current = catalog([processEntry]);
+  current.rules = [{
+    id: 'layers', title: 'Layer boundary', requirement: 'Checkout cannot import storage.',
+    include: ['src/checkout/**'], exclude: [],
+    check: { kind: 'forbid-import', targets: ['src/storage/**'] },
+    evaluation: { status: 'no-violation-found', evaluatedRevision: current.snapshotRevision, findings: [] },
+  }];
+
+  assert.deepEqual(verifyDesign(value, current).governance.assessments, []);
+});
+
 test('Poteto rules preview their scope on a proposed module path', () => {
   const value = design();
   value.changes = [];

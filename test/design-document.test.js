@@ -345,6 +345,25 @@ test('a saved manual reference binding does not certify later alias drift', () =
   assert.match(result.refs[reference.id].detail, /manually selected.*different import binding/i);
 });
 
+test('a manual binding cannot exchange child process and worker entry identities', () => {
+  const processEntry = {
+    id: 'edge:process', sourceId: 'component:checkout', targetId: 'component:storage',
+    type: 'process', kind: 'process', specifier: './task.mjs', bindings: [],
+  };
+  const entryCatalog = { ...catalog, refs: [processEntry] };
+  const design = newDesign(entryCatalog);
+  captureBaseline(design, entryCatalog, [processEntry.id]);
+  design.bindings[processEntry.id] = 'edge:worker';
+
+  const result = reconcileDesign(design, {
+    ...entryCatalog,
+    snapshotRevision: 'sha256:changed',
+    refs: [{ ...processEntry, id: 'edge:worker', type: 'worker', kind: 'worker' }],
+  });
+  assert.equal(result.refs[processEntry.id].status, 'conflicting');
+  assert.match(result.refs[processEntry.id].detail, /different dependency details/i);
+});
+
 test('an explicit alias approval round-trips without replacing history and detects later drift', () => {
   const original = {
     id: 'edge:legacy-receipt', sourceId: 'component:checkout', targetId: 'component:storage',

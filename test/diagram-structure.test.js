@@ -244,6 +244,28 @@ test('preservation distinguishes uncertain loads and re-exports from runtime imp
   assert.equal(result.status,'conflicting');
 });
 
+test('diagram conformance distinguishes process and worker entries from grouped imports', async t => {
+  const launch = await project(t, `import { fork } from 'node:child_process';
+    fork(new URL('../storage/index.js', import.meta.url));`);
+  const background = await project(t, `import { Worker } from 'node:worker_threads';
+    new Worker(new URL('../storage/index.js', import.meta.url));`);
+  const dynamic = await project(t, "import('../storage/index.js');");
+
+  const preserved = (snapshot, kind) => {
+    const doc = design();
+    const existing = doc.existing.edges.find(edge => edge.id === 'receipt');
+    existing.kind = kind;
+    existing.references[0].bindings = [];
+    doc.intended.edges.find(edge => edge.id === 'receipt').kind = kind;
+    return verifyDiagramStructure(doc,{snapshot},diagramChanges(doc)).find(row => row.id === 'receipt').status;
+  };
+  assert.equal(preserved(launch,'import'),'conflicting');
+  assert.equal(preserved(launch,'process'),'matched');
+  assert.equal(preserved(background,'process'),'conflicting');
+  assert.equal(preserved(background,'worker'),'matched');
+  assert.equal(preserved(dynamic,'import'),'matched'); // Live diagrams group dynamic and ordinary imports.
+});
+
 test('a structural redirect with a changed description remains partly semantic', async t => {
   const snapshot = await project(t,
     "import { submitOrder } from '../order-service/index.js';\nimport { readReceipt } from '../storage/index.js';\nexport {submitOrder,readReceipt};\n",

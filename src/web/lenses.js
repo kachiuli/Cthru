@@ -16,6 +16,7 @@ import {
   dependencyOperation,
   dependencyRoute,
   dependencyTypeLabel,
+  isNodeEntry,
 } from "../dependency-description.js";
 import {
   action,
@@ -200,6 +201,7 @@ const gapLabels = {
   runtime: "Uncertain runtime",
 };
 function filterDependencies(edges, requested) {
+  const hasNodeEntries = edges.some(edge => isNodeEntry(edge.kind));
   const counts = { all: edges.length, gaps: 0, literals: 0, config: 0, workspace: 0, internal: 0, computed: 0, runtime: 0 };
   const selected = Object.hasOwn(counts, requested) ? requested : "all";
   const filtered = [];
@@ -215,14 +217,15 @@ function filterDependencies(edges, requested) {
     if (selected !== "all" && matchesResolution(edge, selected)) filtered.push(edge);
   }
   if (!counts.gaps) return { controls: "", rows: edges };
-  const labels = { all: "All", gaps: "Needs review", ...gapLabels };
+  const labels = { all: "All", gaps: "Needs review", ...gapLabels,
+    ...(hasNodeEntries ? { internal: "Other internal references", computed: "Computed references" } : {}) };
   const controls = `<div class="resolution-filters" role="group" aria-label="Filter extracted dependencies">${Object.entries(labels)
     .filter(([id]) => counts[id] || id === selected)
     .map(([id, label]) => `<button type="button" class="subtle-button" ${action("resolution-filter", id)} aria-pressed="${selected === id}">${label} · ${counts[id]}</button>`).join("")}</div>`;
   const overlap = counts.config + counts.internal + counts.workspace + counts.computed + counts.runtime - counts.gaps;
   const explanation = `<p class="quiet">${counts.gaps} distinct references need review.
     ${counts.literals} have a literal path without a confirmed target. The other filters show reasons and can overlap this count.
-    Runtime uncertainty overlaps ${overlap} other results. Computed imports have no fixed target.</p>`;
+    Runtime uncertainty overlaps ${overlap} other results. ${hasNodeEntries ? "Computed references" : "Computed imports"} have no fixed target.</p>`;
   return { controls:controls + explanation, rows: selected === "all" ? edges : filtered };
 }
 
@@ -314,6 +317,7 @@ function staticContent(view, idx, files, target, relevant, options) {
     ...members.flatMap(record => [record.sourceId, record.targetId]),
   ].filter(Boolean).flatMap(id => idx.filesForNode(id))) : ids;
   const allEdges = view.snapshot.edges.filter(e => endpointIds.has(e.sourceId) || endpointIds.has(e.targetId));
+  const hasNodeEntries = allEdges.some(edge => isNodeEntry(edge.kind));
   const relatedRelationship = record => !exactSelection ? relevant(record) :
     [record.sourceId, record.targetId].filter(Boolean)
       .flatMap(id => idx.filesForNode(id)).some(fileId => endpointIds.has(fileId));
@@ -343,6 +347,7 @@ function staticContent(view, idx, files, target, relevant, options) {
       `${dependencyTypeLabel(r)} · ${dependencyOperation(r)} · ${r.description}`, [words(r.basis), contractEvidenceLabel(r)].filter(Boolean).join(" · "), r.stale),
     "No investigated connection has been submitted. Ask your coding agent to trace one source-backed route.")
     + (target.kind === "symbol" ? '<p class="lens-caveat">Import evidence describes the containing file.</p>' : "")
+    + (hasNodeEntries ? '<p class="lens-caveat">Launch targets are dependency context only. They do not expand this selection or its rule scope.</p>' : "")
     + (files.length && files.every(file => file.analysisStatus === "unsupported") ? '<p class="lens-caveat">These files are inventory only. Structural extraction is unavailable for their formats.</p>' : "")
     + (incomplete ? '<p class="lens-caveat">Dependency evidence is incomplete for this selection. Review skipped files and unresolved references.</p>' : "")
     + controls + groups

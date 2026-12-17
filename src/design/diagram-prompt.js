@@ -1,3 +1,5 @@
+import { dependencyTypeLabel, isNodeEntry } from '../dependency-description.js';
+
 const MAX_PROMPT_CHARS = 28_000;
 const MAX_NODES_IN_PROMPT = 60;
 const MAX_EDGES_IN_PROMPT = 100;
@@ -186,10 +188,15 @@ export function diagramImplementationPrompt(doc, current = {}) {
   for (const item of [...doc.existing.nodes,...doc.existing.edges]) {
     const locations = itemEvidence(item);
     if (item.references?.length) {
-      evidence.push(`${item.label || item.kind} · ${item.referenceCount} saved import reference(s)`);
-      for (const ref of item.references)
-        evidence.push(`${ref.path}:L${ref.line} · ${ref.bindings.join(', ') || 'import'} from ${ref.specifier}`);
-      if (item.references.length < item.referenceCount) evidence.push('Partial evidence. Inspect the remaining imports before making changes.');
+      evidence.push(`${item.label || item.kind} · ${item.referenceCount} saved source reference(s)`);
+      for (const ref of item.references) {
+        const description = isNodeEntry(item.kind)
+          ? dependencyTypeLabel(item) + ' · ' + ref.specifier
+          : (ref.bindings.join(', ') || 'import') + ' from ' + ref.specifier;
+        evidence.push(`${ref.path}:L${ref.line} · ${description}`);
+      }
+      if (item.references.length < item.referenceCount)
+        evidence.push('Partial evidence. Inspect the remaining source references before making changes.');
       continue;
     }
     if (locations.length) evidence.push(`${item.label || item.id}: ${locations.join(', ')}`);

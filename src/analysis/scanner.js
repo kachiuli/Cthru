@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isNodeEntry } from "../dependency-description.js";
 export { MAX_TOTAL_ANALYZED_BYTES, workingTreeRevision } from "../scanner.js";
 import {
   isReadableSourcePath,
@@ -141,7 +142,9 @@ export async function scanRepository(repositoryRoot, options = {}) {
     return normalizedEdge(edge, id);
   });
   const edgesByFile = new Map();
+  let importReferenceCount = 0;
   for (const edge of edges) {
+    if (!isNodeEntry(edge.kind)) importReferenceCount++;
     const ids = edgesByFile.get(edge.from) ?? [];
     ids.push(edge.id);
     edgesByFile.set(edge.from, ids);
@@ -219,6 +222,7 @@ export async function scanRepository(repositoryRoot, options = {}) {
     components,
     packages,
     edges,
+    importReferenceCount,
     unresolvedReferences: edges
       .filter((edge) => edge.resolution === "unresolved")
       .map((edge) => edge.id),

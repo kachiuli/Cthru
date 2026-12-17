@@ -2,7 +2,13 @@ import { edgeLabelPoint, edgePath } from './map.ts';
 import { sourcePurpose, purposeSummary } from '../source-purpose.js';
 import { action, esc, icon, words } from './items.js';
 import { contractEvidenceLabel } from '../contract.js';
-import { dependencyBundleLabel, dependencyVerb, packageSpecifier } from '../dependency-description.js';
+import {
+  dependencyBundleLabel,
+  dependencyTypeLabel,
+  dependencyVerb,
+  isNodeEntry,
+  packageSpecifier,
+} from '../dependency-description.js';
 
 function fileIdsFor(item, snapshot) {
   if (!item) return [];
@@ -434,6 +440,7 @@ function endpointLabel(visible, endpoint) {
 
 function extractedEdgeType(edge) {
   if (edge.resolutionKind === 'stylesheet') return 'stylesheet import';
+  if (isNodeEntry(edge.kind)) return dependencyTypeLabel(edge).toLowerCase();
   const syntax = ({
     're-export': 're-export',
     'dynamic-import': 'dynamic import',
@@ -1177,6 +1184,8 @@ export function edgeCanvasLabel(edge) {
   else if (type === 'call' || type === 'function call') verb = 'calls';
   else if (type === 'event') verb = 'emits';
   else if (type === 'data-access') verb = 'accesses';
+  else if (type === 'child process entry') verb = 'launches child process';
+  else if (type === 'worker entry') verb = 'launches worker';
   else if (type.includes('dynamic import')) verb = 'loads dynamically';
   else if (type.includes('type') || type.includes('erased')) verb = 'uses types';
   else if (type.includes('re-export')) verb = 're-exports';

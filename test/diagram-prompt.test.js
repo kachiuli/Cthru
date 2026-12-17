@@ -105,6 +105,19 @@ test('implementation prompt preserves sequence order, evidence and guarded inten
   assert.doesNotMatch(prompt, /diagram-design:checkout|repo:checkout|\[submit;|\[service;/);
 });
 
+test('implementation prompt describes node entry evidence without calling it an import', () => {
+  const doc = document();
+  const entry = doc.existing.edges[0];
+  entry.kind = 'process';
+  entry.referenceCount = 1;
+  entry.references = [{path:'start.mjs',line:3,specifier:'./task.mjs',bindings:[]}];
+
+  const prompt = diagramImplementationPrompt(doc);
+  assert.match(prompt, /1 saved source reference/);
+  assert.match(prompt, /start\.mjs:L3 · Child process entry · \.\/task\.mjs/);
+  assert.doesNotMatch(prompt, /saved import reference|import from \.\/task\.mjs/);
+});
+
 test('a workspace-only revision change does not call matching source evidence stale', () => {
   const prompt = diagramImplementationPrompt(document(), {snapshotRevision:'scan:old',stateRevision:8});
   assert.match(prompt, /source snapshot still matches/i);

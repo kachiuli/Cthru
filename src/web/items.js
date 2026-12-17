@@ -1,4 +1,5 @@
 import { createFilesForNode } from '../selection.js';
+import { dependencyTypeLabel, dependencyVerb, isNodeEntry } from '../dependency-description.js';
 import { esc, words } from './text.js';
 
 export { esc, words } from './text.js';
@@ -43,8 +44,10 @@ export function selectionTitle(item, idx) {
     idx.getAny(edge.source ?? edge.sourceId ?? first?.sourceId),
     idx.getAny(edge.target ?? edge.targetId ?? first?.targetId)
   );
-  const verb = ({ call: 'calls', api: 'sends a request to', event: 'sends an event to',
-    'data-access': 'accesses' })[first?.type] ?? (first?.typeOnly ? 'uses types from' : 'uses');
+  const verb = isNodeEntry(first?.kind)
+    ? dependencyVerb(first)
+    : ({ call: 'calls', api: 'sends a request to', event: 'sends an event to',
+      'data-access': 'accesses' })[first?.type] ?? (first?.typeOnly ? 'uses types from' : 'uses');
   return from && to ? `${from} ${verb} ${to}` : item.title;
 }
 
@@ -334,6 +337,7 @@ export function buildIndex(s, analysis = {}) {
 
 export function edgeLabel(e) {
   if (e.resolutionKind === 'stylesheet') return 'Stylesheet import';
+  if (isNodeEntry(e.kind)) return dependencyTypeLabel(e);
   const syntax = ({
     're-export': 're-export',
     'dynamic-import': 'dynamic import',
@@ -348,6 +352,7 @@ export function edgeLabel(e) {
 
 export function moduleLoadLabel(edge) {
   if (edge.resolutionKind === 'stylesheet') return 'Bundled stylesheet';
+  if (isNodeEntry(edge.kind)) return 'Runtime launch';
   return ({
     runtime: 'Runtime load',
     erased: 'No runtime load',

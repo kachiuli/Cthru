@@ -31,6 +31,7 @@ import {
   dependencyRoute,
   dependencyTypeLabel,
   dependencyVerb,
+  isNodeEntry,
 } from "../dependency-description.js";
 import { dependencyComparisonRows, renderDependencyComparison } from "./dependency-comparison.js";
 import { potetoRows, renderPotetoSummary, selectionEvidence } from "./poteto-summary.js";
@@ -385,7 +386,12 @@ function unexplainedSymbol(item, hasContract) {
 }
 
 function unexplainedConnection(item) {
-  return `<section class="agent-empty"><span>${icon("bot", 15)} No contract attached to this dependency</span><p>The import remains an extracted source fact. Related investigated operations appear separately when their endpoints and evidence match this route.</p>${button("Prepare contract request", "contract-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
+  const entry = item.kind === "edge" && isNodeEntry(item.record.kind) ||
+    item.kind === "connection" && ["child process entry", "worker entry"].includes(item.record.type);
+  const fact = entry
+    ? "The launch remains an extracted source fact. It identifies a runtime entry point, but not completion, timing or messages between processes. Launch targets are dependency context only; they do not expand selected files or their rule scope."
+    : "The import remains an extracted source fact. Related investigated operations appear separately when their endpoints and evidence match this route.";
+  return `<section class="agent-empty"><span>${icon("bot", 15)} No contract attached to this dependency</span><p>${fact}</p>${button("Prepare contract request", "contract-request", "copy", "subtle-button", item.id, item.kind)}</section>`;
 }
 
 function relatedInvestigatedOperations(view, item, idx) {
@@ -729,7 +735,12 @@ function structuralFacts(item, idx, view, subjects) {
   if (item.kind === "edge") {
     const target = idx.get("file", record.targetId);
     const source = idx.get("file", record.sourceId);
-    const loadSummary = record.resolutionKind === "stylesheet"
+    const nodeEntry = isNodeEntry(record.kind);
+    const loadSummary = record.kind === "process"
+      ? "This file can launch the target module as a child process at runtime."
+      : record.kind === "worker"
+        ? "This file can launch the target module in a worker at runtime."
+        : record.resolutionKind === "stylesheet"
       ? "The file imports a stylesheet supported by the configured Next.js app. This maps the asset path only. CSS classes and build output have not been checked."
       : record.moduleLoad === "runtime"
       ? `This file can load the target module at runtime.`
@@ -743,7 +754,10 @@ function structuralFacts(item, idx, view, subjects) {
     const names = dependencyBindingNames(record);
     if (source && target && names.length && !record.typeOnly && record.kind === "import")
       html += `<p class="intro"><strong>${esc(source.title)} imports ${esc(names.join(", "))} from ${esc(target.title)}.</strong></p>`;
-    html += `<details open><summary>What does this prove?</summary><p>${loadSummary} An import alone does not establish a call.</p></details>`;
+    const proofLimit = nodeEntry
+      ? "This entry reference does not establish completion, timing or communication with the launched code."
+      : "An import alone does not establish a call.";
+    html += `<details open><summary>What does this prove?</summary><p>${loadSummary} ${proofLimit}</p></details>`;
     html += `<p class="intro"><strong>${esc(dependencyRoute(record, {
       source: source?.file?.path,
       target: target?.file?.path,
@@ -828,17 +842,21 @@ function structuralFacts(item, idx, view, subjects) {
     }
     if (record.externalKind)
       html += "<p>This classification describes manifest evidence only; it does not establish installation or runtime availability.</p>";
-    html += section(
-      "Imported interface",
-      list(
-        record.bindings?.length
-          ? record.bindings.map(dependencyBindingLabel)
-          : dependencyBindingNames(record),
-        "No named bindings on this reference.",
-      ),
-    );
-    html +=
-      "<p>An import establishes a source dependency. It does not establish a function call.</p>";
+    if (nodeEntry) {
+      html += "<p>This launch adds dependency context only. It does not expand the selected files or their rule scope.</p>";
+    } else {
+      html += section(
+        "Imported interface",
+        list(
+          record.bindings?.length
+            ? record.bindings.map(dependencyBindingLabel)
+            : dependencyBindingNames(record),
+          "No named bindings on this reference.",
+        ),
+      );
+      html +=
+        "<p>An import establishes a source dependency. It does not establish a function call.</p>";
+    }
     html += section(
       "Source",
       sourceButton(
@@ -894,6 +912,7 @@ function structuralFacts(item, idx, view, subjects) {
       row(item.kind === "external" ? "Dependency" : "Specifier", item.title) + row("State", words(item.kind)),
     );
     const references = record.references?.length ? record.references : [record];
+    const nodeEntries = references.some(reference => isNodeEntry(reference.kind));
     const classifications = [...new Set(references.map(ref=>ref.externalKind).filter(Boolean))];
     if (classifications.length) html += row("Package evidence", classifications.map(words).join(" · "));
     const sources = references.map(reference => {
@@ -903,7 +922,9 @@ function structuralFacts(item, idx, view, subjects) {
         sourceButton({ fileId: reference.sourceId, startLine: reference.line, endLine: reference.line }, idx);
     }).join("");
     if (sources) html += section("Source dependency references", sources);
-    html += `<p>External and unresolved targets are dependency context, not additional rule subjects.</p>`;
+    html += nodeEntries
+      ? `<p>Launch targets are dependency context only. They do not expand the selected files or their rule scope.</p>`
+      : `<p>External and unresolved targets are dependency context, not additional rule subjects.</p>`;
   }
 
   return html;

@@ -226,7 +226,10 @@ export function referenceBaselineStatus(saved, current, mapped = {}) {
 
 /** @param {Reference} reference */
 export function referenceIdentityLabel(reference) {
-  const type = new Map([['api', 'API'], ['call', 'Call'], ['event', 'Event'], ['data-access', 'Data-access']]).get(reference?.type ?? '') ??
+  const type = new Map([
+    ['api', 'API'], ['call', 'Call'], ['event', 'Event'], ['data-access', 'Data-access'],
+    ['process', 'Child process entry'], ['worker', 'Worker entry'],
+  ]).get(reference?.type ?? '') ??
     (reference?.type?.includes('import') ? 'Import' : 'Dependency');
   if (reference?.operation) return `${type} operation “${reference.operation}”`;
   const bindings = (reference?.bindings ?? []).map(binding => {

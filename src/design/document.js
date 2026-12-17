@@ -5,6 +5,7 @@ import {
   referenceIdentityStatus,
   indexReferenceIdentities,
 } from './reference-identity.js';
+import { isNodeEntry } from '../dependency-description.js';
 import { MAX_FILE_LIMIT } from '../scan-options.js';
 
 export const MAX_DESIGN_BYTES = 2 * 1024 * 1024;
@@ -16,7 +17,8 @@ const CHANGE_KINDS = new Set([
   'add', 'remove', 'redirect', 'responsibility', 'preserve', 'retire-module', 'combine-modules',
 ]);
 const REFERENCE_TYPES = new Set([
-  'runtime-import', 'type-import', 'import', 'call', 'api', 'event', 'data-access', 'unknown',
+  'runtime-import', 'type-import', 'import', 'process', 'worker',
+  'call', 'api', 'event', 'data-access', 'unknown',
 ]);
 const RESULT_STATUSES = new Set([
   'implemented', 'partial', 'outstanding', 'conflicting', 'requires-review', 'unverifiable',
@@ -1028,14 +1030,17 @@ export function reconcileValidatedDesign(design, catalog, { confirmRepository = 
       const candidate = refsById.get(manualId);
       const importReference = ['import', 'runtime-import', 'type-import'].includes(saved.type) ||
         ['import', 'reexport', 're-export'].includes(saved.kind);
-      const importKindIdentity = !saved.kind ? 'matched' : !candidate.kind ? 'uncertain' :
+      const entryReference = isNodeEntry(saved.type) || isNodeEntry(saved.kind);
+      const structuralReference = importReference || entryReference;
+      const structuralKindIdentity = !saved.kind ? 'matched' : !candidate.kind ? 'uncertain' :
         saved.kind === candidate.kind ? 'matched' : 'different';
-      const importBindingIdentity = importReference ? referenceBindingIdentityStatus(saved, candidate) : 'matched';
+      const structuralBindingIdentity = structuralReference
+        ? referenceBindingIdentityStatus(saved, candidate) : 'matched';
       const bindingIdentity = approval
         ? refSignatureStatus(approval, candidate, nodeResults)
-        : importReference
-          ? [importKindIdentity, importBindingIdentity].includes('different') ? 'different' :
-            [importKindIdentity, importBindingIdentity].includes('uncertain') ? 'uncertain' : 'matched'
+        : structuralReference
+          ? [structuralKindIdentity, structuralBindingIdentity].includes('different') ? 'different' :
+            [structuralKindIdentity, structuralBindingIdentity].includes('uncertain') ? 'uncertain' : 'matched'
           : 'matched';
       if (approval && bindingIdentity !== 'matched') {
         const mapped = {
@@ -1060,10 +1065,14 @@ export function reconcileValidatedDesign(design, catalog, { confirmRepository = 
         : bindingIdentity === 'uncertain'
           ? { status: 'requires-review', id: manualId, detail: approval
               ? 'The explicitly approved dependency signature is no longer established. Review its current operation and binding names.'
-              : 'The manually selected dependency now has ambiguous import binding identity. Review its imported and local names.' }
+              : entryReference
+                ? 'The manually selected entry point now has ambiguous dependency identity. Review its current kind and target.'
+                : 'The manually selected dependency now has ambiguous import binding identity. Review its imported and local names.' }
           : { status: 'conflicting', id: manualId, detail: approval
               ? 'The explicitly approved dependency now has different identifying details.'
-              : 'The manually selected dependency now has different import binding details.' };
+              : entryReference
+                ? 'The manually selected entry point now has different dependency details.'
+                : 'The manually selected dependency now has different import binding details.' };
       if (bindingIdentity === 'matched') claimedCurrentRefs.add(manualId);
       continue;
     }

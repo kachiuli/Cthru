@@ -261,6 +261,7 @@ function summary(metadata, url) {
     components: metadata.components,
     declarations: metadata.declarations,
     importReferences: metadata.importReferences,
+    dependencyReferences: metadata.dependencyReferences,
     literalResolutionComplete: metadata.literalResolutionComplete,
     dependencyResolutionComplete: metadata.dependencyResolutionComplete,
     resolutionSummary: metadata.resolutionSummary,

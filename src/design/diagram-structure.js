@@ -1,6 +1,8 @@
-import {dependencyBindingNames} from '../dependency-description.js';
+import {dependencyBindingNames,isNodeEntry} from '../dependency-description.js';
 
-const STRUCTURAL_KINDS = new Set(['import','type','re-export','dynamic-import','require','uncertain']);
+const STRUCTURAL_KINDS = new Set([
+  'import','type','re-export','dynamic-import','require','process','worker','uncertain',
+]);
 
 function incomplete(snapshot) {
   const coverage = snapshot.coverage ?? {};
@@ -120,10 +122,13 @@ function endpointMatches(edge,side,node,indexes) {
 function kindMatches(kind,edge) {
   if (kind === 'type') return Boolean(edge.typeOnly || edge.moduleLoad === 'erased');
   if (kind === 're-export') return edge.kind === 're-export' && edge.moduleLoad === 'runtime' && !edge.typeOnly;
-  if (kind === 'dynamic-import' || kind === 'require')
+  if (kind === 'dynamic-import' || kind === 'require' || isNodeEntry(kind))
     return edge.kind === kind && edge.moduleLoad === 'runtime' && !edge.typeOnly;
   if (kind === 'uncertain') return edge.moduleLoad === 'uncertain';
-  return edge.kind !== 're-export' && edge.moduleLoad === 'runtime' && !edge.typeOnly;
+  // The live component view groups these loading forms under one import arrow.
+  if (kind === 'import') return ['import','dynamic-import','require'].includes(edge.kind) &&
+    edge.moduleLoad === 'runtime' && !edge.typeOnly;
+  return false;
 }
 
 function references(edge) {
@@ -186,7 +191,7 @@ function changeResult(change,indexes) {
   const refs = references(old);
   if (change.action === 'removed') {
     if (refs.some(ref => !sourceAvailable(ref,indexes)))
-      return {...base,status:'review',reason:'The importing file was not fully parsed in this scan, so removal cannot be confirmed.'};
+      return {...base,status:'review',reason:'The source file was not fully parsed in this scan, so removal cannot be confirmed.'};
     const candidates = refs.flatMap(ref => referenceCandidates(ref,indexes));
     const resolved = candidates.filter(edge =>
       edge.resolution === 'internal' && kindMatches(old.kind,edge) &&
@@ -204,7 +209,7 @@ function changeResult(change,indexes) {
       return {...base,status:'review',reason:'The saved diagram does not contain every selected source reference needed to confirm this redirect.'};
     const sourceMoved = old.source !== next.source;
     if (refs.some(ref => !sourceAvailable(ref,indexes) && (!sourceMoved || indexes.partial || indexes.fileIdsByPath.has(ref.path))))
-      return {...base,status:'review',reason:'The importing file was not fully parsed in this scan, so the redirect cannot be confirmed.'};
+      return {...base,status:'review',reason:'The source file was not fully parsed in this scan, so the redirect cannot be confirmed.'};
     if (!scope(newNodes.get(next.target),indexes).known)
       return {...base,status:'review',reason:'Set a repository-relative path on the intended destination before Cthru can verify the redirect.'};
     if (!scope(newNodes.get(next.source),indexes).known)
@@ -239,7 +244,7 @@ function changeResult(change,indexes) {
       : {...base,status:'outstanding',reason:'No structural dependency connects the intended endpoints.'};
     const operation = String(next.label ?? '').trim();
     const named = operation ? candidates.filter(edge => dependencyBindingNames(edge).includes(operation)) : candidates;
-    if (!named.length) return {...base,status:'partial',reason:'The endpoints are connected, but the named import needs confirmation.',
+    if (!named.length) return {...base,status:'partial',reason:'The endpoints are connected, but the named dependency needs confirmation.',
       evidence:evidenceFor(candidates,indexes)};
     const evidence = evidenceFor(named,indexes);
     if (next.detail) return {...base,status:'partial',reason:'The route exists, but its proposed contract still needs review.',evidence};
@@ -250,7 +255,7 @@ function changeResult(change,indexes) {
     if (old.referenceCount > refs.length)
       return {...base,status:'review',reason:'The saved diagram does not contain every selected source reference needed to confirm this dependency-kind change.'};
     if (refs.some(ref => !sourceAvailable(ref,indexes)))
-      return {...base,status:'review',reason:'The importing file was not fully parsed in this scan, so the dependency kind cannot be confirmed.'};
+      return {...base,status:'review',reason:'The source file was not fully parsed in this scan, so the dependency kind cannot be confirmed.'};
     const {checks,atNew,atOld,evidence} = compareRoutes(old,next,refs,indexes);
     if (checks.every(check => check.complete) && !checks.some(check => check.old.length)) {
       if (next.kind !== 'uncertain' && checks.some(check => check.uncertain))
@@ -282,12 +287,12 @@ function preservation(doc,indexes,changedIds) {
     const refs = references(edge);
     if (!refs.length) {
       rows.push({id:edge.id,type:'edge',action:'preserve',summary,
-        status:'review',reason:'This older diagram lacks individual import references. Check the original route in source.',evidence:[]});
+        status:'review',reason:'This older diagram lacks individual source references. Check the original route in source.',evidence:[]});
       continue;
     }
     if (refs.some(ref => !sourceAvailable(ref,indexes))) {
       rows.push({id:edge.id,type:'edge',action:'preserve',summary,
-        status:'review',reason:'The importing file was not fully parsed in this scan, so preservation cannot be confirmed.',evidence:[]});
+        status:'review',reason:'The source file was not fully parsed in this scan, so preservation cannot be confirmed.',evidence:[]});
       continue;
     }
     const matches = refs.map(ref => ({ref,candidates:referenceCandidates(ref,indexes)}));

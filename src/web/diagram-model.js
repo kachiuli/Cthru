@@ -1,9 +1,10 @@
 import { communicationTypes } from '../contract.js';
+import { isNodeEntry } from '../dependency-description.js';
 import { sourcePurpose } from '../source-purpose.js';
 import { words } from './text.js';
 
 export const diagramTypes = {
-  system: ['System architecture', 'Packages and top-level areas connected by internal imports.'],
+  system: ['System architecture', 'Packages and top-level areas connected by internal dependencies.'],
   component: ['Component diagram', 'See which modules depend on one another. Select an area on the map to inspect its files.'],
   c4: ['C4 architecture', 'A C4-style component view inside a code boundary. Components are grouped by source location.'],
   deployment: ['Deployment diagram', 'Services and declared startup dependencies in Docker Compose. Live infrastructure requires separate evidence.'],
@@ -73,7 +74,7 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
     if (!target || source === target) { hidden++; continue; }
     include(source);
     include(target);
-    const type = edge.typeOnly || edge.moduleLoad === 'erased' ? 'type'
+    const type = isNodeEntry(edge.kind) ? edge.kind : edge.typeOnly || edge.moduleLoad === 'erased' ? 'type'
       : edge.moduleLoad === 'uncertain' ? 'uncertain' : edge.kind === 're-export' ? 're-export' : 'import';
     const key = JSON.stringify([source, target, type]);
     if (!routes.has(key)) routes.set(key, {id:'route-' + routes.size, source, target, kind:type, refs:[]});
@@ -82,8 +83,10 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
   for (const [id, owner] of owners) if (!scope || scope.has(id)) include(owner);
   const edges = [...routes.values()].map(route => {
     const count = route.refs.length;
-    const noun = {type:'type reference', import:'import', uncertain:'uncertain load', 're-export':'re-export'}[route.kind];
-    return {...route, label:count + ' ' + noun + (count === 1 ? '' : 's'), basis:'extracted'};
+    const noun = {type:'type reference', import:'import', uncertain:'uncertain load', 're-export':'re-export',
+      process:'child process', worker:'worker'}[route.kind];
+    const suffix = isNodeEntry(route.kind) ? (count === 1 ? ' entry' : ' entries') : (count === 1 ? '' : 's');
+    return {...route, label:count + ' ' + noun + suffix, basis:'extracted'};
   });
   const notes = ['Arrows point to the dependency. Imports alone cannot establish calls or runtime order.',
     `${external} external and ${unresolved} unresolved references are outside this view. ${hidden} within-area or filtered references are hidden.`];
@@ -92,10 +95,10 @@ export function structuralDiagram(kind, view, idx, scope, includeSupport = false
     nodes:[...nodes.values()], edges, notes, basis:kind === 'c4' ? 'structural approximation' : 'extracted'};
 }
 
-export function importLabel(ref) {
+export function importLabel(ref, fallback = ref.specifier + ' · L' + ref.line) {
   const bindings = ref.bindingNames ?? ref.bindings?.map(b =>
     typeof b === 'string' ? b : b.imported ?? b.name ?? b.local);
-  return bindings?.filter(Boolean).join(', ') || ref.specifier + ' · L' + ref.line;
+  return bindings?.filter(Boolean).join(', ') || fallback;
 }
 
 // Split the chosen statement before taking the baseline. The other imports

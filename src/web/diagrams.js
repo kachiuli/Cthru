@@ -9,6 +9,7 @@ import { diagramTypes, diagramPages, investigatedDiagrams, structuralDiagram, se
   importLabel, isolateImport } from './diagram-model.js';
 import { renderDiagramCanvas } from './diagram-canvas.js';
 import { sourcePurpose } from '../source-purpose.js';
+import { isNodeEntry } from '../dependency-description.js';
 
 const structural = new Set(['system', 'c4', 'component']);
 const groups = [
@@ -294,13 +295,15 @@ export function mountDiagrams(host, options) {
   function referenceRows(offset) {
     citations = [];
     const refs = selectedItem.refs;
+    const noun = isNodeEntry(selectedItem.kind) ? 'entry' : 'import';
     const html = refs.slice(offset,offset+10).map((r,i) => {
       const file = idx.files.get(r.sourceId);
-      return cite({fileId:r.sourceId,startLine:r.line,endLine:r.line},importLabel(r) + ' · ' + file.path + ' → ' + r.specifier) +
-        button('Inspect import','locate','arrow-up-right','subtle-button',r.id,'edge') +
-        (refs.length > 1 ? `<button type="button" class="subtle-button" data-plan="reference" data-index="${offset+i}">Plan this import</button>` : '');
+      const label = [importLabel(r,''), file.path + ' → ' + r.specifier].filter(Boolean).join(' · ');
+      return cite({fileId:r.sourceId,startLine:r.line,endLine:r.line},label) +
+        button('Inspect ' + noun,'locate','arrow-up-right','subtle-button',r.id,'edge') +
+        (refs.length > 1 ? `<button type="button" class="subtle-button" data-plan="reference" data-index="${offset+i}">Plan this ${noun}</button>` : '');
     }).join('');
-    find('.dg-refs').innerHTML = (refs.length > 1 ? '<p>Use <strong>Plan this import</strong> to separate one statement for editing.</p>' : '') + html +
+    find('.dg-refs').innerHTML = (refs.length > 1 ? `<p>Use <strong>Plan this ${noun}</strong> to separate one statement for editing.</p>` : '') + html +
       (refs.length > 10 ? `<p>${offset+1}–${Math.min(offset+10,refs.length)} of ${refs.length}</p>
         <button type="button" class="button" data-refs="${offset-10}" ${offset ? '' : 'disabled'}>Previous</button>
         <button type="button" class="button" data-refs="${offset+10}" ${offset+10 >= refs.length ? 'disabled' : ''}>Next</button>` : '');
