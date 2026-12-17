@@ -453,7 +453,8 @@ function stateKey(node) {
   const value = literalValue(node);
   if (value === null) return null;
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return 'string:' + value;
-  return node.kind + ':' + value;
+  if (ts.isNumericLiteral(node)) return 'number:' + value;
+  return 'boolean:' + value;
 }
 
 // Only use closed, local parameter types to rule out inferred transitions.
@@ -494,24 +495,55 @@ function stateSwitchDomain(expression, entry, declarations) {
   return collect(parameter?.type, property) ? values : null;
 }
 
+function* stateCaseStatements(statements, depth = 0) {
+  for (const statement of statements) {
+    if (ts.isBlock(statement) && depth < 12) yield* stateCaseStatements(statement.statements, depth + 1);
+    else yield statement;
+  }
+}
+
+function stateSwitchNodes(entry) {
+  const switches = [];
+  const pending = [entry.body];
+  let visits = 0;
+  while (pending.length && visits++ < MAX_AST_VISITS) {
+    const node = pending.pop();
+    if (ts.isFunctionLike(node)) continue;
+    if (ts.isSwitchStatement(node)) {
+      switches.push(node);
+      continue;
+    }
+    const children = [];
+    ts.forEachChild(node, child => { children.push(child); });
+    pending.push(...children.reverse());
+  }
+  return switches;
+}
+
 function stateDiagrams(source, symbolId) {
   const diagrams = [];
+  let truncated = false;
   const typeDeclarations = stateTypeDeclarations(source.ast);
-  for (const entry of functionEntries(source).filter(item => !symbolId || item.symbol?.id === symbolId)) {
-    if (diagrams.length >= MAX_DIAGRAMS) break;
-    const pending = [entry.body];
-    let visits = 0;
-    while (pending.length && visits++ < MAX_AST_VISITS) {
-      const node = pending.pop();
-      if (ts.isFunctionLike(node)) continue;
-      if (!ts.isSwitchStatement(node)) {
-        const children = [];
-        ts.forEachChild(node, child => { children.push(child); });
-        pending.push(...children.reverse());
-        continue;
-      }
+  entryLoop: for (const entry of functionEntries(source).filter(item => !symbolId || item.symbol?.id === symbolId)) {
+    const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
+    const switches = stateSwitchNodes(entry).map(node => {
       const expression = node.expression.getText(source.ast);
-      if (/(?:password|passwd|secret|token|api[_-]?key|authorization)/i.test(expression)) continue;
+      const startLine = lines(source, node).startLine;
+      return {node, expression, startLine, baseIdentity:`${identity}:${expression}:${startLine}`};
+    }).filter(item => !/(?:password|passwd|secret|token|api[_-]?key|authorization)/i.test(item.expression));
+    const titleCounts = new Map(), identityCounts = new Map(), titleOccurrences = new Map();
+    for (const item of switches) {
+      titleCounts.set(item.expression, (titleCounts.get(item.expression) ?? 0) + 1);
+      const stableIdentity = stablePart(item.baseIdentity);
+      identityCounts.set(stableIdentity, (identityCounts.get(stableIdentity) ?? 0) + 1);
+    }
+    for (const {node, expression, startLine, baseIdentity} of switches) {
+      const occurrence = (titleOccurrences.get(expression) ?? 0) + 1;
+      titleOccurrences.set(expression, occurrence);
+      const titleCount = titleCounts.get(expression);
+      const titleQualifier = titleCount > 1 ? ` · switch ${occurrence} of ${titleCount}` : '';
+      const diagramIdentity = identityCounts.get(stablePart(baseIdentity)) > 1
+        ? `switch:${node.getStart(source.ast)}:${baseIdentity}` : baseIdentity;
       const selected = expression.trim().split('.').at(-1) ?? '';
       // A formatter can switch on event.type or event.kind and return any text.
       // Only a state-specific name supports a return to a previously unseen state.
@@ -526,65 +558,115 @@ function stateDiagrams(source, symbolId) {
         .map(clause => stateKey(clause.expression))
         .filter(value => value !== null));
       const states = new Map();
+      const stateKeysByLabel = new Map();
       const transitions = [];
       let inferredReturns = false;
-      const getState = (label, evidenceNode, detail = '') => {
-        if (!states.has(label)) states.set(label, {
-          id:`state:${stablePart(label)}`, label, kind:'state', ...(detail && {detail}),
+      let uncertainReturns = false;
+      const stateLabel = (key, label) => {
+        if ((stateKeysByLabel.get(label)?.size ?? 0) < 2) return label;
+        const kind = key.slice(0, key.indexOf(':'));
+        return kind === 'string' ? `${JSON.stringify(label)} (string)` : `${label} (${kind})`;
+      };
+      const getState = (key, label, evidenceNode, detail = '') => {
+        if (!stateKeysByLabel.has(label)) stateKeysByLabel.set(label, new Set());
+        const matching = stateKeysByLabel.get(label);
+        matching.add(key);
+        if (matching.size > 1) {
+          for (const [existingKey, existing] of states) {
+            if (existing.rawLabel === label) existing.label = stateLabel(existingKey, label);
+          }
+        }
+        if (!states.has(key)) states.set(key, {
+          id:key.startsWith('string:') ? `state:${stablePart(label)}`
+            : `state:${key.slice(0, key.indexOf(':'))}:${stablePart(label)}`,
+          label:stateLabel(key, label), rawLabel:label, kind:'state', ...(detail && {detail}),
           refId:entry.symbol?.id, evidence:evidenceNode ? [lines(source, evidenceNode)] : [],
         });
-        return states.get(label).id;
+        return states.get(key).id;
       };
       for (const clause of clauses) {
         const from = literalValue(clause.expression);
         if (from === null) continue;
-        const sourceId = getState(from, clause.expression);
-        for (const statement of clause.statements) {
+        const fromKey = stateKey(clause.expression);
+        const sourceId = getState(fromKey, from, clause.expression);
+        let currentSourceId = sourceId;
+        for (const statement of stateCaseStatements(clause.statements)) {
           let target = null;
+          let targetKey = null;
           let basis = 'extracted';
+          let returnEvidence = '';
           if (ts.isReturnStatement(statement) && statement.expression) {
             const returned = literalValue(statement.expression);
             const key = stateKey(statement.expression);
-            if (returned !== null && (caseLabels.has(key) ||
-                (stateCue && (!switchDomain || switchDomain.has(key))))) {
+            if (returned !== null && caseLabels.has(key)) returnEvidence = 'observed';
+            else if (returned !== null && stateCue && switchDomain?.has(key)) returnEvidence = 'domain';
+            else if (returned !== null && stateCue && switchDomain === null) returnEvidence = 'unknown';
+            if (returnEvidence) {
               target = returned;
+              targetKey = key;
               basis = 'inferred';
               inferredReturns = true;
+              if (returnEvidence === 'unknown') uncertainReturns = true;
             }
           }
           if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
               statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
               statement.expression.left.getText(source.ast) === expression) {
             const assigned = literalValue(statement.expression.right);
-            if (assigned !== null && (stateCue || discriminator || caseLabels.has(stateKey(statement.expression.right)))) target = assigned;
+            const key = stateKey(statement.expression.right);
+            if (assigned !== null && (stateCue || discriminator || caseLabels.has(key))) {
+              target = assigned;
+              targetKey = key;
+            } else currentSourceId = null;
           }
-          if (target !== null) transitions.push({
-            id:`transition:${transitions.length}`,
-            source:sourceId,
-            target:getState(target, statement, basis === 'inferred' ? 'Inferred from a return value' : 'Explicit assignment'),
-            label:'transitions to',
-            kind:'transition',
-            basis,
-            detail:basis === 'inferred'
-              ? (caseLabels.has(target) ? 'Returned value matches a switch case' : 'Inferred from a return in a state switch')
-              : 'Explicit assignment',
-            refId:entry.symbol?.id,
-            evidence:[lines(source, statement)],
-          });
-          if (ts.isReturnStatement(statement) || ts.isBreakStatement(statement)) break;
+          if (target !== null && currentSourceId !== null) {
+            const targetId = getState(targetKey, target, statement,
+              returnEvidence === 'unknown'
+                ? 'Possible return projection; switch state domain is unknown'
+                : basis === 'inferred' ? 'Inferred from a return value' : 'Explicit assignment');
+            transitions.push({
+              id:`transition:${transitions.length}`,
+              source:currentSourceId,
+              target:targetId,
+              label:returnEvidence === 'unknown' ? 'may transition to' : 'transitions to',
+              kind:'transition',
+              basis,
+              detail:returnEvidence === 'observed' ? 'Returned value matches an observed switch case'
+                : returnEvidence === 'domain' ? 'Returned value matches the closed switch state domain'
+                  : returnEvidence === 'unknown'
+                    ? 'Return projection is uncertain because the switch state domain is unknown'
+                    : 'Explicit assignment',
+              refId:entry.symbol?.id,
+              evidence:[lines(source, statement)],
+            });
+            currentSourceId = targetId;
+          }
+          if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement) || ts.isBreakStatement(statement)) break;
         }
       }
       if (!transitions.length) continue;
-      const identity = entry.symbol?.id ?? `${entry.name}:${lines(source, entry.node).startLine}`;
-      const result = diagram(source, 'state', `${identity}:${expression}:${lines(source, node).startLine}`,
-        `State machine · ${entry.name} · ${expression}`, [...states.values()], transitions, [
+      const result = diagram(source, 'state', diagramIdentity,
+        `State machine · ${entry.name} · ${expression}${titleQualifier}`,
+        [...states.values()].map(({rawLabel, ...state}) => state), transitions, [
           'Assignments to the value being switched on are shown as explicit transitions.',
-          ...(inferredReturns ? ['A return suggests a transition when it matches a case or the switch names a state, such as orderStatus.'] : []),
+          ...(inferredReturns ? ['Returns matching observed cases or a closed local state domain are shown as inferred transitions.'] : []),
+          ...(uncertainReturns ? [
+            'Returns outside observed cases are possible projections when the switch state domain cannot be verified in this file.',
+          ] : []),
           'Fallthrough, indirect mutations and side effects do not become inferred transitions.',
         ]);
       if (result && inferredReturns) result.basis = 'inferred';
+      if (result && diagrams.length >= MAX_DIAGRAMS) {
+        truncated = true;
+        break entryLoop;
+      }
       if (result) diagrams.push(result);
     }
+  }
+  if (truncated) {
+    for (const item of diagrams) item.notes.push(
+      `Only the first ${MAX_DIAGRAMS} state diagrams are shown for this request. Select a function to apply the budget to that function.`
+    );
   }
   return diagrams;
 }
