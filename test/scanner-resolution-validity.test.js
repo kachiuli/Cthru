@@ -291,7 +291,9 @@ test("Vite raw and URL queries associate existing relative assets without certif
     include:["*.ts"],
   }));
   await write(root, "tile.svg", '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  await write(root, "logo.svg", '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   await write(root, "module.ts", "export const value = true;\n");
+  await write(root, ".env", "TOKEN=fixture-secret\n");
   const imports = [
     "import './tile.svg';",
     "import source from './tile.svg?raw';",
@@ -301,13 +303,24 @@ test("Vite raw and URL queries associate existing relative assets without certif
     "import sourceText from './module.ts?raw';",
     "import packageText from 'some-package?raw';",
     `import outside from '${outsideSpecifier}';`,
+    "import combinedAsset from './logo.svg?foo&raw';",
+    "import blocked from './.env?raw';",
+    "import combinedSource from './module.ts?raw&foo';",
+    "import rawValue from './tile.svg?raw=value';",
+    "import rawSubstring from './tile.svg?rawish';",
+    "import rawParameterValue from './tile.svg?foo=raw';",
+    "import combinedUrl from './tile.svg?foo&url';",
+    "import sourceUrl from './module.ts?url';",
   ];
   if (process.platform !== "win32") {
     await write(root,"literal.svg",'<svg xmlns="http://www.w3.org/2000/svg"></svg>');
     await write(root,"literal.svg?raw",'<svg xmlns="http://www.w3.org/2000/svg"><title>Exact</title></svg>');
+    await write(root,"literal-combined.svg",'<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    await write(root,"literal-combined.svg?foo&raw",'<svg xmlns="http://www.w3.org/2000/svg"><title>Exact combined</title></svg>');
     imports.push("import exact from './literal.svg?raw';");
+    imports.push("import exactCombined from './literal-combined.svg?foo&raw';");
   }
-  imports.push("export {source,link,unknown,missing,sourceText,packageText,outside};");
+  imports.push("export {source,link,unknown,missing,sourceText,packageText,outside,combinedAsset,blocked,combinedSource,rawValue,rawSubstring,rawParameterValue,combinedUrl,sourceUrl};");
   await write(root, "main.ts", imports.join("\n"));
 
   const snapshot = await scanRepository(root);
@@ -321,7 +334,30 @@ test("Vite raw and URL queries associate existing relative assets without certif
       kind:"unsupported-asset",sourcePath:"tile.svg",
     },specifier);
   }
-  for (const specifier of ["./tile.svg?other","./absent.svg?raw","./module.ts?raw",outsideSpecifier]) {
+  for (const [specifier, sourcePath] of [
+    ["./module.ts?raw","module.ts"],
+    ["./logo.svg?foo&raw","logo.svg"],
+    ["./module.ts?raw&foo","module.ts"],
+  ]) {
+    assert.equal(edge(specifier).reason,"unsupported-asset-reference",specifier);
+    assert.equal(edge(specifier).to,null,specifier);
+    assert.equal(edge(specifier).targetId,null,
+      `${specifier} must remain review-only instead of creating an executable dependency`);
+    assert.deepEqual(edge(specifier).association,{
+      kind:"unsupported-asset",sourcePath,
+    },specifier);
+  }
+  for (const specifier of [
+    "./tile.svg?other",
+    "./absent.svg?raw",
+    outsideSpecifier,
+    "./.env?raw",
+    "./tile.svg?raw=value",
+    "./tile.svg?rawish",
+    "./tile.svg?foo=raw",
+    "./tile.svg?foo&url",
+    "./module.ts?url",
+  ]) {
     assert.equal(edge(specifier).reason,"relative-target-missing",specifier);
     assert.equal(edge(specifier).association,null,specifier);
   }
@@ -330,7 +366,10 @@ test("Vite raw and URL queries associate existing relative assets without certif
   if (process.platform !== "win32")
     assert.equal(edge("./literal.svg?raw").association.sourcePath,"literal.svg?raw",
       "an exact filename wins before the query base fallback");
-  assert.equal(snapshot.coverage.unsupportedAssetReferences,process.platform === "win32" ? 3 : 4);
+  if (process.platform !== "win32")
+    assert.equal(edge("./literal-combined.svg?foo&raw").association.sourcePath,"literal-combined.svg?foo&raw",
+      "an exact combined-query filename wins before the query base fallback");
+  assert.equal(snapshot.coverage.unsupportedAssetReferences,process.platform === "win32" ? 6 : 8);
   assert.equal(snapshot.literalResolutionComplete,false);
 });
 
