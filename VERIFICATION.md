@@ -1,5 +1,16 @@
 # Cthru verification
 
+## Repository diagrams, Node loaders and stylesheet paths
+
+Reproduced the reports in #17–33 starting from `93c17b0`. Tested clean commit `68e478a997da952a3336521fe8fbba7694fdaf6a` on Windows with Node 24.18.1 before updating these guides. The walkthrough used a temporary synthetic repository and a local Chrome browser. Cthru scanned the example files without executing them.
+
+- In Chrome, UML retained optional and static members. The unconditional loop repeated without a normal exit. Compact switch and try examples exited directly to **End**.
+- The Compose service alias and merge each led to the database. Selecting the alias arrow showed lines 3 and 6. The named Prisma relation showed `authorId → id`. Only the two real ID fields were marked as primary keys.
+- State diagrams separated number and string labels, followed braced cases and showed successive assignments as `a → b → c`. An inferred terminal return cited both the switch and the imported type. Two switches on one line opened independently. A file with 45 switches showed 40 diagrams and a limit notice.
+- The CLI scan and edge queries distinguished `lib/one.cjs` from the root copy. Both module-relative URL forms reached `jobs.mjs`, while the loader-based dynamic import reached `lib/jobs.mjs`. A Vite side-effect import linked `web/screen.css` with `transformVerified: false`. A fixture query retained the supporting verification import. Regression tests checked the application filter and unchanged rule scope.
+
+`node --test test/node-loader-resolution.test.js test/node-entry-points.test.js test/diagram-facts.test.js test/state-diagrams.test.js test/repository-diagrams.test.js test/diagram-fact-check.test.js` passed all 67 focused checks. `npm run check` passed the configured TypeScript check, production build, 780 Node tests and both Chrome workflows (navigation and Checkout). Windows skipped one symlink test. These checks cover static evidence and the viewer. They do not establish runtime behavior in an imported project.
+
 ## Private members and polling loops
 
 Reproduced both reports on `e8278b6`. Tested `1c88e5efa30b4727a6ce5059a51706bcdcc58184` on Windows with Node 24.18.1. Used a temporary scanned directory of JavaScript examples, leaving the source files unexecuted.
