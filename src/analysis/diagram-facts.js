@@ -591,7 +591,12 @@ function stateDiagrams(source, symbolId) {
 
 function prismaDiagrams(source) {
   if (!/\.prisma$/i.test(source.file.path)) return [];
-  const rows = source.text.split(/\r?\n/);
+  // Keep line evidence and the presence of a quoted relation name, never its
+  // contents. One pass prevents comment markers in strings consuming code.
+  const ignored = /"(?:\\[\s\S]|[^"\\])*(?:"|$)|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
+  const rows = source.text.replace(ignored, token =>
+    (token.startsWith('"') ? '""' : ' ') + token.replace(/[^\r\n]+/g, '')
+  ).split(/\r?\n/);
   const models = [];
   let fieldsOmitted = 0;
   for (let index = 0; index < rows.length; index++) {
@@ -607,7 +612,7 @@ function prismaDiagrams(source) {
       if (fields.length < 80)
         fields.push(`${field[1]}: ${field[2]}${/@id\b/.test(suffix) ? ' [PK]' : ''}`);
       else fieldsOmitted++;
-      const relation = /@relation\s*\(\s*fields\s*:\s*\[([^\]]+)\]\s*,\s*references\s*:\s*\[([^\]]+)\]/.exec(suffix);
+      const relation = /@relation\s*\(\s*(?:"[^"]*"\s*,\s*)?fields\s*:\s*\[([^\]]+)\]\s*,\s*references\s*:\s*\[([^\]]+)\]/.exec(suffix);
       if (relation) relations.push({
         target:field[2].replace(/[?\[\]]/g, ''),
         label:`${relation[1].trim()} → ${relation[2].trim()}`,
@@ -714,14 +719,19 @@ function composeDiagrams(source) {
   const declared = services.items.filter(pair => nameOf(pair.key));
   const entries = declared.slice(0,100);
   const known = new Set(declared.map(pair => nameOf(pair.key)));
-  const nodes = new Map(), edges = [], uncertainServices = [];
+  const nodes = new Map(), edges = [], uncertainServices = [], uncertainServiceMappings = [];
   for (const {key} of entries) {
     const name = nameOf(key);
     nodes.set(name,{id:'service:' + name, label:name, kind:'service', refId:source.file.id, evidence:evidence(key)});
   }
   for (const {key,value} of entries) {
-    if (!YAML.isMap(value)) continue;
-    const resolved = effectiveDepends(value);
+    const alias = YAML.isAlias(value);
+    const service = alias ? aliasTargets.get(value) : value;
+    if (!YAML.isMap(service)) {
+      if (alias) uncertainServiceMappings.push(nameOf(key));
+      continue;
+    }
+    const resolved = effectiveDepends(service);
     if (resolved.status === 'uncertain') uncertainServices.push(nameOf(key));
     if (resolved.status !== 'found') continue;
     const depends = resolved.node;
@@ -736,17 +746,21 @@ function composeDiagrams(source) {
       edges.push({
         id:'depends:' + edges.length, source:'service:' + nameOf(key), target:'service:' + name,
         label:'depends on', kind:'depends-on', refId:source.file.id,
-        evidence:evidenceFor([target, ...resolved.uses]),
+        evidence:evidenceFor([target, ...resolved.uses, ...(alias ? [value] : [])]),
       });
       if (edges.length > MAX_EDGES || nodes.size > MAX_NODES) return [];
     }
   }
   const result = diagram(source, 'deployment', 'compose', `Services in ${source.file.path}`, [...nodes.values()], edges, [
-    'Shows Compose services and effective depends_on declarations, following bounded local YAML merges.',
+    'Shows Compose services and effective depends_on declarations, following bounded local YAML aliases and merges.',
     'depends_on does not prove network traffic, health or deployment order beyond the Compose declaration.',
     ...(uncertainServices.length ? [
       `Inherited depends_on could not be resolved safely for services: ${uncertainServices.join(', ')}. ` +
         'Cyclic, invalid or excessive local YAML merges may be involved.',
+    ] : []),
+    ...(uncertainServiceMappings.length ? [
+      `Service mappings could not be resolved safely for services: ${uncertainServiceMappings.join(', ')}. ` +
+        'Invalid or excessive local YAML aliases may be involved.',
     ] : []),
     ...(declared.length > entries.length ? [`${declared.length - entries.length} services exceed the display limit.`] : []),
   ]);
