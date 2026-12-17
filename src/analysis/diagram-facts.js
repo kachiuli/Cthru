@@ -57,27 +57,29 @@ function diagram(source, kind, id, title, nodes, edges, notes = []) {
   };
 }
 
-function declaredName(node, sourceFile) {
-  if (node.name) return safeNodeText(node.name, sourceFile);
-  if (ts.isConstructorDeclaration(node)) return 'constructor';
-  return '';
-}
-
 function memberLabel(member, sourceFile) {
-  const visibility = member.modifiers?.find(modifier =>
-    [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.PrivateKeyword].includes(modifier.kind)
-  )?.getText(sourceFile);
-  const isPrivate = visibility === 'private' || (member.name && ts.isPrivateIdentifier(member.name));
-  const prefix = isPrivate ? '-' : visibility === 'protected' ? '#' : '+';
-  const name = declaredName(member, sourceFile);
-  if (!name) return '';
-  if (ts.isMethodDeclaration(member) || ts.isMethodSignature(member) || ts.isConstructorDeclaration(member)) {
-    const parameters = member.parameters.map(parameter => safeParameterText(parameter, sourceFile)).join(', ');
-    const output = member.type ? `: ${safeNodeText(member.type,sourceFile)}` : '';
-    return `${prefix} ${name}(${parameters})${output}`;
+  const has = kind => member.modifiers?.some(modifier => modifier.kind === kind);
+  const isPrivate = has(ts.SyntaxKind.PrivateKeyword) || (member.name && ts.isPrivateIdentifier(member.name));
+  const parts = [isPrivate ? '-' : has(ts.SyntaxKind.ProtectedKeyword) ? '#' : '+'];
+  if (has(ts.SyntaxKind.StaticKeyword)) parts.push('static');
+  if (has(ts.SyntaxKind.ReadonlyKeyword)) parts.push('readonly');
+  if (has(ts.SyntaxKind.AccessorKeyword)) parts.push('accessor');
+  if (ts.isGetAccessorDeclaration(member)) parts.push('get');
+  if (ts.isSetAccessorDeclaration(member)) parts.push('set');
+
+  let name = member.name ? safeNodeText(member.name, sourceFile) : '';
+  if (ts.isConstructorDeclaration(member)) name = 'constructor';
+  if (ts.isConstructSignatureDeclaration(member)) name = 'new ';
+  if (!name && !member.parameters) return '';
+  if (member.questionToken) name += '?';
+  if (member.typeParameters)
+    name += '<' + member.typeParameters.map(type => safeNodeText(type, sourceFile)).join(', ') + '>';
+  if (member.parameters) {
+    const parameters = member.parameters.map(p => safeParameterText(p, sourceFile)).join(', ');
+    name += ts.isIndexSignatureDeclaration(member) ? `[${parameters}]` : `(${parameters})`;
   }
-  const type = member.type ? `: ${safeNodeText(member.type,sourceFile)}` : '';
-  return `${prefix} ${name}${type}`;
+  if (member.type) name += ': ' + safeNodeText(member.type, sourceFile);
+  return [...parts, name].join(' ');
 }
 
 function classDiagrams(source) {

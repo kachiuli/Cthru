@@ -27,6 +27,40 @@ test('class diagrams preserve explicit members and heritage with source evidence
   assert.deepEqual(diagram.edges[0].evidence[0], {fileId:subject.id,startLine:3,endLine:3});
 });
 
+test('UML distinguishes optional members from optional parameters', () => {
+  const [diagram] = extractDiagramFacts({kind:'class', file:file('options.ts'), text:`
+    interface Options {
+      port: number;
+      limit?: number;
+      onReady?(): void;
+      onError?(reason?: string): void;
+    }
+    class Defaults { protected limit?: number; }`});
+  assert.deepEqual(diagram.nodes[0].members, [
+    '+ port: number', '+ limit?: number', '+ onReady?(): void', '+ onError?(reason?: string): void',
+  ]);
+  assert.deepEqual(diagram.nodes[1].members, ['# limit?: number']);
+});
+
+test('UML keeps static ownership, accessors, readonly properties and callable signatures', () => {
+  const [diagram] = extractDiagramFacts({kind:'class', file:file('jobs.ts'), text:`
+    class Job {
+      static run() {}
+      run() {}
+      get ready(): boolean { return true; }
+      set ready(value: boolean) {}
+      private static readonly key = "never-copy-this";
+    }
+    interface Reader {
+      readonly id: number;
+      (value: number): string;
+    }`});
+  assert.deepEqual(diagram.nodes[0].members, [
+    '+ static run()', '+ run()', '+ get ready(): boolean', '+ set ready(value: boolean)', '- static readonly key',
+  ]);
+  assert.deepEqual(diagram.nodes[1].members, ['+ readonly id: number', '+ (value: number): string']);
+});
+
 test('class diagrams distinguish native private members from public and protected members', () => {
   const [js] = extractDiagramFacts({kind:'class', file:file('vault.mjs'), text:`
     export class Vault {
